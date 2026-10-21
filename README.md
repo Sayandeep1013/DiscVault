@@ -1,5 +1,8 @@
 # DiscVault
 
+[![npm](https://img.shields.io/npm/v/discvault.svg)](https://www.npmjs.com/package/discvault)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Free, unlimited large-file storage built on top of Discord's own attachment limits. Files (2GB–30GB videos, in practice) are streamed, split into chunks under Discord's per-message attachment cap, and uploaded as messages across a private server — nothing is stored anywhere else. A manifest tracks where every chunk landed so the file can be rebuilt and integrity-checked (SHA-256) on download. Controlled from CLI, a web dashboard, and (planned) desktop/Android clients.
 
 **Live:** [discvault.onrender.com](https://discvault.onrender.com)
