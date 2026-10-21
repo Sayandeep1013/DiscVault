@@ -10,7 +10,7 @@ const program = new Command();
 program
   .name("discvault")
   .description("Store and restore large files via Discord")
-  .version("0.0.1");
+  .version("0.1.0");
 
 program
   .command("init")

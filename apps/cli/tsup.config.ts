@@ -11,5 +11,6 @@ export default defineConfig({
     js: "#!/usr/bin/env node",
   },
   external: ["better-sqlite3"],
-  noExternal: [],
+  // Workspace packages are bundled in so the published CLI is a single package
+  noExternal: [/^@discvault\//],
 });

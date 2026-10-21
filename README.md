@@ -30,7 +30,7 @@ See [`docs/TECHNICAL_OVERVIEW.md`](./docs/TECHNICAL_OVERVIEW.md) for the full de
 |---|---|
 | Core | `packages/core` — chunker, SHA-256 hashing, manifest schema, rebuilder (shared logic, TypeScript) |
 | Discord I/O | `packages/discord-adapter` — REST client for chunk upload/download |
-| CLI | `apps/cli` — `discvault upload` / `download` / `list` |
+| CLI | `apps/cli` — `discvault upload` / `download` / `list`; on npm as [`discvault`](https://www.npmjs.com/package/discvault) (`npx discvault init`) |
 | Web | `apps/web` — Next.js dashboard + API, Discord OAuth |
 | Deployment | Render.com |
 

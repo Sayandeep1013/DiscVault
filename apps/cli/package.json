@@ -1,28 +1,56 @@
 {
-  "name": "@discvault/cli",
-  "version": "0.0.1",
-  "description": "DiscVault CLI — store and restore large files via Discord",
+  "name": "discvault",
+  "version": "0.1.0",
+  "description": "Store and restore large files via Discord — chunked, resumable, SHA-256 verified",
+  "keywords": [
+    "discord",
+    "storage",
+    "cli",
+    "backup",
+    "large-files",
+    "chunking"
+  ],
+  "homepage": "https://github.com/Sayandeep1013/DiscVault#readme",
+  "bugs": {
+    "url": "https://github.com/Sayandeep1013/DiscVault/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sayandeep1013/DiscVault.git",
+    "directory": "apps/cli"
+  },
+  "license": "MIT",
+  "author": "Sayandeep",
   "type": "module",
   "bin": {
     "discvault": "./dist/index.js"
   },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "prepublishOnly": "pnpm --filter @discvault/core --filter @discvault/discord-adapter build && pnpm run build"
   },
   "dependencies": {
-    "@discvault/core": "workspace:*",
-    "@discvault/discord-adapter": "workspace:*",
+    "@discordjs/rest": "^2.4.0",
     "@inquirer/prompts": "^7.3.2",
     "better-sqlite3": "^11.7.0",
     "cli-progress": "^3.12.0",
     "commander": "^12.1.0",
+    "discord-api-types": "^0.37.97",
     "mime": "^4.0.6",
     "nanoid": "^5.0.9",
     "p-limit": "^6.2.0"
   },
   "devDependencies": {
+    "@discvault/core": "workspace:*",
+    "@discvault/discord-adapter": "workspace:*",
     "@types/better-sqlite3": "^7.6.12",
     "@types/cli-progress": "^3.11.6",
     "@types/node": "^22.0.0",
