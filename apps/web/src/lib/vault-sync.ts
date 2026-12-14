@@ -1,7 +1,9 @@
-import { createDiscordClient } from "@discvault/discord-adapter";
+import { createDiscordClient, uploadChunk } from "@discvault/discord-adapter";
 import { parseManifest } from "@discvault/core";
 import { Routes } from "discord-api-types/v10";
-import { botConfigToDiscVaultConfig, markServerSynced, saveFile, type BotConfig } from "./db";
+import {
+  botConfigToDiscVaultConfig, listFilesNeedingRepair, markServerSynced, repairFile, saveFile, type BotConfig,
+} from "./db";
 
 // A bot token's first segment is the bot's user ID, base64-encoded.
 export function botIdFromToken(token: string): string | null {
@@ -18,6 +20,7 @@ export function botIdFromToken(token: string): string | null {
 export interface SyncResult {
   messagesScanned: number;
   manifestsFound: number;
+  repaired: number;
   errors: number;
 }
 
@@ -34,7 +37,7 @@ export async function syncServer(userId: string, botConfig: BotConfig): Promise<
   const { botToken } = await botConfigToDiscVaultConfig(botConfig);
   const rest = createDiscordClient({ botToken });
   const ownBotId = botIdFromToken(botToken);
-  const result: SyncResult = { messagesScanned: 0, manifestsFound: 0, errors: 0 };
+  const result: SyncResult = { messagesScanned: 0, manifestsFound: 0, repaired: 0, errors: 0 };
 
   let before: string | undefined;
   for (let page = 0; page < 50; page++) {
@@ -77,7 +80,32 @@ export async function syncServer(userId: string, botConfig: BotConfig): Promise<
     before = messages[messages.length - 1]?.id;
   }
 
+  // Files known only to the DB: if this user's bot posted their chunks, they own
+  // them, and a missing manifest is posted again so Discord holds a full copy.
+  for (const row of await listFilesNeedingRepair(botConfig.guildId)) {
+    try {
+      const first = row.manifest.chunks[0];
+      if (!first || !ownBotId) continue;
+      const msg = (await rest.get(Routes.channelMessage(first.discordChannelId, first.discordMessageId))) as {
+        author?: { id: string };
+      };
+      if (msg.author?.id !== ownBotId) continue;
+      const patch: { ownerId: string; manifestChannelId?: string; manifestMessageId?: string } = { ownerId: userId };
+      if (!row.manifestMessageId) {
+        const buf = Buffer.from(JSON.stringify(row.manifest, null, 2), "utf-8");
+        const posted = await uploadChunk(rest, botConfig.manifestChannelId, `${row.id}.manifest.json`, buf);
+        patch.manifestChannelId = botConfig.manifestChannelId;
+        patch.manifestMessageId = posted.messageId;
+      }
+      await repairFile(row.id, patch);
+      result.repaired++;
+    } catch (err) {
+      console.error(`[sync] repair of ${row.id} failed:`, err);
+      result.errors++;
+    }
+  }
+
   await markServerSynced(userId, botConfig.guildId);
-  console.log(`[sync] ${botConfig.guildName || botConfig.guildId}: ${result.messagesScanned} messages, ${result.manifestsFound} manifests, ${result.errors} errors`);
+  console.log(`[sync] ${botConfig.guildName || botConfig.guildId}: ${result.messagesScanned} messages, ${result.manifestsFound} manifests, ${result.repaired} repaired, ${result.errors} errors`);
   return result;
 }
