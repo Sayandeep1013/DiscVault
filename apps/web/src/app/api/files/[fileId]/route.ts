@@ -47,6 +47,7 @@ async function deleteMessages(
 ): Promise<void> {
   const limit = pLimit(3); // the REST client queues around Discord's rate limits
   let failed = 0;
+  let forbidden = 0;
   await Promise.all(
     targets.map((t) =>
       limit(async () => {
@@ -54,10 +55,15 @@ async function deleteMessages(
           await rest.delete(Routes.channelMessage(t.channelId, t.messageId));
         } catch (err) {
           const code = (err as { code?: number }).code;
-          if (code !== 10008) failed++; // 10008 = already gone
+          if (code === 10008) return; // already gone
+          failed++;
+          if ((err as { status?: number }).status === 403) forbidden++; // posted by another bot
         }
       })
     )
   );
-  console.log(`[delete] ${fileId}: ${targets.length - failed}/${targets.length} Discord messages removed`);
+  console.log(
+    `[delete] ${fileId}: ${targets.length - failed}/${targets.length} Discord messages removed` +
+      (forbidden ? ` (${forbidden} posted by another bot: needs Manage Messages)` : "")
+  );
 }

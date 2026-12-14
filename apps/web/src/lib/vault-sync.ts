@@ -80,23 +80,31 @@ export async function syncServer(userId: string, botConfig: BotConfig): Promise<
     before = messages[messages.length - 1]?.id;
   }
 
-  // Files known only to the DB: if this user's bot posted their chunks, they own
-  // them, and a missing manifest is posted again so Discord holds a full copy.
+  // Files known only to the DB. The user owns one if their bot posted its chunks,
+  // or if they own the Discord server (the server owner administers its vault).
+  // A missing manifest is posted again either way, so Discord holds a full copy.
+  let guildOwnerId: string | null = null;
+  try {
+    guildOwnerId = ((await rest.get(Routes.guild(botConfig.guildId))) as { owner_id?: string }).owner_id ?? null;
+  } catch { /* bot can't read the server: fall back to chunk authorship */ }
+
   for (const row of await listFilesNeedingRepair(botConfig.guildId)) {
     try {
       const first = row.manifest.chunks[0];
-      if (!first || !ownBotId) continue;
+      if (!first) continue;
       const msg = (await rest.get(Routes.channelMessage(first.discordChannelId, first.discordMessageId))) as {
         author?: { id: string };
       };
-      if (msg.author?.id !== ownBotId) continue;
-      const patch: { ownerId: string; manifestChannelId?: string; manifestMessageId?: string } = { ownerId: userId };
+      const isMine = (ownBotId !== null && msg.author?.id === ownBotId) || guildOwnerId === userId;
+      const patch: { ownerId?: string; manifestChannelId?: string; manifestMessageId?: string } = {};
+      if (!row.ownerId && isMine) patch.ownerId = userId;
       if (!row.manifestMessageId) {
         const buf = Buffer.from(JSON.stringify(row.manifest, null, 2), "utf-8");
         const posted = await uploadChunk(rest, botConfig.manifestChannelId, `${row.id}.manifest.json`, buf);
         patch.manifestChannelId = botConfig.manifestChannelId;
         patch.manifestMessageId = posted.messageId;
       }
+      if (Object.keys(patch).length === 0) continue;
       await repairFile(row.id, patch);
       result.repaired++;
     } catch (err) {
