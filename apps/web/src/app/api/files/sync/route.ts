@@ -11,12 +11,13 @@ export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
-  const total: SyncResult = { messagesScanned: 0, manifestsFound: 0, errors: 0 };
+  const total: SyncResult = { messagesScanned: 0, manifestsFound: 0, repaired: 0, errors: 0 };
   for (const cfg of await getAllBotConfigs(ctx.userId)) {
     try {
       const r = await syncServer(ctx.userId, cfg);
       total.messagesScanned += r.messagesScanned;
       total.manifestsFound += r.manifestsFound;
+      total.repaired += r.repaired;
       total.errors += r.errors;
     } catch (err) {
       console.error(`[sync] ${cfg.guildName || cfg.guildId} failed:`, err);

@@ -384,6 +384,36 @@ export async function getFileRow(fileId: string): Promise<FileRow | null> {
   };
 }
 
+// Live files on a server that are missing an owner or a Discord copy of their
+// manifest (uploads from before those were recorded).
+export async function listFilesNeedingRepair(guildId: string): Promise<FileRow[]> {
+  const { rows } = await (await db()).query(
+    `SELECT id FROM files
+     WHERE guild_id = $1 AND deleted_at IS NULL AND (owner_id IS NULL OR manifest_message_id IS NULL)`,
+    [guildId]
+  );
+  const out: FileRow[] = [];
+  for (const r of rows as Array<{ id: string }>) {
+    const row = await getFileRow(r.id);
+    if (row) out.push(row);
+  }
+  return out;
+}
+
+export async function repairFile(
+  fileId: string,
+  patch: { ownerId?: string; manifestChannelId?: string; manifestMessageId?: string }
+): Promise<void> {
+  await (await db()).query(
+    `UPDATE files SET
+       owner_id = COALESCE(owner_id, $2),
+       manifest_channel_id = COALESCE(manifest_channel_id, $3),
+       manifest_message_id = COALESCE(manifest_message_id, $4)
+     WHERE id = $1`,
+    [fileId, patch.ownerId ?? null, patch.manifestChannelId ?? null, patch.manifestMessageId ?? null]
+  );
+}
+
 export async function markFileDeleted(fileId: string): Promise<void> {
   await (await db()).query(`UPDATE files SET deleted_at = $1 WHERE id = $2`, [new Date().toISOString(), fileId]);
   await (await db()).query(`DELETE FROM upload_state WHERE file_id = $1`, [fileId]);
