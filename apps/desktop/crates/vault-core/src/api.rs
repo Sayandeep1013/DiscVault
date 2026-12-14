@@ -96,6 +96,14 @@ pub struct LibraryFile {
     pub added_at: String,
 }
 
+/// Who this session belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    pub user_id: String,
+    pub username: String,
+}
+
 #[derive(Deserialize)]
 struct LibraryJson {
     files: Vec<LibraryFile>,
@@ -198,6 +206,12 @@ impl ApiClient {
             .await?;
         let t: TokenJson = json(&res)?;
         Ok(Session(t.token))
+    }
+
+    pub async fn me(&self, s: &Session) -> Result<Me, ApiError> {
+        self.wake().await?;
+        let res = self.send(self.http.get(self.url("/api/auth/me")), Some(s)).await?;
+        json(&res)
     }
 
     pub async fn vault(&self, s: &Session) -> Result<VaultState, ApiError> {

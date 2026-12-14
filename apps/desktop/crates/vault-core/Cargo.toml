@@ -11,6 +11,7 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 nanoid.workspace = true
+getrandom.workspace = true
 reqwest.workspace = true
 bytes.workspace = true
 tokio.workspace = true

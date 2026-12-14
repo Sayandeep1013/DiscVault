@@ -107,6 +107,9 @@ impl Drop for BufferGuard {
     }
 }
 
+/// A piece's index and what Discord kept of it (with the piece's hash).
+type Sent = (u32, Result<(PostedPiece, String), WebhookError>);
+
 pub struct UploadEngine {
     client: Arc<WebhookClient>,
     hook: WebhookUrl,
@@ -190,7 +193,7 @@ impl UploadEngine {
         let mut file = tokio::fs::File::open(&job.path).await.map_err(io)?;
         let mut whole = FileHasher::new();
         let slots = Arc::new(Semaphore::new(self.pieces_at_once));
-        let mut sending: JoinSet<(u32, Result<(PostedPiece, String), WebhookError>)> = JoinSet::new();
+        let mut sending: JoinSet<Sent> = JoinSet::new();
         let mut first_error: Option<UploadError> = None;
         let report = |job: &UploadJob| {
             let bytes_done = job.done.keys().map(|&i| piece_len(job, i)).sum();
@@ -271,7 +274,7 @@ impl UploadEngine {
     async fn record(
         &self,
         job: &mut UploadJob,
-        joined: Result<(u32, Result<(PostedPiece, String), WebhookError>), tokio::task::JoinError>,
+        joined: Result<Sent, tokio::task::JoinError>,
         first_error: &mut Option<UploadError>,
     ) {
         match joined {

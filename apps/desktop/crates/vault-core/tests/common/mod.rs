@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::{
+    collections::HashSet,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -10,12 +11,19 @@ use std::{
 };
 
 use serde_json::json;
-use wiremock::{matchers::method, Mock, MockServer, Request, Respond, ResponseTemplate};
+use wiremock::{matchers::any, Mock, MockServer, Request, Respond, ResponseTemplate};
 
 pub const TOKEN: &str = "fake-token";
 
 #[derive(Clone, Default)]
 pub struct Posts(pub Arc<Mutex<Vec<(String, Vec<u8>, String)>>>); // (filename, bytes, message id)
+
+/// Message ids whose CDN copy comes back damaged, and CDN fetch counts.
+#[derive(Clone, Default)]
+pub struct Cdn {
+    pub damaged: Arc<Mutex<HashSet<String>>>,
+    pub fetches: Arc<Mutex<Vec<String>>>,
+}
 
 impl Posts {
     pub fn names(&self) -> Vec<String> {
@@ -34,12 +42,37 @@ impl Posts {
 
 struct FakeDiscord {
     posts: Posts,
+    cdn: Cdn,
     next: AtomicU64,
     delay: Duration,
 }
 
 impl Respond for FakeDiscord {
     fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path().to_owned();
+        if req.method.as_str() == "GET" {
+            let posts = self.posts.0.lock().unwrap();
+            if let Some(mid) = path.strip_prefix("/cdn/") {
+                self.cdn.fetches.lock().unwrap().push(mid.to_owned());
+                let Some(p) = posts.iter().find(|p| p.2 == mid) else {
+                    return ResponseTemplate::new(404);
+                };
+                let mut bytes = p.1.clone();
+                if self.cdn.damaged.lock().unwrap().contains(mid) {
+                    bytes[0] ^= 0xff;
+                }
+                return ResponseTemplate::new(200).set_body_bytes(bytes).set_delay(self.delay);
+            }
+            let mid = path.rsplit('/').next().unwrap_or("");
+            let Some(p) = posts.iter().find(|p| p.2 == mid) else {
+                return ResponseTemplate::new(404).set_body_json(json!({"code": 10008}));
+            };
+            let origin = format!("{}://{}", req.url.scheme(), req.url.authority());
+            return ResponseTemplate::new(200).set_body_json(json!({
+                "id": p.2,
+                "attachments": [{ "id": "1", "size": p.1.len(), "url": format!("{origin}/cdn/{}", p.2) }]
+            }));
+        }
         let (name, data) = file_part(req);
         let n = self.next.fetch_add(1, Ordering::SeqCst);
         let message_id = format!("{}", 1_000_000 + n);
@@ -78,15 +111,22 @@ fn file_part(req: &Request) -> (String, Vec<u8>) {
 }
 
 pub async fn fake_discord(delay: Duration) -> (MockServer, Posts) {
+    let (server, posts, _) = fake_discord_with_cdn(delay).await;
+    (server, posts)
+}
+
+pub async fn fake_discord_with_cdn(delay: Duration) -> (MockServer, Posts, Cdn) {
     let server = MockServer::start().await;
     let posts = Posts::default();
-    Mock::given(method("POST"))
+    let cdn = Cdn::default();
+    Mock::given(any())
         .respond_with(FakeDiscord {
             posts: posts.clone(),
+            cdn: cdn.clone(),
             next: AtomicU64::new(0),
             delay,
         })
         .mount(&server)
         .await;
-    (server, posts)
+    (server, posts, cdn)
 }

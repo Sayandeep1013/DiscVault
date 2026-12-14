@@ -3,6 +3,8 @@
 //! file uploaded from the website, the CLI or the desktop app opens everywhere.
 
 pub mod api;
+pub mod browser;
+pub mod download;
 pub mod hash;
 pub mod manifest;
 pub mod redact;
