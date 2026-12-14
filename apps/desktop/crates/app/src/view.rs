@@ -255,7 +255,9 @@ fn rail(ui: &mut Ui, m: &mut Model, p: &Palette) {
                     ui.painter()
                         .rect_stroke(mark.shrink(4.0), p.r(), p.hairline(), StrokeKind::Inside);
                 }
-                Skin::Discord => ui.painter().rect_filled(mark, CornerRadius::same(16), p.accent),
+                Skin::Discord => {
+                    ui.painter().rect_filled(mark, CornerRadius::same(16), p.accent);
+                }
             }
             ui.painter()
                 .text(mark.center(), Align2::CENTER_CENTER, "DV", p.title(19.0), p.text);
@@ -792,7 +794,7 @@ fn confirm_delete(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>
         .find(|f| f.id == id)
         .map(|f| f.name.clone())
         .unwrap_or_default();
-    let modal = Modal::new(Id::new("confirm-delete")).show(ui.ctx(), |ui| {
+    let modal = Modal::new(Id::unique("confirm-delete")).show(ui.ctx(), |ui| {
         ui.set_width(400.0);
         text(ui, format!("Delete {name}?"), p.strong(18.0), p.text);
         muted(ui, p, "It is removed from Discord too. This cannot be undone.");
@@ -1101,24 +1103,33 @@ fn look_choice(ui: &mut Ui, p: &Palette, skin: Skin, selected: bool) -> egui::Re
             vec2(54.0, 40.0),
         );
         match skin {
-            Skin::Blueprint => painter.rect_stroke(
-                item,
-                CornerRadius::same(1),
-                Stroke::new(1.0, them.line_strong),
-                StrokeKind::Inside,
-            ),
-            Skin::Discord => painter.rect_filled(item, CornerRadius::same(4), them.raised),
+            Skin::Blueprint => {
+                painter.rect_stroke(
+                    item,
+                    CornerRadius::same(1),
+                    Stroke::new(1.0, them.line_strong),
+                    StrokeKind::Inside,
+                );
+            }
+            Skin::Discord => {
+                painter.rect_filled(item, CornerRadius::same(4), them.raised);
+            }
         }
     }
     let dot = pos2(rail.center().x, preview.top() + 14.0);
     match skin {
-        Skin::Blueprint => painter.rect_stroke(
-            Rect::from_center_size(dot, vec2(11.0, 11.0)),
-            CornerRadius::ZERO,
-            Stroke::new(1.0, them.line_strong),
-            StrokeKind::Inside,
-        ),
-        Skin::Discord => painter.circle_filled(dot, 6.0, them.accent),
+        Skin::Blueprint => {
+            let mark = Rect::from_center_size(dot, vec2(11.0, 11.0));
+            painter.rect_stroke(
+                mark,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, them.line_strong),
+                StrokeKind::Inside,
+            );
+        }
+        Skin::Discord => {
+            painter.circle_filled(dot, 6.0, them.accent);
+        }
     }
     let edge = if selected {
         Stroke::new(2.0, if p.grid { p.text } else { p.accent })

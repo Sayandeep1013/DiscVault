@@ -36,12 +36,30 @@ pub enum FlowError {
     WrongAccount,
     #[error("No channel was chosen. Try again and pick a channel.")]
     NoChannel,
+    /// Discord is refusing DiscVault's server for a while (it answered 429); minutes when it said.
+    #[error("{}", busy_text(.0))]
+    DiscordBusy(Option<u32>),
     #[error("Discord or DiscVault had a problem ({0}). Try again in a minute.")]
     Failed(String),
     #[error("{0}")]
     Api(#[from] ApiError),
     #[error("Couldn't wait for the browser: {0}")]
     Listener(String),
+}
+
+fn busy_text(minutes: &Option<u32>) -> String {
+    let when = match *minutes {
+        Some(1) => "in about 1 minute".to_owned(),
+        Some(n) if n > 0 => format!("in about {n} minutes"),
+        _ => "in a few minutes".to_owned(),
+    };
+    format!("Discord is turning away DiscVault's server for a short while. Your account is fine. Try again {when}.")
+}
+
+/// The callback said Discord was busy: `error=discord_busy&wait=N`.
+fn busy(cb: &Callback) -> Option<FlowError> {
+    (cb.get("error") == Some("discord_busy"))
+        .then(|| FlowError::DiscordBusy(cb.get("wait").and_then(|w| w.parse().ok())))
 }
 
 /// Random, URL-safe text from the system's secure source.
@@ -231,6 +249,9 @@ pub async fn sign_in(
     let state = random_url_safe(16);
     open_browser(&api.sign_in_url(lb.port(), &state, &pkce.challenge));
     let cb = lb.wait(&state, limit, &cancel).await?;
+    if let Some(e) = busy(&cb) {
+        return Err(e);
+    }
     match (cb.get("code"), cb.get("error")) {
         (Some(code), _) => Ok(api.exchange_code(code, &pkce.verifier, device_name).await?),
         (_, Some("access_denied")) => Err(FlowError::Denied),
@@ -251,6 +272,9 @@ pub async fn pick_channel(
     let state = random_url_safe(16);
     open_browser(&api.pick_channel_url(lb.port(), &state, user_id));
     let cb = lb.wait(&state, limit, &cancel).await?;
+    if let Some(e) = busy(&cb) {
+        return Err(e);
+    }
     match (cb.get("connected"), cb.get("error")) {
         (Some("1"), _) => Ok(()),
         (_, Some("access_denied")) => Err(FlowError::Denied),
