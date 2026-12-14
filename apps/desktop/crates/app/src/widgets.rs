@@ -72,7 +72,7 @@ pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Opt
         );
     }
     let text_pos = body.center() - galley.size() / 2.0;
-    // a greyed-out label still has to be read ("Waking up DiscVault…")
+    // a greyed-out label still has to be readable
     painter.galley(text_pos, galley, ink.gamma_multiply(if enabled { 1.0 } else { 0.8 }));
     response
 }

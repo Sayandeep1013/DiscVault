@@ -148,10 +148,8 @@ fn step_body(ui: &mut Ui, p: &Palette, step: &Step, label: &str, hint: &str, go:
             muted(ui, p, hint);
         }
         Step::Waking => {
-            ui.add_enabled_ui(false, |ui| {
-                button_sized(ui, p, "Waking up DiscVault…", Tone::Primary, Some(260.0))
-            });
-            working_line(ui, p, 260.0);
+            text(ui, "Waking up DiscVault…", p.strong(17.0), p.text);
+            working_line(ui, p, 200.0);
             muted(
                 ui,
                 p,
