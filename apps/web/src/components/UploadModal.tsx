@@ -4,6 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import { formatBytes } from "@/lib/format";
 
 const CHUNK_SIZE = 9 * 1024 * 1024; // 9 MB
+const PARALLEL_CHUNKS = 3;
 
 interface UploadedChunkInfo {
   index: number;
@@ -63,46 +64,60 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
     updateJob(job.id, { total: totalChunks });
 
     const uploadedChunks: UploadedChunkInfo[] = [];
+    let bytesDone = 0;
+
+    const uploadChunkAt = async (i: number) => {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, file.size);
+      // File.slice does NOT load the whole file — reads only this 9MB window
+      const chunkBuf = await file.slice(start, end).arrayBuffer();
+
+      // Per-chunk SHA-256 using built-in WebCrypto
+      const chunkSha256 = hexFromBuffer(await crypto.subtle.digest("SHA-256", chunkBuf));
+
+      // Each chunk is a small, independent POST; retried on network/server errors
+      let lastErr: Error | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (abortRef.current?.signal.aborted) throw new Error("Cancelled");
+        try {
+          const res = await fetch("/api/upload/chunk", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "x-file-id": fileId,
+              "x-chunk-index": String(i),
+              "x-filename": encodeURIComponent(file.name),
+            },
+            body: chunkBuf,
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({})) as { error?: string };
+            throw new Error(err.error ?? `Chunk ${i} upload failed (HTTP ${res.status})`);
+          }
+          const data = await res.json() as { messageId: string; channelId: string; guildId: string };
+          uploadedChunks.push({ index: i, ...data, chunkSha256 });
+          bytesDone += end - start;
+          updateJob(job.id, { chunk: uploadedChunks.length, total: totalChunks, bytes: bytesDone });
+          return;
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+        }
+      }
+      throw lastErr ?? new Error(`Chunk ${i} upload failed`);
+    };
 
     try {
-      for (let i = 0; i < totalChunks; i++) {
-        if (abortRef.current?.signal.aborted) throw new Error("Cancelled");
-
-        const start = i * CHUNK_SIZE;
-        const end = Math.min(start + CHUNK_SIZE, file.size);
-        // File.slice does NOT load the whole file — reads only this 9MB window
-        const chunkBuf = await file.slice(start, end).arrayBuffer();
-
-        // Per-chunk SHA-256 using built-in WebCrypto
-        const sha256Buf = await crypto.subtle.digest("SHA-256", chunkBuf);
-        const chunkSha256 = hexFromBuffer(sha256Buf);
-
-        // Each chunk is a small, independent POST — no HTTP/2 streaming body issues
-        const res = await fetch("/api/upload/chunk", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/octet-stream",
-            "x-file-id": fileId,
-            "x-chunk-index": String(i),
-            "x-filename": encodeURIComponent(file.name),
-          },
-          body: chunkBuf,
-        });
-
-        if (!res.ok) {
-          const err = await res.json() as { error?: string };
-          throw new Error(err.error ?? `Chunk ${i} upload failed (HTTP ${res.status})`);
+      // A few chunks in flight at once; the server queues around Discord's rate limits
+      let next = 0;
+      const worker = async () => {
+        while (next < totalChunks) {
+          const i = next++;
+          await uploadChunkAt(i);
         }
-
-        const data = await res.json() as { messageId: string; channelId: string; guildId: string };
-        uploadedChunks.push({ index: i, ...data, chunkSha256 });
-
-        updateJob(job.id, {
-          chunk: i + 1,
-          total: totalChunks,
-          bytes: end,
-        });
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(PARALLEL_CHUNKS, totalChunks) }, worker));
+      uploadedChunks.sort((a, b) => a.index - b.index);
 
       // Finalize — save manifest in DB and post to Discord
       const finalRes = await fetch("/api/upload/finalize", {

@@ -2,20 +2,20 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import type { Manifest } from "@discvault/core";
+import type { FileEntry } from "@/lib/db";
 import Navbar from "@/components/Navbar";
 import FileCard from "@/components/FileCard";
 import UploadModal from "@/components/UploadModal";
 
 export default function LibraryPage() {
   const router = useRouter();
-  const [files, setFiles] = useState<Manifest[]>([]);
+  const [files, setFiles] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showUpload, setShowUpload] = useState(false);
   const [search, setSearch] = useState("");
   const [notConfigured, setNotConfigured] = useState(false);
-  const [scanInfo, setScanInfo] = useState<{ messagesScanned: number; manifestsFound: number; parseErrors: number; fetchErrors: number } | null>(null);
+  const [scanInfo, setScanInfo] = useState<{ messagesScanned: number; manifestsFound: number; errors: number } | null>(null);
 
   // Auth gate — redirect to /login if not signed in
   useEffect(() => {
@@ -35,7 +35,11 @@ export default function LibraryPage() {
     setLoading(true);
     setError(null);
     try {
-      if (bustCache) await fetch("/api/files", { method: "DELETE" });
+      if (bustCache) {
+        // Re-import from Discord (picks up CLI uploads and friends' files)
+        const sync = await fetch("/api/files/sync", { method: "POST" });
+        if (sync.ok) setScanInfo(await sync.json() as { messagesScanned: number; manifestsFound: number; errors: number });
+      }
       const res = await fetch("/api/files");
       if (res.status === 404) { setNotConfigured(true); setLoading(false); return; }
       if (res.status === 503) {
@@ -43,17 +47,15 @@ export default function LibraryPage() {
         await new Promise((r) => setTimeout(r, 2000));
         const retry = await fetch("/api/files");
         if (!retry.ok) throw new Error("Server temporarily unavailable. Please refresh.");
-        const retryData = await retry.json() as { files: Manifest[]; error?: string; _scan?: typeof scanInfo };
+        const retryData = await retry.json() as { files: FileEntry[]; error?: string };
         if (retryData.error) throw new Error(retryData.error);
         setFiles(retryData.files);
-        if (retryData._scan) setScanInfo(retryData._scan);
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { files: Manifest[]; error?: string; _scan?: typeof scanInfo };
+      const data = await res.json() as { files: FileEntry[]; error?: string };
       if (data.error) throw new Error(data.error);
       setFiles(data.files);
-      if (data._scan) setScanInfo(data._scan);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -84,13 +86,8 @@ export default function LibraryPage() {
             {!loading && !error && (
               <p className="text-blueprint-muted text-xs mt-1">
                 {files.length} file{files.length !== 1 ? "s" : ""} stored across Discord
-                {scanInfo && scanInfo.messagesScanned > 0 && (
-                  <span className="ml-2 opacity-50">
-                    · scanned {scanInfo.messagesScanned} messages
-                    {(scanInfo.parseErrors + scanInfo.fetchErrors) > 0 && (
-                      <span className="text-yellow-500 ml-1">· {scanInfo.parseErrors + scanInfo.fetchErrors} failed to load</span>
-                    )}
-                  </span>
+                {scanInfo && scanInfo.errors > 0 && (
+                  <span className="text-yellow-500 ml-2">· {scanInfo.errors} could not be read from Discord</span>
                 )}
               </p>
             )}
@@ -135,7 +132,7 @@ export default function LibraryPage() {
           <div className="flex flex-col items-center justify-center py-20 gap-4">
             <div className="w-8 h-8 border-2 border-blueprint-cyanFaint border-t-blueprint-cyan animate-spin" />
             <div className="text-blueprint-muted text-xs uppercase tracking-widest">
-              Scanning Discord manifests channel...
+              Loading your files...
             </div>
           </div>
         )}
@@ -160,18 +157,8 @@ export default function LibraryPage() {
         {!loading && !error && !notConfigured && files.length === 0 && (
           <div className="blueprint-panel p-8 text-center flex flex-col gap-3">
             <div className="text-blueprint-muted text-xs uppercase tracking-widest">
-              No files found in manifests channel
+              No files yet
             </div>
-            {scanInfo && (
-              <div className="text-blueprint-muted text-xs opacity-60">
-                Scanned {scanInfo.messagesScanned} message{scanInfo.messagesScanned !== 1 ? "s" : ""}.
-                {scanInfo.messagesScanned === 0
-                  ? " The manifests channel appears to be empty."
-                  : scanInfo.parseErrors + scanInfo.fetchErrors > 0
-                  ? ` ${scanInfo.parseErrors + scanInfo.fetchErrors} manifest(s) failed to parse — check Render logs.`
-                  : " No .manifest.json files found in any messages."}
-              </div>
-            )}
             <div className="flex gap-3 justify-center mt-2">
               <button
                 onClick={() => setShowUpload(true)}
@@ -193,7 +180,11 @@ export default function LibraryPage() {
         {!loading && filtered.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {filtered.map((f) => (
-              <FileCard key={f.fileId} manifest={f} />
+              <FileCard
+                key={f.fileId}
+                manifest={f}
+                onDeleted={(id) => setFiles((prev) => prev.filter((x) => x.fileId !== id))}
+              />
             ))}
           </div>
         )}
