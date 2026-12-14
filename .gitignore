@@ -14,3 +14,7 @@ pnpm-lock.yaml
 # Local notes (contain secrets) and Claude scratch output
 DiscVault.txt
 claude-workspace/
+
+# egui_kittest output on failure (baselines are committed)
+**/tests/snapshots/**/*.diff.png
+**/tests/snapshots/**/*.new.png
