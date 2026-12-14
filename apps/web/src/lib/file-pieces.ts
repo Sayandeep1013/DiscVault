@@ -19,6 +19,27 @@ export class PieceError extends Error {
   }
 }
 
+/**
+ * The webhook that posted the file was deleted in Discord (or its channel was).
+ * Its pieces can't be fetched or removed any more without a bot in that server.
+ */
+export class WebhookGoneError extends PieceError {
+  constructor() {
+    super("This file's vault channel was disconnected in Discord, so its pieces can't be reached.", 409);
+  }
+}
+
+/**
+ * Reads a failed webhook answer: 10008 Unknown Message means the message is
+ * already gone; 10015 Unknown Webhook, or any other 404, means the webhook is.
+ */
+async function webhookAnswer(res: Response): Promise<"message-gone" | "webhook-gone" | "other"> {
+  const code = ((await res.json().catch(() => ({}))) as { code?: unknown }).code;
+  if (code === 10008) return "message-gone";
+  if (code === 10015 || res.status === 404) return "webhook-gone";
+  return "other";
+}
+
 export type Message = { attachments?: Array<{ url?: string; filename?: string }> };
 
 export function urlOf(msg: Message, name: string): string {
@@ -46,12 +67,19 @@ export async function reach(row: FileRow, userId: string): Promise<Reach> {
     return {
       get: async (_channelId: string, messageId: string): Promise<Message> => {
         const res = await discordFetch(`${base}/${messageId}`);
-        if (!res.ok) throw new PieceError(redact(`Discord answered ${res.status} for piece message ${messageId}`, token), 502);
+        if (!res.ok) {
+          if ((await webhookAnswer(res)) === "webhook-gone") throw new WebhookGoneError();
+          throw new PieceError(redact(`Discord answered ${res.status} for piece message ${messageId}`, token), 502);
+        }
         return (await res.json()) as Message;
       },
       del: async (_channelId: string, messageId: string): Promise<void> => {
         const res = await discordFetch(`${base}/${messageId}`, { method: "DELETE" });
-        if (!res.ok && res.status !== 404) throw new PieceError(`Discord answered ${res.status}`, 502);
+        if (res.ok) return;
+        const answer = await webhookAnswer(res);
+        if (answer === "message-gone") return; // already deleted counts as done
+        if (answer === "webhook-gone") throw new WebhookGoneError();
+        throw new PieceError(`Discord answered ${res.status}`, 502);
       },
     };
   }
@@ -101,13 +129,22 @@ export async function pieceUrl(r: Reach, c: ChunkMeta): Promise<string> {
   return urlOf(await r.get(c.discordChannelId, c.discordMessageId), c.attachmentName);
 }
 
+/** What deleting a file's Discord messages achieved. */
+export interface DeleteResult {
+  removed: number;
+  total: number;
+  /** The file's webhook is gone in Discord: its messages stay in the channel. */
+  webhookGone: boolean;
+}
+
 /**
  * Removes the file's messages from Discord; logs how many went. Never throws.
  * Pass `via` when the caller already resolved who can reach the file.
  */
-export async function deletePieces(row: FileRow, userId: string, via?: Reach): Promise<void> {
-  let failed = 0;
+export async function deletePieces(row: FileRow, userId: string, via?: Reach): Promise<DeleteResult> {
+  let removed = 0;
   let forbidden = 0;
+  let webhookGone = false;
   const targets = messagesOf(row);
   try {
     const r = via ?? (await reach(row, userId));
@@ -115,21 +152,26 @@ export async function deletePieces(row: FileRow, userId: string, via?: Reach): P
     await Promise.all(
       targets.map((t) =>
         limit(async () => {
+          if (webhookGone) return; // no point asking for the rest
           try {
             await r.del(t.channelId, t.messageId);
+            removed++;
           } catch (err) {
-            failed++;
-            if ((err as { status?: number }).status === 403) forbidden++; // posted by another bot
+            if (err instanceof WebhookGoneError) webhookGone = true;
+            else if ((err as { status?: number }).status === 403) forbidden++; // posted by another bot
           }
         })
       )
     );
   } catch (err) {
-    failed = targets.length;
     console.error(`[delete] ${row.id}:`, redact(err instanceof Error ? err.message : String(err)));
   }
   console.log(
-    `[delete] ${row.id}: ${targets.length - failed}/${targets.length} Discord messages removed` +
-      (forbidden ? ` (${forbidden} posted by another bot: needs Manage Messages)` : "")
+    `[delete] ${row.id}: ${removed}/${targets.length} Discord messages removed` +
+      (forbidden ? ` (${forbidden} posted by another bot: needs Manage Messages)` : "") +
+      (webhookGone
+        ? ` (the vault channel's webhook ${row.webhookId} is gone in Discord: the rest stay in the channel and can only be removed there by hand)`
+        : "")
   );
+  return { removed, total: targets.length, webhookGone };
 }
