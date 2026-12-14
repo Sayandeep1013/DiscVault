@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 // ── Fakes: database, Discord (webhook calls go through fetch, bot calls through the adapter) ──
 
 const SECRET = "OLD-WEBHOOK-SECRET_x.1";
+const CURRENT_SECRET = "CURRENT-WEBHOOK-SECRET_y.2";
 const chunk = (i: number) => ({
   index: i, discordGuildId: "g1", discordChannelId: "c1", discordMessageId: `${100 + i}`,
   attachmentName: `f1.part00000${i}.bin`, chunkSha256: "a".repeat(64),
@@ -15,6 +16,8 @@ let session: { user_id: string } | null;
 let row: Record<string, unknown> | null;
 let vault: { webhookId: string } | null;
 let hasGuild = false;
+let botGuilds: string[];
+let webhookAnswer: (() => Response) | null; // what GET /webhooks/{id}/{token} answers, when set
 const deleted: string[] = [];
 const pending: Array<Promise<unknown>> = [];
 const botCalls: string[] = [];
@@ -32,8 +35,9 @@ vi.mock("@/lib/db", () => ({
   getActiveWebhookVault: vi.fn(async () => vault),
   markFileDeleted: vi.fn(async (id: string) => { deleted.push(id); }),
   userHasGuild: vi.fn(async () => hasGuild),
-  getWebhookToken: vi.fn(async (owner: string, id: string) => (owner === "u1" && id === "444" ? SECRET : null)),
-  getAllBotConfigs: vi.fn(async () => [{ guildId: "g1" }]),
+  getWebhookToken: vi.fn(async (owner: string, id: string) =>
+    owner === "u1" && id === "444" ? SECRET : owner === "u1" && id === "555" ? CURRENT_SECRET : null),
+  getAllBotConfigs: vi.fn(async () => botGuilds.map((guildId) => ({ guildId }))),
   botConfigToDiscVaultConfig: vi.fn(async () => ({ botToken: "BOT-TOKEN" })),
 }));
 vi.mock("@discvault/discord-adapter", () => ({
@@ -53,12 +57,15 @@ beforeEach(() => {
   session = { user_id: "u1" };
   vault = { webhookId: "555" };
   hasGuild = false;
+  botGuilds = ["g1"];
+  webhookAnswer = null;
   row = { id: "f1", ownerId: "u1", guildId: "g1", webhookId: "555", manifestChannelId: "c1", manifestMessageId: "199",
     deleted: false, manifest };
   for (const a of [deleted, pending, botCalls, webCalls, logs]) a.length = 0;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     webCalls.push({ method: init?.method ?? "GET", url });
+    if (webhookAnswer && !url.includes("/messages/")) return webhookAnswer();
     const mid = url.split("/").pop();
     if ((init?.method ?? "GET") === "DELETE") return new Response(null, { status: 204 });
     return Response.json({ attachments: [{ url: `https://cdn.example/${mid}`, filename: `f1.part00000${Number(mid) - 100}.bin` }] });
@@ -73,12 +80,13 @@ afterEach(() => {
 });
 
 describe("DELETE /api/v2/files/:id", () => {
-  it("current vault: hides the file and hands the app every message id, server touches nothing", async () => {
+  it("current vault: checks the webhook, hides the file and hands the app every message id, deletes nothing", async () => {
     const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
     expect(await res.json()).toEqual({ ok: true, removedBy: "app", messageIds: ["100", "101", "102", "199"] });
     expect(deleted).toEqual(["f1"]);
     await Promise.all(pending);
-    expect(webCalls).toHaveLength(0);
+    expect(webCalls.map((c) => c.method)).toEqual(["GET"]);
+    expect(webCalls[0]!.url).toMatch(/\/api\/v10\/webhooks\/555\/[^/]+$/);
   });
 
   it("older vault: the server deletes through the old webhook, and the token stays out of logs", async () => {
@@ -86,7 +94,7 @@ describe("DELETE /api/v2/files/:id", () => {
     const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
     expect(await res.json()).toEqual({ ok: true, removedBy: "server" });
     await Promise.all(pending);
-    expect(webCalls.map((c) => c.method)).toEqual(["DELETE", "DELETE", "DELETE", "DELETE"]);
+    expect(webCalls.map((c) => c.method)).toEqual(["GET", "DELETE", "DELETE", "DELETE", "DELETE"]);
     expect(webCalls[0]!.url).toContain("/webhooks/444/");
     expect(logs.join("\n")).not.toContain(SECRET);
     expect(logs.join("\n")).toContain("4/4 Discord messages removed");
@@ -97,6 +105,48 @@ describe("DELETE /api/v2/files/:id", () => {
     await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
     await Promise.all(pending);
     expect(botCalls.filter((c) => c.startsWith("DELETE"))).toHaveLength(4);
+  });
+
+  it.each([["current", "555"], ["older", "444"]])("%s vault whose webhook is gone in Discord: 409, the file stays", async (_kind, webhookId) => {
+    row = { ...row!, webhookId };
+    webhookAnswer = () => Response.json({ message: "Unknown Webhook", code: 10015 }, { status: 404 });
+    const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "The vault channel's webhook is gone, so DiscVault can't remove this file's pieces." });
+    expect(deleted).toHaveLength(0);
+    await Promise.all(pending);
+    expect(webCalls.map((c) => c.method)).toEqual(["GET"]);
+    expect(logs.join("\n")).not.toContain(SECRET);
+    expect(logs.join("\n")).not.toContain(CURRENT_SECRET);
+  });
+
+  it("Discord can't be asked about the webhook: 502, the file stays, no token in the answer", async () => {
+    row = { ...row!, webhookId: "444" };
+    webhookAnswer = () => Response.json({ message: `boom /api/webhooks/444/${SECRET}` }, { status: 500 });
+    const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(text).not.toContain(SECRET);
+    expect(deleted).toHaveLength(0);
+    expect(logs.join("\n")).not.toContain(SECRET);
+  });
+
+  it("a vault channel the server has no token for: 409, the file stays", async () => {
+    row = { ...row!, webhookId: "999" };
+    const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/no longer connected/);
+    expect(deleted).toHaveLength(0);
+    expect(webCalls).toHaveLength(0);
+  });
+
+  it("a bot file whose server has no bot connected any more: 409, the file stays", async () => {
+    row = { ...row!, webhookId: null };
+    botGuilds = [];
+    const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toMatch(/server is no longer connected/);
+    expect(deleted).toHaveLength(0);
   });
 
   it("only the owner may delete; a deleted file is gone", async () => {

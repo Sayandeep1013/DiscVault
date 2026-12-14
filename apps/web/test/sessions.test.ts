@@ -59,9 +59,9 @@ describe("bot paths never read webhook vaults", () => {
     await db.getDecryptedBotToken("u", "g").catch(() => null);
     await db.getDecryptedBotToken("u").catch(() => null);
     await db.removeBotConfig("u", "g");
-    await db.listFilesForUser("u");
+    // The library listing reads every vault kind on purpose (S6): test/db-listing.test.ts
     const reads = calls.filter((c) => /FROM bot_configs|JOIN bot_configs/.test(c.sql) && !/^\s*(CREATE|ALTER)/.test(c.sql));
-    expect(reads.length).toBe(6);
+    expect(reads.length).toBe(5);
     for (const r of reads) expect(r.sql).toMatch(/kind = 'bot'/);
   });
 });

@@ -505,46 +505,65 @@ export interface FileMeta {
   manifestMessageId: string | null;
 }
 
-// Insert or update a file. Ownership and Discord locations are only filled in
-// when still empty, so a later sync can never take a file from its owner.
-export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<void> {
+/**
+ * Inserts or updates a bot-posted file (website bot path, sync). An existing row
+ * is only updated when it is live, was posted by a bot (no webhook) and has the
+ * same owner, so nobody can take over a file id: not another user, not a sync
+ * that names no owner for someone's file, not anyone for a deleted file.
+ * Discord locations are only filled in when still empty. Returns "conflict" when
+ * the row exists and nothing was changed.
+ */
+export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<"saved" | "conflict"> {
   const guildId = meta?.guildId ?? manifest.chunks[0]?.discordGuildId ?? null;
-  await (await db()).query(
+  const { rows } = await (await db()).query(
     `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
                         owner_id, guild_id, manifest_channel_id, manifest_message_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      ON CONFLICT(id) DO UPDATE SET
        manifest_json = EXCLUDED.manifest_json,
-       owner_id = COALESCE(files.owner_id, EXCLUDED.owner_id),
        guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
        manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
-       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)`,
+       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
+     WHERE files.owner_id IS NOT DISTINCT FROM EXCLUDED.owner_id
+       AND files.deleted_at IS NULL
+       AND files.webhook_id IS NULL
+     RETURNING id`,
     [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
      manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
      manifest.createdAt, JSON.stringify(manifest),
      meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null]
   );
+  return rows.length > 0 ? "saved" : "conflict";
 }
 
-// Every live file on the servers this user has connected. Sharing works by
-// server: anyone connected to the same server sees the same files.
+// Every live file on the servers this user has connected, through a bot or a
+// webhook vault (current or older). Sharing works by server: anyone connected to
+// the same server sees the same files. One row per file, however many vaults match.
 export async function listFilesForUser(userId: string): Promise<FileEntry[]> {
   const { rows } = await (await db()).query(
-    `SELECT f.manifest_json, f.owner_id, f.guild_id, b.guild_name
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id,
+            (SELECT b.guild_name FROM bot_configs b
+             WHERE b.user_id = $1 AND b.guild_id = f.guild_id AND b.guild_name <> '' LIMIT 1) AS guild_name
      FROM files f
-     JOIN bot_configs b ON b.guild_id = f.guild_id AND b.user_id = $1 AND b.kind = 'bot'
      WHERE f.deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM bot_configs b WHERE b.user_id = $1 AND b.guild_id = f.guild_id)
      ORDER BY f.created_at DESC`,
     [userId]
   );
-  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; guild_name: string }>).map(
+  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; guild_name: string | null }>).map(
     (r) => ({
       ...(JSON.parse(r.manifest_json) as Manifest),
-      _serverName: r.guild_name || r.guild_id,
+      _serverName: r.guild_name || (r.webhook_id ? "Your vault channel" : r.guild_id),
       _guildId: r.guild_id,
       _canDelete: r.owner_id === userId,
     })
   );
+}
+
+/** Whether the user has any vault at all: a bot server or a webhook vault channel. */
+export async function userHasAnyVault(userId: string): Promise<boolean> {
+  const { rows } = await (await db()).query(`SELECT 1 FROM bot_configs WHERE user_id = $1 LIMIT 1`, [userId]);
+  return rows.length > 0;
 }
 
 export interface FileRow {
@@ -624,15 +643,6 @@ export async function userHasGuild(userId: string, guildId: string): Promise<boo
 export async function markFileDeleted(fileId: string): Promise<void> {
   await (await db()).query(`UPDATE files SET deleted_at = $1 WHERE id = $2`, [new Date().toISOString(), fileId]);
   await (await db()).query(`DELETE FROM upload_state WHERE file_id = $1`, [fileId]);
-}
-
-export async function getFileManifest(fileId: string): Promise<Manifest | null> {
-  const { rows } = await (await db()).query(
-    `SELECT manifest_json FROM files WHERE id = $1 AND deleted_at IS NULL`,
-    [fileId]
-  );
-  const row = rows[0] as { manifest_json: string } | undefined;
-  return row ? (JSON.parse(row.manifest_json) as Manifest) : null;
 }
 
 export async function initUploadState(fileId: string, totalChunks: number): Promise<void> {

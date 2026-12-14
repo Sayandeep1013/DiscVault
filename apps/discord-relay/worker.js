@@ -10,6 +10,7 @@ const ROUTES = [
   ["POST", /^\/api\/v10\/oauth2\/token$/], // sign-in and Pick the channel: code exchange
   ["GET", /^\/api\/v10\/users\/@me$/], // who signed in
   ["POST", /^\/api\/v10\/webhooks\/\d{1,25}\/[\w.-]+$/], // the note posted after Pick the channel
+  ["GET", /^\/api\/v10\/webhooks\/\d{1,25}\/[\w.-]+$/], // does the vault's webhook still exist (before a delete, /api/debug)
   ["GET", /^\/api\/v10\/webhooks\/\d{1,25}\/[\w.-]+\/messages\/\d{1,25}$/], // fresh link for an older vault's piece
   ["DELETE", /^\/api\/v10\/webhooks\/\d{1,25}\/[\w.-]+(\/messages\/\d{1,25})?$/], // delete a piece, or an unwanted webhook
 ];

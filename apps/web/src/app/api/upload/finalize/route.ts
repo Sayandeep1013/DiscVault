@@ -1,16 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveConfig } from "@/lib/config-resolver";
-import { saveFile } from "@/lib/db";
+import { resolveUploadTarget, type WebhookUploadTarget } from "@/lib/config-resolver";
+import { getFileRow, saveFile, saveVaultFile } from "@/lib/db";
+import { FILE_ID, checkVaultManifest } from "@/lib/manifest-check";
+import { PIECE_SIZE, TOO_BIG_MESSAGE, WEBHOOK_UPLOAD_LIMIT } from "@/lib/upload-limits";
+import { postWebhookFile, redact } from "@/lib/webhook";
 import { uploadChunk, createDiscordClient } from "@discvault/discord-adapter";
 import { createManifest } from "@discvault/core";
-import type { ChunkMeta } from "@discvault/core";
+import type { ChunkMeta, Manifest } from "@discvault/core";
 import mime from "mime";
 
 export const dynamic = "force-dynamic";
 
+const ID_IN_USE = "This file id is already in use. Upload again to get a new one.";
+
 export async function POST(req: NextRequest) {
-  const resolved = await resolveConfig(req);
-  if (!resolved) return NextResponse.json({ error: "Not configured" }, { status: 401 });
+  const target = await resolveUploadTarget(req);
+  if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
 
   const body = await req.json() as {
     fileId: string;
@@ -31,6 +36,12 @@ export async function POST(req: NextRequest) {
   if (!fileId || !filename || !chunks?.length) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
+  if (typeof fileId !== "string" || !FILE_ID.test(fileId)) {
+    return NextResponse.json({ error: "Invalid fileId" }, { status: 400 });
+  }
+  if (target.kind === "webhook" && !(typeof size === "number" && size <= WEBHOOK_UPLOAD_LIMIT)) {
+    return NextResponse.json({ error: TOO_BIG_MESSAGE }, { status: 413 });
+  }
 
   const chunkMetas: ChunkMeta[] = chunks.map((c) => ({
     index: c.index,
@@ -48,15 +59,25 @@ export async function POST(req: NextRequest) {
     originalFilename: filename,
     size,
     mimeType: mime.getType(filename) ?? "application/octet-stream",
-    chunkSize: 9 * 1024 * 1024,
+    chunkSize: PIECE_SIZE,
     totalChunks: chunks.length,
     fileSha256: "", // web uploads skip full-file hash; per-chunk SHA-256 provides integrity
     chunks: chunkMetas,
   });
 
+  // A file id is the uploader's for good: someone else's, a deleted file's, or
+  // (on the bot path) a webhook file's id is refused before anything is posted.
+  // The save below checks the same in SQL, for two finalizes racing.
+  const existing = await getFileRow(fileId);
+  if (existing && (existing.ownerId !== target.userId || existing.deleted || (target.kind === "bot" && existing.webhookId))) {
+    return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
+  }
+
+  if (target.kind === "webhook") return finalizeWebhook(target, manifest);
+
   // Post the manifest to Discord first so its message ID can be stored (used to
   // delete it later). Non-fatal: the DB copy is enough to list and download.
-  const { config, userId } = resolved;
+  const { config, userId } = target;
   let manifestMessageId: string | null = null;
   try {
     const rest = createDiscordClient({ botToken: config.botToken });
@@ -67,8 +88,9 @@ export async function POST(req: NextRequest) {
     console.error("manifest post failed:", err);
   }
 
+  let result: "saved" | "conflict";
   try {
-    await saveFile(manifest, {
+    result = await saveFile(manifest, {
       ownerId: userId,
       guildId: config.guildId,
       manifestChannelId: config.manifestChannelId,
@@ -78,6 +100,42 @@ export async function POST(req: NextRequest) {
     console.error("saveFile failed:", err);
     return NextResponse.json({ error: "Database error saving manifest" }, { status: 500 });
   }
+  if (result === "conflict") return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
 
   return NextResponse.json({ ok: true, fileId });
+}
+
+// A webhook vault: every piece must be in the vault channel (the browser can't
+// point the manifest anywhere else), the manifest is posted silently through the
+// webhook as a readable backup, and the file is saved with the webhook that
+// posted it, the same way the desktop app saves its uploads.
+async function finalizeWebhook(target: WebhookUploadTarget, built: Manifest): Promise<NextResponse> {
+  const { vault, token, userId } = target;
+  const checked = checkVaultManifest(built, vault);
+  if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
+  const manifest = checked.manifest;
+
+  let manifestMessageId: string | null = null;
+  try {
+    const buf = Buffer.from(JSON.stringify(manifest, null, 2), "utf-8");
+    manifestMessageId = (await postWebhookFile(vault.webhookId, token, `${manifest.fileId}.manifest.json`, buf, "application/json")).messageId;
+  } catch (err) {
+    console.error(`[upload] ${manifest.fileId} manifest post failed:`, redact(err instanceof Error ? err.message : String(err), token));
+  }
+
+  let result: "saved" | "conflict";
+  try {
+    result = await saveVaultFile(manifest, {
+      ownerId: userId,
+      guildId: vault.guildId,
+      channelId: vault.channelId,
+      webhookId: vault.webhookId,
+      manifestMessageId,
+    });
+  } catch (err) {
+    console.error("saveVaultFile failed:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json({ error: "Database error saving manifest" }, { status: 500 });
+  }
+  if (result === "conflict") return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
+  return NextResponse.json({ ok: true, fileId: manifest.fileId });
 }

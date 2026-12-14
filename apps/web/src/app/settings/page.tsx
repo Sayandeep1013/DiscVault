@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { connectMessage } from "@/lib/messages";
 import Link from "next/link";
+import { VaultChannelCard, botServersEmptyText, type VaultChannelInfo } from "@/components/VaultChannel";
 
 interface ServerEntry {
   guildId: string;
@@ -16,6 +17,8 @@ interface ServerEntry {
 interface ConfigDisplay {
   configured: boolean;
   servers: ServerEntry[];
+  /** The channel picked on Discord's screen (webhook vault), if any */
+  vault?: VaultChannelInfo | null;
 }
 
 export default function SettingsPage() {
@@ -149,6 +152,7 @@ export default function SettingsPage() {
   };
 
   const servers = config?.servers ?? [];
+  const vault = config?.vault ?? null;
 
   return (
     <div className="min-h-screen relative z-10">
@@ -163,20 +167,23 @@ export default function SettingsPage() {
           <p className="text-red-400 text-sm border-l-2 border-red-400 pl-3" role="alert">{connectError}</p>
         )}
 
-        {/* Connected Servers */}
+        {/* The vault channel (no bot); shown only once Settings has loaded */}
+        {config && <VaultChannelCard vault={vault} />}
+
+        {/* Bot servers (Advanced) */}
         <section className="blueprint-panel p-5">
           <div className="flex items-center justify-between mb-4 pb-2 border-b border-blueprint-border">
             <div className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold">
-              Connected Servers ({servers.length})
+              Bot servers, advanced ({servers.length})
             </div>
-            <Link href="/setup"
+            <Link href="/setup?advanced=1"
               className="text-xs border border-blueprint-cyan text-blueprint-cyan px-3 py-1 hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors">
-              + Add Server
+              + Add bot server
             </Link>
           </div>
 
-          {servers.length === 0 && (
-            <div className="text-blueprint-muted text-xs">No servers connected. <Link href="/setup" className="text-blueprint-cyan hover:underline">Set up your first bot →</Link></div>
+          {config && servers.length === 0 && (
+            <div className="text-blueprint-muted text-xs">{botServersEmptyText(vault !== null)}</div>
           )}
           {removeError && (
             <div className="text-red-400 text-xs border border-red-900 px-3 py-2">{removeError}</div>

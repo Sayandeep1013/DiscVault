@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
-import { saveBotConfig, getAllBotConfigs, removeBotConfig } from "@/lib/db";
+import { saveBotConfig, getAllBotConfigs, removeBotConfig, getActiveWebhookVault } from "@/lib/db";
 import { encryptToken } from "@/lib/crypto";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { Routes } from "discord-api-types/v10";
@@ -11,9 +11,11 @@ export async function GET(req: NextRequest) {
   const ctx = await requireAuth(req).catch(() => null);
   if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const configs = await getAllBotConfigs(ctx.userId);
+  const [configs, vault] = await Promise.all([getAllBotConfigs(ctx.userId), getActiveWebhookVault(ctx.userId)]);
   return NextResponse.json({
-    configured: configs.length > 0,
+    configured: configs.length > 0 || vault !== null,
+    // The channel picked on Discord's screen: ids and date only, never the webhook link
+    vault: vault ? { guildId: vault.guildId, channelId: vault.channelId, connectedAt: vault.createdAt } : null,
     servers: configs.map((c) => ({
       guildId: c.guildId,
       guildName: c.guildName,

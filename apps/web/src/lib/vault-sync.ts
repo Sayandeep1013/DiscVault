@@ -65,6 +65,9 @@ export async function syncServer(userId: string, botConfig: BotConfig): Promise<
           clearTimeout(timeout);
           if (!res.ok) { result.errors++; continue; }
           const manifest = parseManifest(await res.json());
+          // A file already saved under another owner, by a webhook, or deleted
+          // is left as it is (saveFile answers "conflict"); a file with no owner
+          // yet gets one in the repair pass below, from who posted its pieces.
           await saveFile(manifest, {
             ownerId: ownBotId && msg.author?.id === ownBotId ? userId : null,
             guildId: manifest.chunks[0]?.discordGuildId ?? botConfig.guildId,
