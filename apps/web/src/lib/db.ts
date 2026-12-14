@@ -141,6 +141,13 @@ async function db(): Promise<Pool> {
       ALTER TABLE files ADD COLUMN IF NOT EXISTS deleted_at TEXT;
       CREATE INDEX IF NOT EXISTS files_guild_idx ON files (guild_id);
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS hashed BOOLEAN NOT NULL DEFAULT false;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device_name TEXT;
+      CREATE TABLE IF NOT EXISTS login_codes (
+        code_hash   TEXT PRIMARY KEY,
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        challenge   TEXT NOT NULL,
+        expires_at  TEXT NOT NULL
+      );
     `));
     // Sessions used to be stored in plain text. Hash those rows in place, once;
     // rows written since are marked hashed and are left alone.
@@ -176,25 +183,65 @@ export async function upsertUser(id: string, username: string, avatar: string | 
 
 export type SessionSource = "web" | "cli" | "desktop";
 
-export async function createSession(token: string, userId: string, source: SessionSource = "web"): Promise<void> {
+export async function createSession(
+  token: string,
+  userId: string,
+  source: SessionSource = "web",
+  deviceName: string | null = null
+): Promise<void> {
   const days = source === "web" ? 7 : 90;
   const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
   await (await db()).query(
-    `INSERT INTO sessions (token, user_id, expires_at, source, hashed) VALUES ($1, $2, $3, $4, true)`,
-    [hashToken(token), userId, expiresAt, source]
+    `INSERT INTO sessions (token, user_id, expires_at, source, hashed, device_name) VALUES ($1, $2, $3, $4, true, $5)`,
+    [hashToken(token), userId, expiresAt, source, deviceName]
   );
 }
 
 export async function getUserBySession(
   token: string
 ): Promise<{ user_id: string; username: string; avatar: string | null } | null> {
+  const hash = hashToken(token);
+  const now = Date.now();
   const { rows } = await (await db()).query(
-    `SELECT u.id AS user_id, u.username, u.avatar
+    `SELECT u.id AS user_id, u.username, u.avatar, s.source, s.expires_at
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token = $1 AND s.expires_at > $2`,
-    [hashToken(token), new Date().toISOString()]
+    [hash, new Date(now).toISOString()]
   );
-  return (rows[0] as { user_id: string; username: string; avatar: string | null } | undefined) ?? null;
+  const row = rows[0] as
+    | { user_id: string; username: string; avatar: string | null; source: string; expires_at: string }
+    | undefined;
+  if (!row) return null;
+  // Desktop and CLI sessions last 90 days from last use: renew when under 30 left.
+  if ((row.source === "desktop" || row.source === "cli") && Date.parse(row.expires_at) - now < 30 * 86_400_000) {
+    await (await db()).query(`UPDATE sessions SET expires_at = $2 WHERE token = $1`, [
+      hash,
+      new Date(now + 90 * 86_400_000).toISOString(),
+    ]);
+  }
+  return { user_id: row.user_id, username: row.username, avatar: row.avatar };
+}
+
+// ── Desktop sign-in codes (one use, two minutes) ──────────────────────────────
+
+export async function createLoginCode(code: string, userId: string, challenge: string, ttlMs: number): Promise<void> {
+  const d = await db();
+  await d.query(`DELETE FROM login_codes WHERE expires_at < $1`, [new Date().toISOString()]);
+  await d.query(
+    `INSERT INTO login_codes (code_hash, user_id, challenge, expires_at) VALUES ($1, $2, $3, $4)`,
+    [hashToken(code), userId, challenge, new Date(Date.now() + ttlMs).toISOString()]
+  );
+}
+
+/** Removes the code and returns it if it existed and had not expired. */
+export async function consumeLoginCode(code: string): Promise<{ userId: string; challenge: string } | null> {
+  const { rows } = await (await db()).query(
+    `DELETE FROM login_codes WHERE code_hash = $1 RETURNING user_id, challenge, expires_at`,
+    [hashToken(code)]
+  );
+  const row = rows[0] as { user_id: string; challenge: string; expires_at: string } | undefined;
+  if (!row || Date.parse(row.expires_at) < Date.now()) return null;
+  return { userId: row.user_id, challenge: row.challenge };
 }
 
 export async function deleteSession(token: string): Promise<void> {
