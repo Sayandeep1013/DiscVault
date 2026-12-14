@@ -1,0 +1,13 @@
+[package]
+name = "vault-core"
+description = "DiscVault without a UI: manifests, piece naming, hashing, transfers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+nanoid.workspace = true

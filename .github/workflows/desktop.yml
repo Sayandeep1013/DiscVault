@@ -1,0 +1,69 @@
+name: Desktop
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "apps/desktop/**"
+      - "packages/core/fixtures/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - "packages/core/fixtures/**"
+      - ".github/workflows/desktop.yml"
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: apps/desktop
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Release build
+        run: cargo build --release --locked -p discvault
+
+      - name: Size
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/DiscVault.exe
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          "DiscVault.exe: $mb MB (budget 15 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          if ($mb -gt 15) { throw "Exe is over the 15 MB budget" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscVault-windows-x64
+          path: apps/desktop/target/release/DiscVault.exe
+          if-no-files-found: error
