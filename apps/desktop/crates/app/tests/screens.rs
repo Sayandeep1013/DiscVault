@@ -6,7 +6,9 @@
 use std::{cell::RefCell, sync::Arc};
 
 use discvault::{
-    model::{Account, Action, Direction, FileRow, Gate, Model, Page, Status, Step, TransferRow, TransferState},
+    model::{
+        Account, Action, AppUpdate, Direction, FileRow, Gate, Model, Page, Status, Step, TransferRow, TransferState,
+    },
     motion,
     skin::{self, Skin},
     view,
@@ -262,6 +264,15 @@ fn settings_page() {
     });
 }
 
+#[test]
+fn settings_update_ready() {
+    check("settings_update_ready", || Model {
+        page: Page::Settings,
+        update: AppUpdate::Ready("0.1.1".into()),
+        ..library()
+    });
+}
+
 // ------------------------------------------------------------ buttons ask for the right thing
 
 fn click(model: &mut Model, label: &str) -> Vec<Action> {
@@ -278,6 +289,16 @@ fn click(model: &mut Model, label: &str) -> Vec<Action> {
 #[test]
 fn sign_in_button() {
     assert_eq!(click(&mut Model::new(), "Sign in with Discord"), vec![Action::SignIn]);
+}
+
+#[test]
+fn restart_to_update_button() {
+    let mut m = Model {
+        page: Page::Settings,
+        update: AppUpdate::Ready("0.1.1".into()),
+        ..library()
+    };
+    assert_eq!(click(&mut m, "Restart to update"), vec![Action::RestartToUpdate]);
 }
 
 #[test]

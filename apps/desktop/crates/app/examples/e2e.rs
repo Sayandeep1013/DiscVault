@@ -76,6 +76,7 @@ impl Run {
                 }
             },
             Event::TransferGone(id) => s.transfers.retain(|t| t.id != id),
+            Event::Update(_) => {}
             Event::Status(st) => {
                 let text = format!("{st:?}");
                 if text != s.status {
