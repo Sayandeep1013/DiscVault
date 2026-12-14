@@ -41,12 +41,21 @@ fn harness<'a>(model: &'a mut Model, actions: &'a RefCell<Vec<Action>>) -> Harne
 
 /// Snapshots one state in both looks; reports every failure at the end.
 fn check(name: &str, build: impl Fn() -> Model) {
+    check_at(name, None, build);
+}
+
+/// Like `check`, with the widget labelled `at` scrolled into view first.
+fn check_at(name: &str, at: Option<&str>, build: impl Fn() -> Model) {
     let mut errors = Vec::new();
     for skin in [Skin::Blueprint, Skin::Discord] {
         let mut m = build();
         m.prefs.skin = skin;
         let actions = RefCell::new(Vec::new());
         let mut h = harness(&mut m, &actions);
+        if let Some(label) = at {
+            h.get_by_label(label).scroll_to_me();
+            h.run();
+        }
         let file = format!("{}_{name}", skin.label().to_lowercase());
         if let Err(e) = h.try_snapshot(&file) {
             errors.push(format!("{file}: {e}"));
@@ -266,7 +275,7 @@ fn settings_page() {
 
 #[test]
 fn settings_update_ready() {
-    check("settings_update_ready", || Model {
+    check_at("settings_update_ready", Some("Restart to update"), || Model {
         page: Page::Settings,
         update: AppUpdate::Ready("0.1.1".into()),
         ..library()
@@ -298,7 +307,16 @@ fn restart_to_update_button() {
         update: AppUpdate::Ready("0.1.1".into()),
         ..library()
     };
-    assert_eq!(click(&mut m, "Restart to update"), vec![Action::RestartToUpdate]);
+    let actions = RefCell::new(Vec::new());
+    {
+        let mut h = harness(&mut m, &actions);
+        h.get_by_label("Restart to update").scroll_to_me();
+        h.run();
+        actions.borrow_mut().clear();
+        h.get_by_label("Restart to update").click();
+        h.run();
+    }
+    assert_eq!(actions.into_inner(), vec![Action::RestartToUpdate]);
 }
 
 #[test]
