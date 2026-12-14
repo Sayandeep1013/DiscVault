@@ -997,8 +997,14 @@ impl Speed {
     }
 }
 
+/// Opens a link in the default browser, or with `DISCVAULT_BROWSER` when set
+/// (a program given the link as its argument, like `$BROWSER` elsewhere).
 fn open_in_browser(url: &str) {
-    if let Err(e) = open::that_detached(url) {
+    let opened = match std::env::var("DISCVAULT_BROWSER") {
+        Ok(program) if !program.trim().is_empty() => open::with_detached(url, program.trim()),
+        _ => open::that_detached(url),
+    };
+    if let Err(e) = opened {
         tracing::warn!("couldn't open the browser: {e}");
     }
 }

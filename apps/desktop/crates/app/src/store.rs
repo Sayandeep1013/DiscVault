@@ -10,7 +10,11 @@ use vault_core::api::LibraryFile;
 use crate::model::Prefs;
 
 /// `%APPDATA%\DiscVault`, or a `DiscVault` folder here when Windows doesn't say.
+/// `DISCVAULT_DATA_DIR` puts it elsewhere (a second profile, the live test).
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("DISCVAULT_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))

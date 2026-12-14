@@ -2,9 +2,15 @@
 //! the PC awake during transfers, the animation switch and the PC's name. Other
 //! systems get stand-ins so the app still builds and its tests run there.
 
-/// The generic credential that holds the device session.
+/// The generic credential that holds the device session. `DISCVAULT_PROFILE`
+/// gives a second, separate sign-in on the same PC (plan E2, and the live test).
 #[cfg(windows)]
-const TARGET: &str = "DiscVault/session";
+fn target() -> String {
+    match std::env::var("DISCVAULT_PROFILE") {
+        Ok(p) if !p.trim().is_empty() => format!("DiscVault/session/{}", p.trim()),
+        _ => "DiscVault/session".to_owned(),
+    }
+}
 
 /// A NUL-terminated wide string for the W functions.
 #[cfg(windows)]
@@ -20,7 +26,7 @@ fn wide(s: &str) -> Vec<u16> {
 #[cfg(windows)]
 pub fn read_session() -> Option<String> {
     use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
-    let target = wide(TARGET);
+    let target = wide(&target());
     let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: `target` is NUL-terminated and outlives the call. On success CredReadW
     // points `cred` at one CREDENTIALW it allocated; it is freed below with CredFree.
@@ -50,7 +56,7 @@ pub fn save_session(token: &str) -> Result<(), String> {
     use windows_sys::Win32::Security::Credentials::{
         CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
     };
-    let mut target = wide(TARGET);
+    let mut target = wide(&target());
     let mut user = wide("DiscVault");
     let size = u32::try_from(token.len()).map_err(|_| "The sign-in is too long to save.".to_owned())?;
     // SAFETY: CREDENTIALW is plain data (integers and raw pointers); all zeroes is a valid empty value.
@@ -77,7 +83,7 @@ pub fn save_session(token: &str) -> Result<(), String> {
 #[cfg(windows)]
 pub fn forget_session() {
     use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-    let target = wide(TARGET);
+    let target = wide(&target());
     // SAFETY: `target` is NUL-terminated and outlives the call.
     unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
 }
