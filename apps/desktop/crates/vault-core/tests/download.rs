@@ -134,7 +134,7 @@ async fn resumes_without_fetching_kept_pieces_again() {
         .unwrap_err();
     assert_eq!(err, DownloadError::Paused);
     let kept = std::fs::metadata(DownloadEngine::part_path(&dest)).unwrap().len();
-    assert!(kept >= 2 * PIECE && kept % PIECE == 0, "{kept}");
+    assert!(kept >= 2 * PIECE && kept.is_multiple_of(PIECE), "{kept}");
     let fetched_before = r.cdn.fetches.lock().unwrap().len();
 
     DownloadEngine::new(2)

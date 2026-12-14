@@ -15,8 +15,11 @@ use wiremock::{matchers::any, Mock, MockServer, Request, Respond, ResponseTempla
 
 pub const TOKEN: &str = "fake-token";
 
+/// One post: filename, bytes, message id.
+pub type Post = (String, Vec<u8>, String);
+
 #[derive(Clone, Default)]
-pub struct Posts(pub Arc<Mutex<Vec<(String, Vec<u8>, String)>>>); // (filename, bytes, message id)
+pub struct Posts(pub Arc<Mutex<Vec<Post>>>);
 
 /// Message ids whose CDN copy comes back damaged, and CDN fetch counts.
 #[derive(Clone, Default)]
