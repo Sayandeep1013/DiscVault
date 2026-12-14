@@ -4,6 +4,8 @@
 
 pub mod hash;
 pub mod manifest;
+pub mod redact;
+pub mod webhook;
 
 pub use manifest::{
     chunk_attachment_name, manifest_filename, new_file_id, piece_count, ChunkMeta, Manifest, ManifestError, PIECE_SIZE,

@@ -16,6 +16,10 @@ thiserror = "2"
 nanoid = "0.5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 tracing = "0.1"
+bytes = "1"
+reqwest = { version = "0.13", features = ["json", "multipart"] }
+wiremock = "0.6"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 # Small, fast release build: the budget is a <= 15 MB exe
 [profile.release]
