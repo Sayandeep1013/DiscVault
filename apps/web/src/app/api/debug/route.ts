@@ -53,7 +53,14 @@ export async function GET(req: NextRequest) {
       const me = await rest.get(Routes.user("@me")) as { username: string; id: string };
       result["discordBot"] = { ok: true, username: me.username, id: me.id };
     } catch (err) {
-      result["discordBot"] = { ok: false, error: String(err) };
+      const rl = err as { retryAfter?: number; global?: boolean; scope?: string };
+      result["discordBot"] = {
+        ok: false,
+        error: String(err),
+        ...(rl.retryAfter !== undefined
+          ? { rateLimit: { retryAfterSec: Math.round(rl.retryAfter / 1000), global: rl.global, scope: rl.scope } }
+          : {}),
+      };
     }
   } else {
     result["discordBot"] = { ok: false, reason: "No bot token available" };
