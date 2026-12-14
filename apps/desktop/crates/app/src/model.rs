@@ -101,6 +101,8 @@ pub struct FileRow {
     pub kind: Kind,
     /// Posted through an older vault channel or by the old bot.
     pub elsewhere: bool,
+    /// Only the person who uploaded a file may delete it.
+    pub can_delete: bool,
 }
 
 impl FileRow {
@@ -113,6 +115,7 @@ impl FileRow {
             added: added.to_owned(),
             kind: Kind::of(name),
             elsewhere: false,
+            can_delete: true,
         }
     }
 }
@@ -167,6 +170,9 @@ pub struct Prefs {
     pub downloads: String,
     pub pieces_at_once: u8,
     pub keep_awake: bool,
+    /// Movement off (positions jump, colours still fade briefly). Starts as
+    /// Windows' "Animation effects" setting says.
+    pub reduce_motion: bool,
 }
 
 impl Default for Prefs {
@@ -176,6 +182,7 @@ impl Default for Prefs {
             downloads: String::new(),
             pieces_at_once: 2,
             keep_awake: true,
+            reduce_motion: false,
         }
     }
 }
@@ -264,6 +271,7 @@ pub enum Action {
     SetSkin(Skin),
     SetPiecesAtOnce(u8),
     SetKeepAwake(bool),
+    SetReduceMotion(bool),
     ChooseDownloads,
     ChangeChannel,
     SignOut,

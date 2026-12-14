@@ -43,15 +43,16 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
-        Self {
-            model: Model::new(),
-            applied: None,
-        }
+        let mut model = Model::new();
+        model.prefs.reduce_motion = !windows_animates();
+        Self { model, applied: None }
     }
 
     fn handle(&mut self, action: Action) {
-        if let Action::SetSkin(skin) = action {
-            self.model.prefs.skin = skin;
+        match action {
+            Action::SetSkin(skin) => self.model.prefs.skin = skin,
+            Action::SetReduceMotion(on) => self.model.prefs.reduce_motion = on,
+            _ => {}
         }
     }
 }
@@ -66,4 +67,20 @@ impl eframe::App for Window {
             self.handle(action);
         }
     }
+}
+
+/// Windows' own "Animation effects" switch (Settings, Accessibility, Visual
+/// effects). Reduce motion starts out the other way round from it.
+#[cfg(windows)]
+fn windows_animates() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut on: i32 = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer given.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    ok == 0 || on != 0
+}
+
+#[cfg(not(windows))]
+fn windows_animates() -> bool {
+    true
 }

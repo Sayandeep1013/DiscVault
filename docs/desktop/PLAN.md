@@ -258,6 +258,20 @@ difference, and a deliberate change is re-baselined the same way.
 - [ ] A6 Settings, sign out, Credential Manager. *Check: baseline of Settings; steps: sign out → `cmdkey /list` shows no DiscVault entry.*
 - [ ] A7 Keep awake and quit prompt. *Check (steps): during an upload `powercfg /requests` lists DiscVault; closing the window shows the quit prompt; after the upload it is gone.*
 - [ ] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
+- [ ] A9 Motion (owner, 14 Dec: "nothing should feel stiff"). All of it in `app/src/motion.rs`, ease-out, repaints only while something moves:
+  - hover and focus fade in 120 ms; a held button shrinks 3 %;
+  - a new page or sign-in step fades in and settles 10-12 px upward (220 ms);
+  - the kind filter's highlight slides between rows (240 ms);
+  - tiles come in 25 ms apart after a kind change (at most 150 ms);
+  - the Discord rail icon rounds into a squircle and its pill grows;
+  - the transfers badge grows in;
+  - progress lines glide between engine updates;
+  - a moving dash while waking or waiting for the browser;
+  - switching looks rises out of the new look's background (280 ms).
+
+  "Reduce motion" in Settings starts from Windows' Animation effects: positions jump, colours fade in 60 ms and the dash stands still. Snapshots freeze all motion.
+
+  *Check: screen tests green with the new waking, waiting and settings baselines; on the release exe, Task Manager shows 0 % CPU when idle and the owner judges the feel.*
 
 ### M5 End to end (spare account, Experimental, `dv-webhook-test`)
 - [ ] E1 Fresh install: sign in, connect, upload 30 MB, download, delete. *Check: SHA-256 equal; channel has no DiscVault messages afterwards.*

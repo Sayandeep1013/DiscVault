@@ -7,6 +7,7 @@ use std::{cell::RefCell, sync::Arc};
 
 use discvault::{
     model::{Account, Action, Direction, FileRow, Gate, Model, Page, Status, Step, TransferRow, TransferState},
+    motion,
     skin::{self, Skin},
     view,
 };
@@ -25,6 +26,8 @@ fn harness<'a>(model: &'a mut Model, actions: &'a RefCell<Vec<Action>>) -> Harne
             ui.ctx()
                 .add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
             skin::apply(ui.ctx(), skin);
+            // snapshots show where things settle, so nothing moves in them
+            motion::freeze(ui.ctx());
             ui.ctx().request_repaint();
             return;
         }

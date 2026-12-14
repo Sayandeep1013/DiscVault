@@ -8,7 +8,10 @@ use eframe::egui::{
     Role, Sense, Stroke, StrokeKind, TextFormat, Ui, WidgetInfo,
 };
 
-use crate::skin::{Palette, Skin};
+use crate::{
+    motion,
+    skin::{Palette, Skin},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -36,37 +39,39 @@ pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Opt
         return response;
     }
     let hot = enabled && (response.hovered() || response.has_focus());
-    let (fill, stroke, ink) = match (p.skin, tone) {
-        (Skin::Blueprint, Tone::Primary) => (if hot { p.muted } else { p.accent }, Stroke::NONE, p.on_accent),
-        (Skin::Blueprint, Tone::Quiet) => (
-            if hot { p.hover } else { Color32::TRANSPARENT },
-            Stroke::new(1.5, p.line_strong),
-            p.text,
-        ),
-        (Skin::Blueprint, Tone::Danger) => (
-            if hot { p.hover } else { Color32::TRANSPARENT },
-            Stroke::new(1.5, p.danger),
-            p.danger,
-        ),
-        (Skin::Discord, Tone::Primary) => (
-            if hot { darken(p.accent, 0.12) } else { p.accent },
-            Stroke::NONE,
-            p.on_accent,
-        ),
-        (Skin::Discord, Tone::Quiet) => (if hot { p.line_strong } else { p.hover }, Stroke::NONE, p.text),
-        (Skin::Discord, Tone::Danger) => (
-            if hot { darken(p.danger, 0.12) } else { p.danger },
-            Stroke::NONE,
-            Color32::WHITE,
-        ),
+    // (rest, hovered) fill, stroke, label colour
+    let (rest, lit, stroke, ink) = match (p.skin, tone) {
+        (Skin::Blueprint, Tone::Primary) => (p.accent, p.muted, Stroke::NONE, p.on_accent),
+        (Skin::Blueprint, Tone::Quiet) => (Color32::TRANSPARENT, p.hover, Stroke::new(1.5, p.line_strong), p.text),
+        (Skin::Blueprint, Tone::Danger) => (Color32::TRANSPARENT, p.hover, Stroke::new(1.5, p.danger), p.danger),
+        (Skin::Discord, Tone::Primary) => (p.accent, darken(p.accent, 0.12), Stroke::NONE, p.on_accent),
+        (Skin::Discord, Tone::Quiet) => (p.hover, p.line_strong, Stroke::NONE, p.text),
+        (Skin::Discord, Tone::Danger) => (p.danger, darken(p.danger, 0.12), Stroke::NONE, Color32::WHITE),
     };
+    let lift = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let squeeze = motion::toggle(ui, response.id.with("press"), pressed, motion::PRESS);
+    let focus = motion::fade(ui, response.id.with("focus"), response.has_focus(), motion::HOVER);
     let alpha = if enabled { 1.0 } else { 0.45 };
+    // held down: 3 % smaller, around its centre
+    let body = rect.shrink2(rect.size() * 0.015 * squeeze);
     let painter = ui.painter();
-    painter.rect(rect, p.r(), fill.gamma_multiply(alpha), stroke, StrokeKind::Inside);
-    if response.has_focus() {
-        painter.rect_stroke(rect.expand(3.0), p.r(), Stroke::new(1.5, p.text), StrokeKind::Outside);
+    painter.rect(
+        body,
+        p.r(),
+        motion::mix(rest, lit, lift).gamma_multiply(alpha),
+        stroke,
+        StrokeKind::Inside,
+    );
+    if focus > 0.0 {
+        painter.rect_stroke(
+            body.expand(3.0),
+            p.r(),
+            Stroke::new(1.5, p.text.gamma_multiply(focus)),
+            StrokeKind::Outside,
+        );
     }
-    let text_pos = rect.center() - galley.size() / 2.0;
+    let text_pos = body.center() - galley.size() / 2.0;
     painter.galley(text_pos, galley, ink.gamma_multiply(alpha));
     response
 }

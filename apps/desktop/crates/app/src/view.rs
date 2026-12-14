@@ -11,6 +11,7 @@ use crate::{
         human_size, time_left, type_tag, Action, Direction, FileRow, Gate, Kind, Model, Page, Status, Step,
         TransferRow, TransferState,
     },
+    motion::{self, mix},
     skin::{Palette, Skin},
     widgets::{
         button, button_sized, dimension_line, glyph, grid_paper, one_line, progress_line, vault_drawing, Glyph, Tone,
@@ -19,11 +20,21 @@ use crate::{
 
 pub fn draw(ui: &mut Ui, m: &mut Model) -> Vec<Action> {
     let p = Palette::of(m.prefs.skin);
+    motion::set_reduced(ui.ctx(), m.prefs.reduce_motion);
     let mut out = Vec::new();
+    let look = motion::enter(ui, Id::unique("look"), m.prefs.skin, motion::LOOK, 0.0);
     match m.gate.clone() {
         Gate::Ready => shell(ui, m, p, &mut out),
-        Gate::Welcome(step) => gate_screen(ui, p, |ui| welcome(ui, p, &step, &mut out)),
-        Gate::ChooseChannel(step) => gate_screen(ui, p, |ui| choose_channel(ui, p, &step, &mut out)),
+        Gate::Welcome(step) => gate_screen(ui, p, "welcome", |ui| welcome(ui, p, &step, &mut out)),
+        Gate::ChooseChannel(step) => gate_screen(ui, p, "channel", |ui| choose_channel(ui, p, &step, &mut out)),
+    }
+    if look < 1.0 {
+        // a new look rises out of its own background colour, which also covers
+        // the one frame drawn before its fonts arrive
+        let veil = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("look-veil")));
+        veil.rect_filled(ui.max_rect(), CornerRadius::ZERO, p.main.gamma_multiply(1.0 - look));
     }
     out
 }
@@ -45,16 +56,40 @@ fn page_title(ui: &mut Ui, p: &Palette, s: &str) {
 
 // ---------------------------------------------------------------- before the library
 
-fn gate_screen(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui)) {
+fn gate_screen(ui: &mut Ui, p: &Palette, screen: &str, add: impl FnOnce(&mut Ui)) {
     CentralPanel::default().frame(Frame::new().fill(p.main)).show(ui, |ui| {
         grid_paper(ui.painter(), ui.max_rect(), p);
+        // a new screen (welcome, then the channel) fades in and settles upward
+        let t = motion::enter(ui, Id::unique("gate-screen"), screen, motion::ENTER, 0.0);
+        ui.multiply_opacity(t);
         let top = ((ui.available_height() - 560.0) / 2.0).max(28.0);
-        ui.add_space(top);
+        ui.add_space(top + (1.0 - t) * 12.0);
         ui.vertical_centered(|ui| {
             ui.set_max_width(540.0);
             add(ui);
         });
     });
+}
+
+/// A thin line with a short dash gliding back and forth: "working on it".
+/// With Reduce motion the dash sits still in the middle; the words say the rest.
+fn working_line(ui: &mut Ui, p: &Palette, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 3.0), Sense::hover());
+    let painter = ui.painter();
+    let track = if p.grid {
+        p.line_strong.gamma_multiply(0.25)
+    } else {
+        p.line_strong
+    };
+    painter.rect_filled(rect, CornerRadius::same(1), track);
+    let dash = rect.width() * 0.28;
+    let at = motion::sweep(ui).unwrap_or(0.5);
+    let x = rect.left() + (rect.width() - dash) * at;
+    painter.rect_filled(
+        Rect::from_min_size(pos2(x, rect.top()), vec2(dash, rect.height())),
+        CornerRadius::same(1),
+        if p.grid { p.text } else { p.accent },
+    );
 }
 
 fn welcome(ui: &mut Ui, p: &Palette, step: &Step, out: &mut Vec<Action>) {
@@ -89,6 +124,21 @@ fn welcome(ui: &mut Ui, p: &Palette, step: &Step, out: &mut Vec<Action>) {
 
 /// The button and the line under it, for each step state.
 fn gate_step(ui: &mut Ui, p: &Palette, step: &Step, label: &str, hint: &str, go: Action, out: &mut Vec<Action>) {
+    // each new step (waking, waiting, failed) fades in where the button was
+    let t = motion::enter(
+        ui,
+        Id::unique(("gate-step", label)),
+        format!("{step:?}"),
+        motion::ENTER,
+        0.0,
+    );
+    let before = ui.opacity();
+    ui.multiply_opacity(t);
+    step_body(ui, p, step, label, hint, go, out);
+    ui.set_opacity(before);
+}
+
+fn step_body(ui: &mut Ui, p: &Palette, step: &Step, label: &str, hint: &str, go: Action, out: &mut Vec<Action>) {
     match step {
         Step::Idle => {
             if button_sized(ui, p, label, Tone::Primary, Some(260.0)).clicked() {
@@ -100,6 +150,7 @@ fn gate_step(ui: &mut Ui, p: &Palette, step: &Step, label: &str, hint: &str, go:
             ui.add_enabled_ui(false, |ui| {
                 button_sized(ui, p, "Waking up DiscVault…", Tone::Primary, Some(260.0))
             });
+            working_line(ui, p, 260.0);
             muted(
                 ui,
                 p,
@@ -108,6 +159,7 @@ fn gate_step(ui: &mut Ui, p: &Palette, step: &Step, label: &str, hint: &str, go:
         }
         Step::WaitingForBrowser => {
             text(ui, "Finish in your browser", p.strong(17.0), p.text);
+            working_line(ui, p, 200.0);
             muted(
                 ui,
                 p,
@@ -232,13 +284,17 @@ fn shell(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
     status_line(ui, m, p);
     CentralPanel::default().frame(Frame::new().fill(p.main)).show(ui, |ui| {
         grid_paper(ui.painter(), ui.max_rect(), p);
-        Frame::new()
-            .inner_margin(Margin::symmetric(28, 22))
-            .show(ui, |ui| match m.page {
+        Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
+            // a new page fades in and settles 10 px upward
+            let t = motion::enter(ui, Id::unique("page"), format!("{:?}", m.page), motion::ENTER, 0.0);
+            ui.multiply_opacity(t);
+            ui.add_space((1.0 - t) * 10.0);
+            match m.page {
                 Page::Library => library(ui, m, p, out),
                 Page::Transfers => transfers(ui, m, p, out),
                 Page::Settings => settings(ui, m, p, out),
-            });
+            }
+        });
     });
     confirm_delete(ui, m, p, out);
 }
@@ -289,30 +345,28 @@ fn rail_item(ui: &mut Ui, p: &Palette, g: Glyph, label: &str, selected: bool, ba
     let (rect, response) = ui.allocate_exact_size(vec2(72.0, 58.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     let hot = response.hovered() || response.has_focus();
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let on = motion::toggle(ui, response.id.with("on"), selected, motion::ENTER);
+    let on_colour = motion::fade(ui, response.id.with("on-colour"), selected, motion::ENTER);
     let icon = Rect::from_center_size(rect.center(), vec2(46.0, 46.0));
     let painter = ui.painter();
     let ink = match p.skin {
         Skin::Blueprint => {
-            if selected {
-                painter.rect_filled(icon, p.r(), p.line_strong);
-                p.on_accent
-            } else {
-                painter.rect(
-                    icon,
-                    p.r(),
-                    if hot { p.hover } else { p.rail },
-                    p.hairline(),
-                    StrokeKind::Inside,
-                );
-                p.text
-            }
+            let fill = mix(mix(p.rail, p.hover, lit), p.line_strong, on_colour);
+            let mut edge = p.hairline();
+            edge.color = edge.color.gamma_multiply(1.0 - on_colour);
+            painter.rect(icon, p.r(), fill, edge, StrokeKind::Inside);
+            mix(p.text, p.on_accent, on_colour)
         }
         Skin::Discord => {
-            let round = if selected || hot { 16 } else { 23 };
-            let fill = if selected || hot { p.accent } else { p.main };
+            // Discord's server icons: a circle that rounds into a squircle, and a
+            // pill on the left edge that grows from hover height to full
+            let shape = on.max(lit);
+            let round = motion::lerp(23.0, 16.0, shape).round() as u8;
+            let fill = mix(p.main, p.accent, on_colour.max(lit));
             painter.rect_filled(icon, CornerRadius::same(round), fill);
-            if selected || hot {
-                let h = if selected { 40.0 } else { 20.0 };
+            let h = motion::lerp(20.0 * lit, 40.0, on);
+            if h > 0.5 {
                 let pill = Rect::from_min_size(pos2(rect.left(), rect.center().y - h / 2.0), vec2(4.0, h));
                 painter.rect_filled(
                     pill,
@@ -325,21 +379,22 @@ fn rail_item(ui: &mut Ui, p: &Palette, g: Glyph, label: &str, selected: bool, ba
                     p.text,
                 );
             }
-            if selected || hot {
-                p.on_accent
-            } else {
-                p.text
-            }
+            mix(p.text, p.on_accent, on_colour.max(lit))
         }
     };
     glyph(painter, g, icon.center(), 22.0, ink);
-    if badge > 0 {
+    // the badge grows in when transfers start and shrinks away when they end
+    let shown = motion::toggle(ui, response.id.with("badge"), badge > 0, motion::ENTER);
+    if shown > 0.01 {
         let c = pos2(icon.right() - 4.0, icon.bottom() - 4.0);
         let fill = if p.grid { p.warn } else { p.danger };
-        painter.circle_filled(c, 9.0, fill);
-        painter.circle_stroke(c, 9.0, Stroke::new(2.5, p.rail));
-        let ink = if p.grid { p.on_accent } else { Color32::WHITE };
-        painter.text(c, Align2::CENTER_CENTER, badge.min(9).to_string(), p.strong(11.0), ink);
+        let r = 9.0 * shown;
+        painter.circle_filled(c, r, fill);
+        painter.circle_stroke(c, r, Stroke::new(2.5 * shown, p.rail));
+        if badge > 0 && shown > 0.6 {
+            let ink = if p.grid { p.on_accent } else { Color32::WHITE };
+            painter.text(c, Align2::CENTER_CENTER, badge.min(9).to_string(), p.strong(11.0), ink);
+        }
     }
     response.on_hover_text(label)
 }
@@ -365,17 +420,45 @@ fn sidebar(ui: &mut Ui, m: &mut Model, p: &Palette) {
             .labelled_by(label.id);
             ui.add_space(8.0);
 
+            // the chosen row's background is one shape that slides between rows;
+            // it is painted under them, in a slot reserved before the rows
+            let slot = ui.painter().add(Shape::Noop);
+            let mut chosen = None;
             let total = m.files.len();
-            if filter_row(ui, p, "All files", total, m.kind.is_none()).clicked() {
+            let r = filter_row(ui, p, "All files", total, m.kind.is_none());
+            if m.kind.is_none() {
+                chosen = Some(r.rect);
+            }
+            if r.clicked() {
                 m.kind = None;
                 m.page = Page::Library;
             }
             for kind in Kind::ALL {
                 let n = m.count_of(kind);
-                if n > 0 && filter_row(ui, p, kind.label(), n, m.kind == Some(kind)).clicked() {
+                if n == 0 {
+                    continue;
+                }
+                let r = filter_row(ui, p, kind.label(), n, m.kind == Some(kind));
+                if m.kind == Some(kind) {
+                    chosen = Some(r.rect);
+                }
+                if r.clicked() {
                     m.kind = Some(kind);
                     m.page = Page::Library;
                 }
+            }
+            if let Some(row) = chosen {
+                let y = motion::follow(ui, Id::unique("filter-highlight"), row.top(), motion::MOVE);
+                let at = Rect::from_min_size(pos2(row.left(), y), row.size());
+                let mut shapes = vec![Shape::rect_filled(at, CornerRadius::same(p.radius.min(4)), p.hover)];
+                if p.grid {
+                    shapes.push(Shape::rect_filled(
+                        Rect::from_min_size(at.min, vec2(3.0, at.height())),
+                        CornerRadius::ZERO,
+                        p.text,
+                    ));
+                }
+                ui.painter().set(slot, Shape::Vec(shapes));
             }
 
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| account_block(ui, m, p));
@@ -385,20 +468,14 @@ fn sidebar(ui: &mut Ui, m: &mut Model, p: &Palette) {
 fn filter_row(ui: &mut Ui, p: &Palette, label: &str, count: usize, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
-    let hot = response.hovered() || response.has_focus();
+    let hot = (response.hovered() || response.has_focus()) && !selected;
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let on = motion::fade(ui, response.id.with("on"), selected, motion::ENTER);
     let painter = ui.painter();
-    if selected || hot {
-        let fill = if selected { p.hover } else { p.raised };
-        painter.rect_filled(rect, CornerRadius::same(p.radius.min(4)), fill);
+    if lit > 0.0 {
+        painter.rect_filled(rect, CornerRadius::same(p.radius.min(4)), p.raised.gamma_multiply(lit));
     }
-    if selected && p.grid {
-        painter.rect_filled(
-            Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
-            CornerRadius::ZERO,
-            p.text,
-        );
-    }
-    let ink = if selected { p.text } else { p.muted };
+    let ink = mix(p.muted, p.text, on);
     painter.text(
         pos2(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -499,7 +576,8 @@ fn status_line(ui: &mut Ui, m: &Model, p: &Palette) {
                     Status::Note(s) => (s.clone(), p.text),
                     Status::Problem(s) => (s.clone(), p.danger),
                 };
-                text(ui, s, p.body(13.0), color);
+                let t = motion::enter(ui, Id::unique("status-text"), &s, motion::ENTER, 0.0);
+                text(ui, s, p.body(13.0), color.gamma_multiply(t));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let n = m.active_transfers();
                     if n > 0 {
@@ -532,18 +610,18 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
         .as_ref()
         .and_then(|id| m.files.iter().find(|f| &f.id == id))
         .cloned();
+    let bar = motion::enter(ui, Id::unique("selection-bar"), &m.selected, motion::ENTER, 0.0);
     match &selected {
         Some(f) => {
             ui.horizontal(|ui| {
+                ui.multiply_opacity(bar);
                 text(ui, &f.name, p.strong(15.0), p.text);
                 text(ui, human_size(f.size), p.mono(13.0), p.muted);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if f.elsewhere {
+                    if !f.can_delete {
                         ui.add_enabled_ui(false, |ui| button(ui, p, "Delete", Tone::Danger))
                             .response
-                            .on_disabled_hover_text(
-                                "Delete this file on the website: it is in an older vault channel.",
-                            );
+                            .on_disabled_hover_text("Only the person who uploaded this file can delete it.");
                     } else if button(ui, p, "Delete", Tone::Danger).clicked() {
                         m.confirm_delete = Some(f.id.clone());
                     }
@@ -599,13 +677,19 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
         let width = ((avail - GAP * (across - 1.0)) / across)
             .floor()
             .max(smallest.min(avail));
+        // choosing another kind of file brings the tiles in one after another
+        // (25 ms apart, the last no later than 150 ms); typing a search doesn't,
+        // as it changes on every key
+        let shown_for = m.kind;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-            for f in &rows {
+            for (i, f) in rows.iter().enumerate() {
                 let is_selected = m.selected.as_deref() == Some(f.id.as_str());
+                let delay = (i as f32 * 0.025).min(0.15);
+                let appear = motion::enter(ui, Id::unique("tiles"), &shown_for, motion::ENTER, delay);
                 let response = match p.skin {
-                    Skin::Blueprint => sheet(ui, p, f, is_selected, width),
-                    Skin::Discord => attachment_card(ui, p, f, is_selected, width),
+                    Skin::Blueprint => sheet(ui, p, f, is_selected, width, appear),
+                    Skin::Discord => attachment_card(ui, p, f, is_selected, width, appear),
                 };
                 if response.double_clicked() {
                     out.push(Action::Download(f.id.clone()));
@@ -667,26 +751,25 @@ fn empty_library(ui: &mut Ui, p: &Palette) {
 
 /// A file as a small drawing sheet: type, a dimension line for its size, and a
 /// title block with its name, date and piece count.
-fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32) -> egui::Response {
+fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32, appear: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 156.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &f.name));
     if !ui.is_rect_visible(rect) {
         return response;
     }
     let hot = response.hovered() || response.has_focus();
-    let painter = ui.painter();
-    let fill = if selected {
-        p.hover
-    } else if hot {
-        p.raised
-    } else {
-        p.main
-    };
-    let edge = if selected {
-        Stroke::new(2.0, p.text)
-    } else {
-        Stroke::new(1.0, p.line_strong.gamma_multiply(0.8))
-    };
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let on = motion::fade(ui, response.id.with("on"), selected, motion::HOVER);
+    // coming in: fades up from 8 px lower
+    let rect = rect.translate(vec2(0.0, (1.0 - appear) * 8.0));
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(appear);
+    let painter = &painter;
+    let fill = mix(mix(p.main, p.raised, lit), p.hover, on);
+    let edge = Stroke::new(
+        motion::lerp(1.0, 2.0, on),
+        mix(p.line_strong.gamma_multiply(0.8), p.text, on),
+    );
     painter.rect(rect, p.r(), fill, edge, StrokeKind::Inside);
     let inner = rect.shrink(6.0);
     painter.rect_stroke(inner, CornerRadius::ZERO, p.hairline(), StrokeKind::Inside);
@@ -749,26 +832,21 @@ fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32) -> e
 }
 
 /// A file as a Discord attachment card.
-fn attachment_card(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32) -> egui::Response {
+fn attachment_card(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32, appear: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 74.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &f.name));
     if !ui.is_rect_visible(rect) {
         return response;
     }
     let hot = response.hovered() || response.has_focus();
-    let painter = ui.painter();
-    let edge = if selected {
-        Stroke::new(2.0, p.accent)
-    } else {
-        Stroke::new(1.0, p.line)
-    };
-    painter.rect(
-        rect,
-        p.r(),
-        if hot { p.hover } else { p.raised },
-        edge,
-        StrokeKind::Inside,
-    );
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let on = motion::fade(ui, response.id.with("on"), selected, motion::HOVER);
+    let rect = rect.translate(vec2(0.0, (1.0 - appear) * 8.0));
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(appear);
+    let painter = &painter;
+    let edge = Stroke::new(motion::lerp(1.0, 2.0, on), mix(p.line, p.accent, on));
+    painter.rect(rect, p.r(), mix(p.raised, p.hover, lit), edge, StrokeKind::Inside);
     glyph(
         painter,
         Glyph::File,
@@ -797,7 +875,7 @@ fn attachment_card(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width:
         Glyph::Down,
         pos2(rect.right() - 24.0, rect.center().y),
         18.0,
-        if hot { p.text } else { p.muted },
+        mix(p.muted, p.text, lit),
     );
     response
 }
@@ -918,7 +996,9 @@ fn transfer_row(ui: &mut Ui, p: &Palette, t: &TransferRow, out: &mut Vec<Action>
                 ui.painter().galley(r.min, name, p.text);
                 text(ui, line, p.body(13.5), ink);
                 let (bar_rect, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
-                progress_line(ui.painter(), bar_rect, fraction, bar, p);
+                // glides between the engine's updates (a few a second) instead of jumping
+                let shown = motion::follow(ui, Id::unique(("progress", t.id.as_str())), fraction, motion::PROGRESS);
+                progress_line(ui.painter(), bar_rect, shown, bar, p);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let id = || t.id.clone();
@@ -985,6 +1065,14 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
                     }
                 }
             });
+            ui.add_space(4.0);
+            let mut calm = m.prefs.reduce_motion;
+            if ui
+                .checkbox(&mut calm, RichText::new("Reduce motion").font(p.body(15.0)))
+                .changed()
+            {
+                out.push(Action::SetReduceMotion(calm));
+            }
         });
         section(ui, p, "Downloads folder", |ui| {
             ui.horizontal(|ui| {
@@ -1142,13 +1230,13 @@ fn look_choice(ui: &mut Ui, p: &Palette, skin: Skin, selected: bool) -> egui::Re
             painter.circle_filled(dot, 6.0, them.accent);
         }
     }
-    let edge = if selected {
-        Stroke::new(2.0, if p.grid { p.text } else { p.accent })
-    } else if hot {
-        Stroke::new(1.0, p.line_strong)
-    } else {
-        Stroke::new(1.0, p.line)
-    };
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let on = motion::fade(ui, response.id.with("on"), selected, motion::ENTER);
+    let chosen = if p.grid { p.text } else { p.accent };
+    let edge = Stroke::new(
+        motion::lerp(1.0, 2.0, on),
+        mix(mix(p.line, p.line_strong, lit), chosen, on),
+    );
     painter.rect_stroke(preview, p.r(), edge, StrokeKind::Inside);
     let label = if selected {
         format!("{} (in use)", skin.label())
@@ -1171,11 +1259,10 @@ fn segment(ui: &mut Ui, p: &Palette, n: u8, selected: bool) -> egui::Response {
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, format!("{label} at once")));
     let painter = ui.painter();
     let hot = response.hovered() || response.has_focus();
-    let (fill, ink) = if selected {
-        (p.accent, p.on_accent)
-    } else {
-        (if hot { p.hover } else { p.raised }, p.text)
-    };
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let on = motion::fade(ui, response.id.with("on"), selected, motion::ENTER);
+    let fill = mix(mix(p.raised, p.hover, lit), p.accent, on);
+    let ink = mix(p.text, p.on_accent, on);
     painter.rect(
         rect,
         p.r(),
