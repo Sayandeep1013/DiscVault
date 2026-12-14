@@ -1,0 +1,1120 @@
+//! The app's hands: network and disk work on a small tokio runtime. The window
+//! sends [`Cmd`]s and gets [`Event`]s back; nothing here draws, and nothing in
+//! the window waits on the network.
+//!
+//! Transfer rows are named by kind: `up:<fileId>`, `down:<fileId>` and
+//! `del:<fileId>`, so the same file can be downloading and deleting at once.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::Instant,
+};
+
+use eframe::egui;
+use vault_core::{
+    api::{ApiClient, ApiError, LibraryFile, PostedBy, Removal, ServerLinks, Session, VaultInfo},
+    browser::{self, FlowError, BROWSER_WAIT},
+    delete::{DeleteError, DeleteQueue, PendingDelete},
+    download::{DownloadEngine, DownloadError, Links, WebhookLinks},
+    update,
+    upload::{self, UploadEngine, UploadError, UploadJob},
+    webhook::{WebhookClient, WebhookUrl},
+};
+
+use crate::{
+    model::{Account, Direction, FileRow, Gate, Status, Step, TransferRow, TransferState},
+    platform, store,
+};
+
+/// What the window asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cmd {
+    /// Once, at launch: the saved sign-in, the cached library, unfinished work.
+    Start,
+    SignIn,
+    CancelWait,
+    /// `from_settings`: changing the channel later, without leaving the library.
+    PickChannel {
+        from_settings: bool,
+    },
+    Upload(Vec<PathBuf>),
+    Download {
+        id: String,
+        dest: PathBuf,
+    },
+    Delete(String),
+    Pause(String),
+    Resume(String),
+    Cancel(String),
+    Retry(String),
+    SetPiecesAtOnce(u8),
+    SignOut,
+    /// `asked`: the user pressed the button (says "newest" and opens the page).
+    CheckForUpdates {
+        asked: bool,
+    },
+}
+
+/// What changed, for the window to show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Gate(Gate),
+    Account(Option<Account>),
+    Files(Vec<FileRow>),
+    Transfer(TransferRow),
+    TransferGone(String),
+    Status(Status),
+}
+
+/// The window's end of the worker.
+pub struct Worker {
+    commands: tokio::sync::mpsc::UnboundedSender<Cmd>,
+    pub events: mpsc::Receiver<Event>,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Worker {
+    pub fn start(ctx: egui::Context, dir: PathBuf, pieces_at_once: u8) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("discvault-worker")
+            .enable_all()
+            .build()?;
+        let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        let (out, events) = mpsc::channel();
+        let hands = Arc::new(Hands::new(ctx, out, dir, pieces_at_once));
+        runtime.spawn(async move {
+            while let Some(cmd) = inbox.recv().await {
+                let hands = hands.clone();
+                tokio::spawn(async move { hands.handle(cmd).await });
+            }
+        });
+        Ok(Self {
+            commands,
+            events,
+            _runtime: runtime,
+        })
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.commands.send(cmd);
+    }
+}
+
+/// A running or stopped transfer's switches.
+#[derive(Default)]
+struct Control {
+    pause: Arc<AtomicBool>,
+    /// Stop and throw the transfer away once it has stopped.
+    cancel: AtomicBool,
+    /// Bytes done, for the row shown when it stops.
+    done: AtomicU64,
+}
+
+#[derive(Default)]
+struct State {
+    session: Option<Session>,
+    user_id: Option<String>,
+    username: String,
+    vault: Option<VaultInfo>,
+    has_bot_vault: bool,
+    library: Vec<LibraryFile>,
+    gate: Option<Gate>,
+    /// The browser wait under way, to cancel it.
+    flow: Option<Arc<AtomicBool>>,
+    pieces_at_once: u8,
+    hooks: Option<Arc<WebhookClient>>,
+    uploads: HashMap<String, UploadJob>,
+    /// Uploads whose file or channel changed: Try again starts them over.
+    restart: HashSet<String>,
+    downloads: HashMap<String, PathBuf>,
+    /// Row id -> switches, while a transfer runs.
+    running: HashMap<String, Arc<Control>>,
+    deleting: bool,
+}
+
+struct Hands {
+    ctx: egui::Context,
+    out: Mutex<mpsc::Sender<Event>>,
+    dir: PathBuf,
+    api: Arc<ApiClient>,
+    state: Mutex<State>,
+    deletes: tokio::sync::Mutex<Option<DeleteQueue>>,
+}
+
+impl Hands {
+    fn new(ctx: egui::Context, out: mpsc::Sender<Event>, dir: PathBuf, pieces_at_once: u8) -> Self {
+        Self {
+            ctx,
+            out: Mutex::new(out),
+            dir,
+            api: Arc::new(ApiClient::new()),
+            state: Mutex::new(State {
+                pieces_at_once: pieces_at_once.clamp(1, 3),
+                ..Default::default()
+            }),
+            deletes: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn send(&self, e: Event) {
+        let sent = self.out.lock().map(|out| out.send(e).is_ok()).unwrap_or(false);
+        if sent {
+            self.ctx.request_repaint();
+        }
+    }
+
+    fn status(&self, s: Status) {
+        self.send(Event::Status(s));
+    }
+
+    fn note(&self, s: impl Into<String>) {
+        self.status(Status::Note(s.into()));
+    }
+
+    fn problem(&self, s: impl Into<String>) {
+        self.status(Status::Problem(s.into()));
+    }
+
+    fn gate(&self, g: Gate) {
+        self.state().gate = Some(g.clone());
+        self.send(Event::Gate(g));
+    }
+
+    fn row(&self, id: &str, name: &str, size: u64, direction: Direction, state: TransferState) {
+        self.send(Event::Transfer(TransferRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            size,
+            direction,
+            state,
+        }));
+    }
+
+    fn gone(&self, id: &str) {
+        self.send(Event::TransferGone(id.to_owned()));
+    }
+
+    fn hooks(&self) -> Arc<WebhookClient> {
+        let mut st = self.state();
+        let n = st.pieces_at_once as usize;
+        st.hooks.get_or_insert_with(|| Arc::new(WebhookClient::new(n))).clone()
+    }
+
+    /// This account's vault channel, when it has one the app can post to.
+    fn this_vault(&self) -> Option<(Session, VaultInfo, WebhookUrl)> {
+        let st = self.state();
+        let session = st.session.clone()?;
+        let vault = st.vault.clone()?;
+        let hook = vault.webhook.clone()?;
+        Some((session, vault, hook))
+    }
+
+    async fn handle(self: Arc<Self>, cmd: Cmd) {
+        match cmd {
+            Cmd::Start => self.start().await,
+            Cmd::SignIn => self.sign_in().await,
+            Cmd::CancelWait => {
+                if let Some(flow) = self.state().flow.clone() {
+                    flow.store(true, Ordering::SeqCst);
+                }
+            }
+            Cmd::PickChannel { from_settings } => self.pick_channel(from_settings).await,
+            Cmd::Upload(paths) => {
+                for path in paths {
+                    let me = self.clone();
+                    tokio::spawn(async move { me.upload_new(path).await });
+                }
+            }
+            Cmd::Download { id, dest } => {
+                self.state().downloads.insert(id.clone(), dest);
+                self.download(id).await;
+            }
+            Cmd::Delete(id) => self.delete(id).await,
+            Cmd::Pause(row) => {
+                if let Some(c) = self.state().running.get(&row) {
+                    c.pause.store(true, Ordering::SeqCst);
+                }
+            }
+            Cmd::Resume(row) | Cmd::Retry(row) => self.again(row).await,
+            Cmd::Cancel(row) => self.cancel(row).await,
+            Cmd::SetPiecesAtOnce(n) => {
+                let mut st = self.state();
+                st.pieces_at_once = n.clamp(1, 3);
+                // the next transfer gets a client with the new limit
+                st.hooks = None;
+            }
+            Cmd::SignOut => self.sign_out().await,
+            Cmd::CheckForUpdates { asked } => self.check_for_updates(asked).await,
+        }
+    }
+
+    // ------------------------------------------------------------ signing in
+
+    async fn start(self: &Arc<Self>) {
+        let jobs = upload::saved_jobs(&store::transfers_dir(&self.dir)).await;
+        let Some(token) = platform::read_session() else {
+            // unfinished uploads belong to whoever signed out; never post them elsewhere
+            for job in jobs {
+                upload::forget_job(&store::transfers_dir(&self.dir), &job.file_id).await;
+            }
+            self.gate(Gate::Welcome(Step::Idle));
+            return;
+        };
+        self.state().session = Some(Session::new(token));
+        if let Some(cache) = store::load_cache(&self.dir) {
+            self.send(Event::Account(Some(Account {
+                username: cache.username.clone(),
+                vault: cache.vault.clone(),
+            })));
+            self.send(Event::Files(rows(&cache.files)));
+            let mut st = self.state();
+            st.username = cache.username;
+            st.library = cache.files;
+        }
+        self.gate(Gate::Ready);
+        let waiting = jobs.len();
+        for job in jobs {
+            let row = format!("up:{}", job.file_id);
+            let done = done_bytes(&job);
+            self.row(
+                &row,
+                &job.title,
+                job.size,
+                Direction::Up,
+                TransferState::Paused { done },
+            );
+            self.state().uploads.insert(job.file_id.clone(), job);
+        }
+        self.refresh().await;
+        match waiting {
+            0 => {}
+            1 => self.note("1 upload was interrupted. Resume it in Transfers."),
+            n => self.note(format!("{n} uploads were interrupted. Resume them in Transfers.")),
+        }
+        self.run_deletes().await;
+    }
+
+    async fn sign_in(self: &Arc<Self>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.state().flow = Some(cancel.clone());
+        self.gate(Gate::Welcome(Step::Waking));
+        let me = self.clone();
+        let open = move |url: &str| {
+            me.gate(Gate::Welcome(Step::WaitingForBrowser));
+            open_in_browser(url);
+        };
+        let result = browser::sign_in(&self.api, &open, &platform::device_name(), BROWSER_WAIT, cancel).await;
+        self.state().flow = None;
+        match result {
+            Ok(session) => {
+                if let Err(e) = platform::save_session(session.secret()) {
+                    self.problem(format!(
+                        "Signed in, but Windows couldn't keep the sign-in ({e}). You'll sign in again next time."
+                    ));
+                }
+                self.state().session = Some(session);
+                self.refresh().await;
+            }
+            Err(FlowError::Cancelled) => self.gate(Gate::Welcome(Step::Idle)),
+            Err(e) => self.gate(Gate::Welcome(Step::Failed(e.to_string()))),
+        }
+    }
+
+    async fn pick_channel(self: &Arc<Self>, from_settings: bool) {
+        let user_id = self.state().user_id.clone();
+        let Some(user_id) = user_id else {
+            self.problem("DiscVault couldn't reach its server to check your account. Try again in a minute.");
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.state().flow = Some(cancel.clone());
+        if from_settings {
+            self.note("Waking up DiscVault…");
+        } else {
+            self.gate(Gate::ChooseChannel(Step::Waking));
+        }
+        let me = self.clone();
+        let open = move |url: &str| {
+            if from_settings {
+                me.note("Pick the new channel in your browser. This window carries on by itself.");
+            } else {
+                me.gate(Gate::ChooseChannel(Step::WaitingForBrowser));
+            }
+            open_in_browser(url);
+        };
+        let result = browser::pick_channel(&self.api, &user_id, &open, BROWSER_WAIT, cancel).await;
+        self.state().flow = None;
+        match result {
+            Ok(()) => {
+                self.refresh().await;
+                self.note("Vault channel connected.");
+                self.run_deletes().await;
+            }
+            Err(FlowError::Cancelled) if from_settings => self.status(Status::Quiet),
+            Err(FlowError::Cancelled) => self.gate(Gate::ChooseChannel(Step::Idle)),
+            Err(e) if from_settings => self.problem(e.to_string()),
+            Err(e) => self.gate(Gate::ChooseChannel(Step::Failed(e.to_string()))),
+        }
+    }
+
+    /// Who is signed in, their vault and their library, in the background
+    /// (plan 4.2: "Updating…", never a blocking wait).
+    async fn refresh(self: &Arc<Self>) {
+        let session = self.state().session.clone();
+        let Some(s) = session else {
+            self.gate(Gate::Welcome(Step::Idle));
+            return;
+        };
+        self.status(Status::Updating);
+        let fresh = async {
+            let me = self.api.me(&s).await?;
+            let vault = self.api.vault(&s).await?;
+            let files = self.api.library(&s).await?;
+            Ok::<_, ApiError>((me, vault, files))
+        };
+        let (me, vault, mut files) = match fresh.await {
+            Ok(all) => all,
+            Err(ApiError::SignedOut) => {
+                self.forget_sign_in().await;
+                self.gate(Gate::Welcome(Step::Failed(
+                    "Your sign-in on this PC ended. Sign in again.".into(),
+                )));
+                return;
+            }
+            Err(e) => {
+                // keep showing what we had; say why it may be old
+                let gate = self.state().gate.clone();
+                if matches!(gate, Some(Gate::Welcome(_))) {
+                    self.gate(Gate::Welcome(Step::Failed(e.to_string())));
+                } else {
+                    self.problem(e.to_string());
+                }
+                return;
+            }
+        };
+        // newest first
+        files.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+        let label = vault.vault.as_ref().map(vault_label);
+        let account = Account {
+            username: me.username.clone(),
+            vault: label.clone(),
+        };
+        let has_vault = vault.vault.is_some();
+        let gate_now = {
+            let mut st = self.state();
+            st.user_id = Some(me.user_id);
+            st.username = me.username.clone();
+            st.has_bot_vault = vault.has_bot_vault;
+            if st.vault.as_ref().map(|v| &v.webhook_id) != vault.vault.as_ref().map(|v| &v.webhook_id) {
+                // a different channel: a new client, so nothing aimed at the old one runs on
+                st.hooks = None;
+            }
+            st.vault = vault.vault;
+            st.library = files.clone();
+            st.gate.clone()
+        };
+        let _ = store::save_cache(
+            &self.dir,
+            &store::Cache {
+                username: me.username,
+                vault: label,
+                files: files.clone(),
+            },
+        );
+        self.send(Event::Account(Some(account)));
+        self.send(Event::Files(rows(&files)));
+        self.status(Status::Quiet);
+        // never interrupt a browser wait for the channel
+        let busy_choosing = matches!(
+            gate_now,
+            Some(Gate::ChooseChannel(Step::Waking | Step::WaitingForBrowser))
+        );
+        let has_bot_vault = self.state().has_bot_vault;
+        if !busy_choosing {
+            if has_vault || has_bot_vault {
+                self.gate(Gate::Ready);
+            } else {
+                self.gate(Gate::ChooseChannel(Step::Idle));
+            }
+        }
+    }
+
+    async fn refresh_library(self: &Arc<Self>) {
+        let session = self.state().session.clone();
+        let Some(s) = session else { return };
+        if let Ok(mut files) = self.api.library(&s).await {
+            files.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+            let cache = {
+                let mut st = self.state();
+                st.library = files.clone();
+                store::Cache {
+                    username: st.username.clone(),
+                    vault: st.vault.as_ref().map(vault_label),
+                    files: files.clone(),
+                }
+            };
+            let _ = store::save_cache(&self.dir, &cache);
+            self.send(Event::Files(rows(&files)));
+        }
+    }
+
+    /// Plan 4.8: stop transfers, end the session on the server, remove the
+    /// sign-in and the cached library from this PC.
+    async fn sign_out(self: &Arc<Self>) {
+        let (session, rows_running, uploads) = {
+            let st = self.state();
+            for c in st.running.values() {
+                c.cancel.store(true, Ordering::SeqCst);
+                c.pause.store(true, Ordering::SeqCst);
+            }
+            (
+                st.session.clone(),
+                st.running.keys().cloned().collect::<Vec<_>>(),
+                st.uploads.keys().cloned().collect::<Vec<_>>(),
+            )
+        };
+        if let Some(s) = session {
+            // already ended counts as done; offline, the session lapses on the server
+            let _ = self.api.sign_out(&s).await;
+        }
+        self.forget_sign_in().await;
+        for id in uploads {
+            upload::forget_job(&store::transfers_dir(&self.dir), &id).await;
+            self.gone(&format!("up:{id}"));
+        }
+        for row in rows_running {
+            self.gone(&row);
+        }
+        self.gate(Gate::Welcome(Step::Idle));
+        self.status(Status::Quiet);
+    }
+
+    async fn forget_sign_in(&self) {
+        platform::forget_session();
+        store::forget_cache(&self.dir);
+        {
+            let mut st = self.state();
+            let pieces = st.pieces_at_once;
+            *st = State {
+                pieces_at_once: pieces,
+                ..Default::default()
+            };
+        }
+        self.send(Event::Account(None));
+        self.send(Event::Files(Vec::new()));
+    }
+
+    // ------------------------------------------------------------ uploads
+
+    async fn upload_new(self: &Arc<Self>, path: PathBuf) {
+        let name = file_name(&path);
+        if path.is_dir() {
+            self.problem(format!("{name} is a folder. Drop the files inside it instead."));
+            return;
+        }
+        let Some((_, vault, hook)) = self.this_vault() else {
+            self.problem("Choose a vault channel first: Settings, Vault channel.");
+            return;
+        };
+        let engine = self.upload_engine(&vault, hook);
+        match engine.prepare(&path).await {
+            Ok(job) => {
+                let id = job.file_id.clone();
+                self.state().uploads.insert(id.clone(), job);
+                self.run_upload(id).await;
+            }
+            Err(e) => self.problem(format!("Couldn't upload {name}: {e}")),
+        }
+    }
+
+    fn upload_engine(&self, vault: &VaultInfo, hook: WebhookUrl) -> UploadEngine {
+        let pieces = self.state().pieces_at_once as usize;
+        UploadEngine::new(
+            self.hooks(),
+            hook,
+            &vault.guild_id,
+            &vault.channel_id,
+            &store::transfers_dir(&self.dir),
+            pieces,
+        )
+    }
+
+    async fn run_upload(self: &Arc<Self>, id: String) {
+        let row = format!("up:{id}");
+        let job = self.state().uploads.get(&id).cloned();
+        let Some(mut job) = job else { return };
+        let (name, size) = (job.title.clone(), job.size);
+        let Some((session, vault, hook)) = self.this_vault() else {
+            self.row(
+                &row,
+                &name,
+                size,
+                Direction::Up,
+                TransferState::Failed {
+                    done: done_bytes(&job),
+                    message: "Choose a vault channel first: Settings, Vault channel.".into(),
+                },
+            );
+            return;
+        };
+        let Some(control) = self.begin(&row) else { return };
+        control.done.store(done_bytes(&job), Ordering::SeqCst);
+        self.row(
+            &row,
+            &name,
+            size,
+            Direction::Up,
+            TransferState::Running {
+                done: done_bytes(&job),
+                bytes_per_sec: 0,
+            },
+        );
+        let engine = self.upload_engine(&vault, hook);
+        let speed = Speed::new(done_bytes(&job));
+        let progress = |p: upload::Progress| {
+            control.done.store(p.bytes_done, Ordering::SeqCst);
+            self.row(
+                &row,
+                &name,
+                size,
+                Direction::Up,
+                TransferState::Running {
+                    done: p.bytes_done,
+                    bytes_per_sec: speed.at(p.bytes_done),
+                },
+            );
+        };
+        let result = engine.run(&mut job, &control.pause, &progress).await;
+        self.state().uploads.insert(id.clone(), job.clone());
+        let done = control.done.load(Ordering::SeqCst);
+        let result = match result {
+            Ok(up) => self
+                .api
+                .save_file(&session, &up.manifest, Some(&up.manifest_message_id))
+                .await
+                .map_err(|e| format!("Uploaded, but couldn't add it to your library: {e} Try again finishes it.")),
+            Err(UploadError::Paused) => {
+                self.end(&row);
+                if control.cancel.load(Ordering::SeqCst) {
+                    self.drop_upload(&id).await;
+                } else {
+                    self.row(&row, &name, size, Direction::Up, TransferState::Paused { done });
+                }
+                return;
+            }
+            Err(e @ (UploadError::FileChanged | UploadError::VaultChanged)) => {
+                self.state().restart.insert(id.clone());
+                Err(match e {
+                    UploadError::FileChanged => {
+                        format!("{name} changed since the upload started. Try again starts it over.")
+                    }
+                    _ => "The vault channel changed since this upload started. Try again starts it over.".to_owned(),
+                })
+            }
+            Err(e) => Err(format!("{e}")),
+        };
+        self.end(&row);
+        match result {
+            Ok(()) => {
+                upload::forget_job(&store::transfers_dir(&self.dir), &id).await;
+                self.state().uploads.remove(&id);
+                self.gone(&row);
+                self.note(format!("Uploaded {name}."));
+                self.refresh_library().await;
+            }
+            Err(message) => self.row(
+                &row,
+                &name,
+                size,
+                Direction::Up,
+                TransferState::Failed { done, message },
+            ),
+        }
+    }
+
+    /// Cancelled: the saved job goes, and any pieces already in Discord are removed.
+    async fn drop_upload(self: &Arc<Self>, id: &str) {
+        let row = format!("up:{id}");
+        let job = self.state().uploads.remove(id);
+        self.state().restart.remove(id);
+        upload::forget_job(&store::transfers_dir(&self.dir), id).await;
+        self.gone(&row);
+        let Some(job) = job else { return };
+        let mut message_ids: Vec<String> = job.done.values().map(|p| p.message_id.clone()).collect();
+        message_ids.extend(job.posted.as_ref().map(|p| p.message_id.clone()));
+        if message_ids.is_empty() {
+            return;
+        }
+        let pending = PendingDelete {
+            file_id: job.file_id.clone(),
+            title: job.title.clone(),
+            webhook_id: job.webhook_id.clone(),
+            total: message_ids.len(),
+            message_ids,
+            parked: false,
+        };
+        if self.queue_delete(pending).await {
+            self.run_deletes().await;
+        }
+    }
+
+    // ------------------------------------------------------------ downloads
+
+    async fn download(self: &Arc<Self>, id: String) {
+        let row = format!("down:{id}");
+        let (file, dest, session, vault, pieces) = {
+            let st = self.state();
+            (
+                st.library.iter().find(|f| f.manifest.file_id == id).cloned(),
+                st.downloads.get(&id).cloned(),
+                st.session.clone(),
+                st.vault.clone(),
+                st.pieces_at_once as usize,
+            )
+        };
+        let (Some(file), Some(dest), Some(session)) = (file, dest, session) else {
+            self.problem("That file is no longer in your library.");
+            return;
+        };
+        let (name, size) = (file.manifest.title.clone(), file.manifest.size);
+        let Some(control) = self.begin(&row) else { return };
+        let links: Arc<dyn Links> = match (file.posted_by, vault.and_then(|v| v.webhook)) {
+            (PostedBy::ThisVault, Some(hook)) => Arc::new(WebhookLinks {
+                client: self.hooks(),
+                hook,
+            }),
+            _ => Arc::new(ServerLinks {
+                api: self.api.clone(),
+                session,
+            }),
+        };
+        self.row(
+            &row,
+            &name,
+            size,
+            Direction::Down,
+            TransferState::Running {
+                done: control.done.load(Ordering::SeqCst),
+                bytes_per_sec: 0,
+            },
+        );
+        let speed = Speed::new(control.done.load(Ordering::SeqCst));
+        let progress = |p: vault_core::download::Progress| {
+            control.done.store(p.bytes_done, Ordering::SeqCst);
+            self.row(
+                &row,
+                &name,
+                size,
+                Direction::Down,
+                TransferState::Running {
+                    done: p.bytes_done,
+                    bytes_per_sec: speed.at(p.bytes_done),
+                },
+            );
+        };
+        let result = DownloadEngine::new(pieces)
+            .run(&file.manifest, links, &dest, &control.pause, &progress)
+            .await;
+        self.end(&row);
+        let done = control.done.load(Ordering::SeqCst);
+        match result {
+            Ok(path) => {
+                self.state().downloads.remove(&id);
+                self.gone(&row);
+                let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                self.note(format!("Downloaded {name} to {folder}."));
+            }
+            Err(DownloadError::Paused) if control.cancel.load(Ordering::SeqCst) => {
+                let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
+                self.state().downloads.remove(&id);
+                self.gone(&row);
+            }
+            Err(DownloadError::Paused) => {
+                self.row(&row, &name, size, Direction::Down, TransferState::Paused { done });
+            }
+            Err(e) => self.row(
+                &row,
+                &name,
+                size,
+                Direction::Down,
+                TransferState::Failed {
+                    done,
+                    message: format!("{e}"),
+                },
+            ),
+        }
+    }
+
+    // ------------------------------------------------------------ deletes
+
+    async fn delete(self: &Arc<Self>, id: String) {
+        let (file, session, vault) = {
+            let st = self.state();
+            (
+                st.library.iter().find(|f| f.manifest.file_id == id).cloned(),
+                st.session.clone(),
+                st.vault.clone(),
+            )
+        };
+        let (Some(file), Some(session)) = (file, session) else {
+            return;
+        };
+        let name = file.manifest.title.clone();
+        match self.api.delete_file(&session, &id).await {
+            Ok(removal) => {
+                let files = {
+                    let mut st = self.state();
+                    st.library.retain(|f| f.manifest.file_id != id);
+                    st.library.clone()
+                };
+                self.send(Event::Files(rows(&files)));
+                match (removal, vault) {
+                    (Removal::ByApp(message_ids), Some(vault)) if !message_ids.is_empty() => {
+                        let pending = PendingDelete {
+                            file_id: id.clone(),
+                            title: name.clone(),
+                            webhook_id: vault.webhook_id.clone(),
+                            total: message_ids.len(),
+                            message_ids,
+                            parked: false,
+                        };
+                        if self.queue_delete(pending).await {
+                            self.run_deletes().await;
+                        }
+                    }
+                    _ => self.note(format!("Deleted {name}.")),
+                }
+            }
+            Err(e) => self.problem(format!("Couldn't delete {name}: {e}")),
+        }
+    }
+
+    async fn queue_delete(&self, item: PendingDelete) -> bool {
+        let mut q = self.deletes.lock().await;
+        if q.is_none() {
+            *q = Some(DeleteQueue::load(&store::deletes_file(&self.dir)).await);
+        }
+        let Some(queue) = q.as_mut() else { return false };
+        match queue.add(item).await {
+            Ok(()) => true,
+            Err(e) => {
+                self.problem(format!("{e}"));
+                false
+            }
+        }
+    }
+
+    /// Removes queued messages from Discord, one file at a time, until the
+    /// queue for this channel is empty or something fails.
+    async fn run_deletes(self: &Arc<Self>) {
+        let Some((_, _, hook)) = self.this_vault() else { return };
+        {
+            let mut st = self.state();
+            if st.deleting {
+                return;
+            }
+            st.deleting = true;
+        }
+        let client = self.hooks();
+        let never = AtomicBool::new(false);
+        let mut q = self.deletes.lock().await;
+        if q.is_none() {
+            *q = Some(DeleteQueue::load(&store::deletes_file(&self.dir)).await);
+        }
+        let Some(queue) = q.as_mut() else {
+            self.state().deleting = false;
+            return;
+        };
+        for item in queue.items.iter().filter(|i| i.webhook_id == hook.id()) {
+            let state = if item.parked {
+                TransferState::RemoveFailed {
+                    left: item.message_ids.len(),
+                }
+            } else {
+                TransferState::Removing {
+                    fraction: item.progress(),
+                }
+            };
+            self.row(&format!("del:{}", item.file_id), &item.title, 0, Direction::Down, state);
+        }
+        loop {
+            let progress = |p: &PendingDelete| {
+                self.row(
+                    &format!("del:{}", p.file_id),
+                    &p.title,
+                    0,
+                    Direction::Down,
+                    TransferState::Removing { fraction: p.progress() },
+                );
+            };
+            match queue.run_next(&client, &hook, &never, &progress).await {
+                Ok(Some(file_id)) => {
+                    self.gone(&format!("del:{file_id}"));
+                }
+                Ok(None) => break,
+                Err(DeleteError::Paused) => break,
+                Err(e) => {
+                    // the item that failed is the first one of this channel still waiting
+                    if let Some(item) = queue
+                        .items
+                        .iter()
+                        .find(|i| i.webhook_id == hook.id() && !i.message_ids.is_empty())
+                    {
+                        self.row(
+                            &format!("del:{}", item.file_id),
+                            &item.title,
+                            0,
+                            Direction::Down,
+                            TransferState::RemoveFailed {
+                                left: item.message_ids.len(),
+                            },
+                        );
+                        tracing::warn!("delete stopped: {e}");
+                    }
+                    break;
+                }
+            }
+        }
+        drop(q);
+        self.state().deleting = false;
+    }
+
+    // ------------------------------------------------------------ pause, resume, cancel
+
+    /// Registers a transfer as running; `None` when it already is.
+    fn begin(&self, row: &str) -> Option<Arc<Control>> {
+        let mut st = self.state();
+        if st.running.contains_key(row) {
+            return None;
+        }
+        let c = Arc::new(Control::default());
+        st.running.insert(row.to_owned(), c.clone());
+        Some(c)
+    }
+
+    fn end(&self, row: &str) {
+        self.state().running.remove(row);
+    }
+
+    async fn again(self: &Arc<Self>, row: String) {
+        if let Some(id) = row.strip_prefix("up:") {
+            let restart = self.state().restart.remove(id);
+            if restart {
+                // start over as a new upload of the same file
+                let path = self.state().uploads.get(id).map(|j| j.path.clone());
+                self.drop_upload(id).await;
+                if let Some(path) = path {
+                    self.upload_new(path).await;
+                }
+            } else {
+                self.run_upload(id.to_owned()).await;
+            }
+        } else if let Some(id) = row.strip_prefix("down:") {
+            self.download(id.to_owned()).await;
+        } else if row.starts_with("del:") {
+            {
+                let mut q = self.deletes.lock().await;
+                if let Some(queue) = q.as_mut() {
+                    let _ = queue.retry_parked().await;
+                }
+            }
+            self.run_deletes().await;
+        }
+    }
+
+    async fn cancel(self: &Arc<Self>, row: String) {
+        let running = self.state().running.get(&row).cloned();
+        if let Some(c) = running {
+            // it stops after the pieces in flight, then cleans up
+            c.cancel.store(true, Ordering::SeqCst);
+            c.pause.store(true, Ordering::SeqCst);
+            return;
+        }
+        if let Some(id) = row.strip_prefix("up:") {
+            self.drop_upload(id).await;
+        } else if let Some(id) = row.strip_prefix("down:") {
+            let dest = self.state().downloads.remove(id);
+            if let Some(dest) = dest {
+                let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
+            }
+            self.gone(&row);
+        }
+    }
+
+    // ------------------------------------------------------------ updates
+
+    async fn check_for_updates(&self, asked: bool) {
+        let current = env!("CARGO_PKG_VERSION");
+        match update::newer_release(update::GITHUB_API, update::REPO, current).await {
+            Ok(Some(release)) => {
+                self.note(format!(
+                    "DiscVault {} is out. Get it from the Releases page on GitHub.",
+                    release.version
+                ));
+                if asked {
+                    open_in_browser(&release.url);
+                }
+            }
+            Ok(None) if asked => self.note(format!("DiscVault {current} is the newest version.")),
+            Ok(None) => {}
+            Err(e) if asked => self.problem(e.to_string()),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Speed since a transfer (re)started, once it has run for a second.
+struct Speed {
+    since: Instant,
+    from: u64,
+}
+
+impl Speed {
+    fn new(from: u64) -> Self {
+        Self {
+            since: Instant::now(),
+            from,
+        }
+    }
+
+    fn at(&self, done: u64) -> u64 {
+        let secs = self.since.elapsed().as_secs_f64();
+        if secs < 1.0 {
+            0
+        } else {
+            (done.saturating_sub(self.from) as f64 / secs) as u64
+        }
+    }
+}
+
+fn open_in_browser(url: &str) {
+    if let Err(e) = open::that_detached(url) {
+        tracing::warn!("couldn't open the browser: {e}");
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Bytes of the pieces already in Discord.
+fn done_bytes(job: &UploadJob) -> u64 {
+    (job.done.len() as u64 * job.piece_size).min(job.size)
+}
+
+/// How the sidebar and Settings name the vault channel. The server knows the
+/// channel by id only, so this says when it was connected.
+fn vault_label(v: &VaultInfo) -> String {
+    format!("Connected {}", day(&v.connected_at))
+}
+
+/// "2026-12-14T10:00:00Z" -> "14 Dec 2026"; anything else as it came.
+pub fn day(rfc3339: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = rfc3339.get(..10).unwrap_or("").split('-').collect();
+    match parts.as_slice() {
+        [y, m, d] => match (m.parse::<usize>(), d.parse::<u32>()) {
+            (Ok(m @ 1..=12), Ok(d)) if y.len() == 4 => format!("{d} {} {y}", MONTHS[m - 1]),
+            _ => rfc3339.to_owned(),
+        },
+        _ => rfc3339.to_owned(),
+    }
+}
+
+/// Library entries as the screens show them, in the order given.
+pub fn rows(files: &[LibraryFile]) -> Vec<FileRow> {
+    files
+        .iter()
+        .map(|f| {
+            let m = &f.manifest;
+            let mut row = FileRow::new(&m.file_id, &m.title, m.size, &day(&f.added_at));
+            row.pieces = m.total_chunks;
+            row.elsewhere = f.posted_by != PostedBy::ThisVault;
+            row.can_delete = f.can_delete;
+            row
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_read_like_explorer() {
+        assert_eq!(day("2026-12-14T10:00:00.000Z"), "14 Dec 2026");
+        assert_eq!(day("2026-01-05"), "5 Jan 2026");
+        assert_eq!(day("yesterday"), "yesterday");
+        assert_eq!(day("2026-13-01"), "2026-13-01");
+    }
+
+    fn entry(id: &str, title: &str, size: u64, by: PostedBy, can_delete: bool, added: &str) -> LibraryFile {
+        let total = vault_core::piece_count(size, vault_core::PIECE_SIZE);
+        LibraryFile {
+            manifest: vault_core::Manifest {
+                version: 1,
+                file_id: id.into(),
+                title: title.into(),
+                original_filename: title.into(),
+                size,
+                mime_type: "application/octet-stream".into(),
+                chunk_size: vault_core::PIECE_SIZE,
+                total_chunks: total,
+                file_sha256: String::new(),
+                created_at: added.into(),
+                chunks: vec![],
+            },
+            posted_by: by,
+            can_delete,
+            added_at: added.into(),
+        }
+    }
+
+    #[test]
+    fn library_entries_become_rows() {
+        let files = [
+            entry(
+                "a",
+                "film.mkv",
+                30_000_000,
+                PostedBy::ThisVault,
+                true,
+                "2026-12-14T09:00:00Z",
+            ),
+            entry("b", "old.zip", 5, PostedBy::OldVault, true, "2026-11-02T09:00:00Z"),
+            entry("c", "shared.pdf", 10, PostedBy::Bot, false, "2026-10-01T09:00:00Z"),
+        ];
+        let rows = rows(&files);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            (rows[0].id.as_str(), rows[0].pieces, rows[0].elsewhere),
+            ("a", 4, false)
+        );
+        assert_eq!(rows[0].added, "14 Dec 2026");
+        assert!(
+            rows[1].elsewhere && rows[1].can_delete,
+            "an older channel's file can still be deleted"
+        );
+        assert!(rows[2].elsewhere && !rows[2].can_delete);
+    }
+
+    #[test]
+    fn speed_waits_a_second() {
+        let s = Speed::new(0);
+        assert_eq!(s.at(5_000_000), 0);
+    }
+}

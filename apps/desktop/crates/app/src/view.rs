@@ -296,6 +296,82 @@ fn shell(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
         });
     });
     confirm_delete(ui, m, p, out);
+    quit_prompt(ui, m, p, out);
+    drop_veil(ui, m, p);
+}
+
+/// Plan 4.4 step 5: closing the window while uploads run asks first.
+fn quit_prompt(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
+    let Some(n) = m.quit_prompt else { return };
+    let what = if n == 1 {
+        "1 upload is still running.".to_owned()
+    } else {
+        format!("{n} uploads are still running.")
+    };
+    let modal = Modal::new(Id::unique("quit-prompt")).show(ui.ctx(), |ui| {
+        ui.set_width(400.0);
+        text(ui, format!("{what} Quit anyway?"), p.strong(18.0), p.text);
+        muted(ui, p, "It continues next time you open DiscVault.");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if button(ui, p, "Quit", Tone::Danger).clicked() {
+                out.push(Action::QuitAnyway);
+            }
+            if button(ui, p, "Keep running", Tone::Quiet).clicked() {
+                ui.close();
+            }
+        });
+    });
+    if modal.should_close() && m.quit_prompt.is_some() {
+        out.push(Action::KeepRunning);
+    }
+}
+
+/// Files dragged over the window: the whole window becomes the drop target.
+fn drop_veil(ui: &mut Ui, m: &Model, p: &Palette) {
+    let shown = motion::fade(ui, Id::unique("drop-veil"), m.dropping, motion::HOVER);
+    if shown <= 0.0 {
+        return;
+    }
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        Id::unique("drop-veil-layer"),
+    ));
+    let screen = ui.max_rect();
+    painter.rect_filled(screen, CornerRadius::ZERO, p.main.gamma_multiply(0.86 * shown));
+    let zone = screen.shrink(24.0);
+    let edge = Stroke::new(2.0, p.line_strong.gamma_multiply(shown));
+    match p.skin {
+        Skin::Blueprint => {
+            let pts = [
+                zone.left_top(),
+                zone.right_top(),
+                zone.right_bottom(),
+                zone.left_bottom(),
+                zone.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(&pts, edge, 10.0, 6.0));
+        }
+        Skin::Discord => {
+            painter.rect_stroke(zone, p.r(), edge, StrokeKind::Inside);
+        }
+    }
+    // the arrow rises into place as the veil appears
+    let c = zone.center() - vec2(0.0, (1.0 - shown) * -10.0);
+    glyph(
+        &painter,
+        Glyph::Up,
+        c - vec2(0.0, 40.0),
+        38.0,
+        p.text.gamma_multiply(shown),
+    );
+    painter.text(
+        c + vec2(0.0, 10.0),
+        Align2::CENTER_CENTER,
+        "Drop to upload",
+        p.title(28.0),
+        p.text.gamma_multiply(shown),
+    );
 }
 
 fn rail(ui: &mut Ui, m: &mut Model, p: &Palette) {

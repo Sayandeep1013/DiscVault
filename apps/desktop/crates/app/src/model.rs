@@ -2,6 +2,8 @@
 //! view state (page, search, selection) and return [`Action`]s for the rest, so
 //! every state can be drawn in a test without a network.
 
+use serde::{Deserialize, Serialize};
+
 use crate::skin::Skin;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -164,7 +166,9 @@ pub struct Account {
     pub vault: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Saved in `settings.json`; anything missing from an older file takes its default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Prefs {
     pub skin: Skin,
     pub downloads: String,
@@ -212,6 +216,10 @@ pub struct Model {
     pub prefs: Prefs,
     pub status: Status,
     pub version: String,
+    /// Uploads still running when the window was asked to close (plan 4.4 step 5).
+    pub quit_prompt: Option<usize>,
+    /// Files are being dragged over the window.
+    pub dropping: bool,
 }
 
 impl Default for Gate {
@@ -276,6 +284,8 @@ pub enum Action {
     ChangeChannel,
     SignOut,
     CheckForUpdates,
+    QuitAnyway,
+    KeepRunning,
 }
 
 /// "1.4 GB", "820 KB", "0 bytes": decimal units, like Windows Explorer's sizes read.

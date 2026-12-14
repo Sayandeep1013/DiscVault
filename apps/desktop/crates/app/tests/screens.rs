@@ -343,3 +343,26 @@ fn switching_motion_off() {
         vec![Action::SetKeepAwake(false)]
     );
 }
+
+#[test]
+fn quit_while_uploading() {
+    check("quit_prompt", || Model {
+        page: Page::Transfers,
+        quit_prompt: Some(1),
+        ..transfers()
+    });
+}
+
+#[test]
+fn quit_prompt_buttons() {
+    let mut m = Model {
+        quit_prompt: Some(2),
+        ..transfers()
+    };
+    assert_eq!(click(&mut m, "Quit"), vec![Action::QuitAnyway]);
+    let mut m = Model {
+        quit_prompt: Some(2),
+        ..transfers()
+    };
+    assert_eq!(click(&mut m, "Keep running"), vec![Action::KeepRunning]);
+}

@@ -4,8 +4,11 @@
 mod app;
 pub mod model;
 pub mod motion;
+pub mod platform;
 pub mod skin;
+pub mod store;
 pub mod view;
 mod widgets;
+pub mod worker;
 
 pub use app::run;

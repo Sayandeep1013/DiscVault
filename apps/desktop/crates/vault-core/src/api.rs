@@ -83,7 +83,7 @@ pub struct VaultState {
 }
 
 /// Who posted a file, which decides who can fetch and delete its pieces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PostedBy {
     /// This vault's webhook: the app fetches and deletes itself.
@@ -94,7 +94,7 @@ pub enum PostedBy {
     Bot,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryFile {
     pub manifest: Manifest,

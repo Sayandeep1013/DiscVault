@@ -1,35 +1,45 @@
-//! The window. Draws the model each frame and carries out what the screens ask.
-//! Network and disk work arrive with plan task A5; until then only view
-//! changes (look, page) take effect.
+//! The window. Draws the model each frame, hands network and disk work to the
+//! worker, and applies what comes back. Native dialogs (pick files, save as,
+//! choose a folder) open here, over the window.
+
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use eframe::egui;
 
 use crate::{
-    model::{Action, Model},
+    model::{Action, Direction, Gate, Model, Page, Status, TransferState},
+    platform,
     skin::{self, Skin},
+    store::{self, Settings},
     view,
+    worker::{Cmd, Event, Worker},
 };
+
+/// Look for a new version at most once a day (plan A8).
+const UPDATE_EVERY_SECS: u64 = 24 * 60 * 60;
 
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("DiscVault")
             .with_inner_size([1040.0, 680.0])
-            .with_min_inner_size([760.0, 520.0]),
+            .with_min_inner_size([760.0, 520.0])
+            .with_drag_and_drop(true),
         ..Default::default()
     };
     eframe::run_native(
         "DiscVault",
         options,
         Box::new(|cc| {
+            let mut window = Window::new(&cc.egui_ctx)?;
             // Fonts set during a frame only arrive in the next one, and the first
             // frame already draws with the look's named families: set them now.
-            let window = Window::new();
             skin::apply(&cc.egui_ctx, window.model.prefs.skin);
-            Ok(Box::new(Window {
-                applied: Some(window.model.prefs.skin),
-                ..window
-            }))
+            window.applied = Some(window.model.prefs.skin);
+            Ok(Box::new(window))
         }),
     )
 }
@@ -37,50 +47,239 @@ pub fn run() -> eframe::Result {
 struct Window {
     model: Model,
     /// The look the context currently has; fonts are only rebuilt when it changes.
-    /// Both looks name the same font families, so a switch is safe mid-frame.
     applied: Option<Skin>,
+    worker: Worker,
+    dir: PathBuf,
+    last_update_check: u64,
+    /// The PC is being kept awake for a transfer.
+    awake: bool,
+    /// The user said quit, uploads or not.
+    quitting: bool,
 }
 
 impl Window {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let dir = store::data_dir();
         let mut model = Model::new();
-        model.prefs.reduce_motion = !windows_animates();
-        Self { model, applied: None }
+        let saved = store::load_settings(&dir);
+        match &saved {
+            Some(s) => model.prefs = s.prefs.clone(),
+            // first run: motion follows Windows' own setting
+            None => model.prefs.reduce_motion = !platform::windows_animates(),
+        }
+        let worker = Worker::start(ctx.clone(), dir.clone(), model.prefs.pieces_at_once)?;
+        worker.send(Cmd::Start);
+        let last_update_check = saved.map(|s| s.last_update_check).unwrap_or(0);
+        let mut window = Self {
+            model,
+            applied: None,
+            worker,
+            dir,
+            last_update_check,
+            awake: false,
+            quitting: false,
+        };
+        if now_secs().saturating_sub(window.last_update_check) >= UPDATE_EVERY_SECS {
+            window.check_for_updates(false);
+        }
+        Ok(window)
     }
 
-    fn handle(&mut self, action: Action) {
-        match action {
-            Action::SetSkin(skin) => self.model.prefs.skin = skin,
-            Action::SetReduceMotion(on) => self.model.prefs.reduce_motion = on,
-            _ => {}
+    fn save_settings(&mut self) {
+        let settings = Settings {
+            prefs: self.model.prefs.clone(),
+            last_update_check: self.last_update_check,
+        };
+        if let Err(e) = store::save_settings(&self.dir, &settings) {
+            self.model.status = Status::Problem(format!("Couldn't save your settings: {e}"));
         }
+    }
+
+    fn check_for_updates(&mut self, asked: bool) {
+        self.last_update_check = now_secs();
+        self.save_settings();
+        self.worker.send(Cmd::CheckForUpdates { asked });
+    }
+
+    fn apply(&mut self, event: Event) {
+        let m = &mut self.model;
+        match event {
+            Event::Gate(g) => m.gate = g,
+            Event::Account(a) => m.account = a,
+            Event::Files(files) => {
+                if m.selected.as_ref().is_some_and(|id| !files.iter().any(|f| &f.id == id)) {
+                    m.selected = None;
+                }
+                m.files = files;
+            }
+            Event::Transfer(row) => match m.transfers.iter_mut().find(|t| t.id == row.id) {
+                Some(t) => *t = row,
+                None => m.transfers.push(row),
+            },
+            Event::TransferGone(id) => m.transfers.retain(|t| t.id != id),
+            Event::Status(s) => m.status = s,
+        }
+    }
+
+    fn handle(&mut self, action: Action, frame: &eframe::Frame) {
+        match action {
+            Action::SignIn => self.worker.send(Cmd::SignIn),
+            Action::CancelWait => self.worker.send(Cmd::CancelWait),
+            Action::OpenDiscord => {
+                let _ = open::that_detached("https://discord.com/app");
+            }
+            Action::PickChannel => self.worker.send(Cmd::PickChannel { from_settings: false }),
+            Action::ChangeChannel => self.worker.send(Cmd::PickChannel { from_settings: true }),
+            Action::Upload => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Upload files")
+                    .set_parent(frame)
+                    .pick_files();
+                if let Some(paths) = picked.filter(|p| !p.is_empty()) {
+                    self.upload(paths);
+                }
+            }
+            Action::Download(id) => {
+                let Some(name) = self.model.files.iter().find(|f| f.id == id).map(|f| f.name.clone()) else {
+                    return;
+                };
+                let folder = if self.model.prefs.downloads.is_empty() {
+                    store::downloads_dir()
+                } else {
+                    PathBuf::from(&self.model.prefs.downloads)
+                };
+                let dest = rfd::FileDialog::new()
+                    .set_title("Download")
+                    .set_directory(folder)
+                    .set_file_name(name)
+                    .set_parent(frame)
+                    .save_file();
+                if let Some(dest) = dest {
+                    self.worker.send(Cmd::Download { id, dest });
+                    self.model.page = Page::Transfers;
+                }
+            }
+            Action::Delete(id) => self.worker.send(Cmd::Delete(id)),
+            Action::Pause(id) => self.worker.send(Cmd::Pause(id)),
+            Action::Resume(id) => self.worker.send(Cmd::Resume(id)),
+            Action::Cancel(id) => self.worker.send(Cmd::Cancel(id)),
+            Action::Retry(id) => self.worker.send(Cmd::Retry(id)),
+            Action::SetSkin(skin) => {
+                self.model.prefs.skin = skin;
+                self.save_settings();
+            }
+            Action::SetPiecesAtOnce(n) => {
+                self.model.prefs.pieces_at_once = n;
+                self.save_settings();
+                self.worker.send(Cmd::SetPiecesAtOnce(n));
+            }
+            Action::SetKeepAwake(on) => {
+                self.model.prefs.keep_awake = on;
+                self.save_settings();
+            }
+            Action::SetReduceMotion(on) => {
+                self.model.prefs.reduce_motion = on;
+                self.save_settings();
+            }
+            Action::ChooseDownloads => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Downloads folder")
+                    .set_parent(frame)
+                    .pick_folder();
+                if let Some(folder) = picked {
+                    self.model.prefs.downloads = folder.display().to_string();
+                    self.save_settings();
+                }
+            }
+            Action::SignOut => {
+                self.model.transfers.clear();
+                self.worker.send(Cmd::SignOut);
+            }
+            Action::CheckForUpdates => self.check_for_updates(true),
+            Action::QuitAnyway => {
+                self.quitting = true;
+                self.model.quit_prompt = None;
+            }
+            Action::KeepRunning => self.model.quit_prompt = None,
+        }
+    }
+
+    fn upload(&mut self, paths: Vec<PathBuf>) {
+        let can_upload =
+            self.model.gate == Gate::Ready && self.model.account.as_ref().is_some_and(|a| a.vault.is_some());
+        if !can_upload {
+            self.model.status = Status::Problem("Choose a vault channel first: Settings, Vault channel.".into());
+            return;
+        }
+        self.model.page = Page::Transfers;
+        self.worker.send(Cmd::Upload(paths));
+    }
+
+    fn running_uploads(&self) -> usize {
+        self.model
+            .transfers
+            .iter()
+            .filter(|t| t.direction == Direction::Up && matches!(t.state, TransferState::Running { .. }))
+            .count()
     }
 }
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        while let Ok(event) = self.worker.events.try_recv() {
+            self.apply(event);
+        }
         if self.applied != Some(self.model.prefs.skin) {
-            skin::apply(ui.ctx(), self.model.prefs.skin);
+            skin::apply(&ctx, self.model.prefs.skin);
             self.applied = Some(self.model.prefs.skin);
         }
+
+        // files dropped anywhere on the window are uploaded (plan 4.4)
+        let (hovering, dropped) = ctx.input(|i| {
+            (
+                !i.raw.hovered_files.is_empty(),
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        self.model.dropping = hovering && self.model.gate == Gate::Ready;
+        if !dropped.is_empty() {
+            self.upload(dropped);
+        }
+
+        // keep the PC awake while anything moves (plan 4.4 step 6)
+        let want_awake = self.model.prefs.keep_awake && self.model.active_transfers() > 0;
+        if want_awake != self.awake {
+            platform::keep_awake(want_awake);
+            self.awake = want_awake;
+        }
+
+        // closing mid-upload asks first; the upload resumes next time
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            let n = self.running_uploads();
+            if n > 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.model.quit_prompt = Some(n);
+            }
+        }
+
         for action in view::draw(ui, &mut self.model) {
-            self.handle(action);
+            let quit = action == Action::QuitAnyway;
+            self.handle(action, frame);
+            if quit {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 }
 
-/// Windows' own "Animation effects" switch (Settings, Accessibility, Visual
-/// effects). Reduce motion starts out the other way round from it.
-#[cfg(windows)]
-fn windows_animates() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
-    let mut on: i32 = 1;
-    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer given.
-    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
-    ok == 0 || on != 0
-}
-
-#[cfg(not(windows))]
-fn windows_animates() -> bool {
-    true
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
