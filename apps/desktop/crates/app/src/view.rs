@@ -844,13 +844,8 @@ fn transfer_row(ui: &mut Ui, p: &Palette, t: &TransferRow, out: &mut Vec<Action>
             .corner_radius(p.r())
             .inner_margin(Margin::symmetric(14, 12)),
     };
-    let pct = |done: u64| {
-        if t.size == 0 {
-            100
-        } else {
-            (done.saturating_mul(100) / t.size).min(100)
-        }
-    };
+    // an empty file counts as all done
+    let pct = |done: u64| done.saturating_mul(100).checked_div(t.size).unwrap_or(100).min(100);
     let (line, ink, fraction, bar) = match &t.state {
         TransferState::Running { done, bytes_per_sec } => {
             let mut s = format!("{}% of {}", pct(*done), human_size(t.size));
