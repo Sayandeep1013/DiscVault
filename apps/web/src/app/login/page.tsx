@@ -74,7 +74,7 @@ function VaultDrawing() {
   const bolts = Array.from({ length: 12 }, (_, i) => (i * Math.PI * 2) / 12);
   const spokes = [0, 120, 240].map((a) => (a * Math.PI) / 180 - Math.PI / 2);
   const cx = 220, cy = 210;
-  const stroke = { stroke: "currentColor", fill: "none", vectorEffect: "non-scaling-stroke" as const };
+  const stroke = { stroke: "currentColor", fill: "none" };
   return (
     <svg viewBox="0 0 540 420" className="ink w-full h-auto" aria-hidden="true">
       {/* wall opening, double line */}
@@ -111,7 +111,7 @@ function VaultDrawing() {
         <line x1="80" y1="396" x2="80" y2="412" strokeWidth="0.8" {...stroke} />
         <line x1="360" y1="396" x2="360" y2="412" strokeWidth="0.8" {...stroke} />
         <path d="M80 404l9-3v6zM360 404l-9-3v6z" fill="currentColor" />
-        <text x="220" y="398" textAnchor="middle" fill="currentColor" fontSize="13" style={{ fontFamily: "var(--font-draft)" }}>Any file size</text>
+        <text x="220" y="393" textAnchor="middle" fill="currentColor" fontSize="13" style={{ fontFamily: "var(--font-draft)" }}>Any file size</text>
       </g>
       {/* notes with leaders */}
       <g className="fade" style={d("1.55s")}>
