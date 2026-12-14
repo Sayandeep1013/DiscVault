@@ -80,8 +80,45 @@ Discord rate-limited the spare server's bot twice (`scope=user`, 1830 s, later 5
 
 Budgets (section 9): memory during a big upload ≤ 150 MB (44 MiB: memory doesn't grow with file size); CPU during a 2-at-once upload ≤ 15 % of one core (≈4 %). Release exe 10.93 MB (≤ 15 MB).
 
+## W2 round trip on the bot path (after the bot's wait ended, 04:40)
+
+| Step | Result |
+|---|---|
+| `?check=1` on bot file `vv_MpeHp78` | 200 `{"ok":true}`: the bot is let in again |
+| Upload 20,000,000 bytes, Upload window | `vv_t5zuun2`, 3 pieces |
+| Download, library button | 7.8 s, SHA-256 `e3abb1f1…bc510466e`, identical |
+| Delete, library button | confirm text as in 4.6; `{"ok":true,"messages":4}`; gone from the list |
+
+The spare profile's own headless browser started crashing on long pages ("Target crashed") on 15 Dec. A clean headless browser given only the site's cookie downloads and uploads normally, so this is the old profile, not the website. Later jobs ran that way (`claude-workspace/recipes/fresh-run.mjs`).
+
+## Release, install and in-app update (plans R1, R3)
+
+The repository's `v0.1.0` tag is the CLI on npm, so desktop releases are tagged `desktop-vX.Y.Z` (#23).
+
+| Step | Result |
+|---|---|
+| `desktop-v0.1.0` | Release run 49409707776, every step green. Assets: `DiscVault-win-Setup.exe` (15.6 MB), `DiscVault-win-Portable.zip`, `DiscVault-0.1.0-full.nupkg`, `releases.win.json`, `SHA256SUMS.txt`. Exe 10.93 MB |
+| Download Setup.exe from the release link | SHA-256 `b5b5d099…bc19f60`, the same as the release's list |
+| Install, owner's PC: `--silent --installto D:\Apps\DiscVault` | exit 0, no admin prompt. Program in `D:\Apps\DiscVault`; app data in `%APPDATA%\DiscVault`, a junction to `G:\CDriveOffload\DiscVault` made before the first start |
+| Start menu | `Programs\DiscVault.lnk` → `D:\Apps\DiscVault\current\DiscVault.exe`, with the app's icon. `Get-StartApps` lists "DiscVault" (`velopack.DiscVault`): Windows search finds it |
+| Uninstall entry | "DiscVault 0.1.0" in Settings → Apps, at `D:\Apps\DiscVault` |
+| `desktop-v0.1.1` (version bump only, #25) | Release run 49413360190 green. It also publishes a 0.5 MB delta package |
+| **Update** | Installed 0.1.0 opened from the Start menu shortcut, minimised. Within 5 s it had downloaded `DiscVault-0.1.1-full.nupkg` in the background. Closed it and opened it again: `current\DiscVault.exe` is 0.1.1, the running process is 0.1.1, the uninstall entry says 0.1.1. **PASS** |
+
+Setup also made `%LOCALAPPDATA%\velopack` (empty, for Velopack's log). It was replaced by a junction to `G:\CDriveOffload\velopack-Local`; the update wrote its log there.
+
+## Budgets on the installed exe (E3, part)
+
+| Measure | Budget | Measured |
+|---|---|---|
+| Exe size | ≤ 15 MB | 10.93 MB |
+| CPU idle, window open (minimised), 30 s | 0 % | 0.00 % |
+| Memory idle | ≤ 80 MB working set | **163 MiB: over** |
+
+The extra is the graphics driver, not DiscVault. This laptop's AMD driver loads `atio6axx.dll` (OpenGL, 69 MB) and `amdxc64.dll` (shader compiler, 70 MB) into any process that draws with the GPU. Without a window (the `limits` driver) the same engine idles at 24 MiB and peaks at 61 MiB during a 1 GiB download. Owner decision: count only DiscVault's own memory (and keep 80 MB), or try a different renderer and measure again. E3 stays open.
+
 ## Still to do
 
-- W2 download check of a website-uploaded bot file, once Discord lets the spare bot back in.
 - The 150 MB website refusal on a webhook-only account (unit-tested; not seen live).
-- A5 and A7 steps on the installed release exe.
+- A5 and A7 steps on the installed release exe (they need a person at the window: drop, picker, save dialog, quit prompt).
+- E3: the memory budget (above), the warm launch time and CPU during a 2-at-once upload measured on the windowed app.
