@@ -5,7 +5,13 @@
 //! - Resume checks the file is unchanged: size, modified time and the hash of
 //!   every piece already sent (earlier pieces are re-read, which also rebuilds
 //!   the whole-file hash).
-//! - When all pieces are up, the manifest is posted to the channel too.
+//! - When all pieces are up, the manifest is posted to the channel too, and the
+//!   job file records it (`posted`). The job file stays until the app has saved
+//!   the file to the library and calls [`forget_job`]: a posted job found at
+//!   launch goes straight to saving. That is the finalize queue (plan 4.4, 5).
+//! - Known limit: a piece whose post was cut off (app closed, connection lost
+//!   after Discord accepted it) is sent again on resume. Discord gives no way to
+//!   find the unanswered copy, so it stays in the channel, unreferenced.
 
 use std::{
     collections::BTreeMap,
@@ -18,7 +24,11 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::{io::AsyncReadExt, sync::Semaphore, task::JoinSet};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
 
 use crate::{
     hash::{sha256_hex, FileHasher},
@@ -58,6 +68,22 @@ pub struct UploadJob {
     pub created_at: String,
     /// Pieces already in Discord, by index.
     pub done: BTreeMap<u32, DonePiece>,
+    /// Set once the manifest is in the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted: Option<PostedManifest>,
+}
+
+impl UploadJob {
+    /// All pieces and the manifest are in Discord; only saving to the library is left.
+    pub fn is_posted(&self) -> bool {
+        self.posted.is_some() && self.done.len() as u32 == self.total
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostedManifest {
+    pub message_id: String,
+    pub file_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,8 +133,9 @@ impl Drop for BufferGuard {
     }
 }
 
-/// A piece's index and what Discord kept of it (with the piece's hash).
-type Sent = (u32, Result<(PostedPiece, String), WebhookError>);
+/// A piece's index, what Discord kept of it (with the piece's hash), and its
+/// slot, which is freed only once the piece is recorded in the job file.
+type Sent = (u32, Result<(PostedPiece, String), WebhookError>, OwnedSemaphorePermit);
 
 pub struct UploadEngine {
     client: Arc<WebhookClient>,
@@ -169,6 +196,7 @@ impl UploadEngine {
             channel_id: self.channel_id.clone(),
             created_at: now_rfc3339(),
             done: BTreeMap::new(),
+            posted: None,
         };
         save_job(&self.state_dir, &job).await?;
         Ok(job)
@@ -184,6 +212,12 @@ impl UploadEngine {
     ) -> Result<Uploaded, UploadError> {
         if job.webhook_id != self.hook.id() {
             return Err(UploadError::VaultChanged);
+        }
+        if let (true, Some(posted)) = (job.is_posted(), &job.posted) {
+            return Ok(Uploaded {
+                manifest: build_manifest(job, posted.file_sha256.clone()),
+                manifest_message_id: posted.message_id.clone(),
+            });
         }
         let (size, modified) = file_facts(&job.path).await?;
         if size != job.size || modified != job.modified_secs {
@@ -206,31 +240,43 @@ impl UploadEngine {
         };
         report(job);
 
+        // Every piece must be read (to rebuild the whole-file hash); stopping
+        // early for any reason means the upload is not finished.
+        let mut read_all = true;
         for index in 0..job.total {
-            // wait for a free slot before reading, so at most N pieces are in memory
+            // wait for a free slot before reading, so at most N pieces are in memory;
+            // finished posts are recorded first, so a cut-off run loses none of them
             let permit = loop {
                 tokio::select! {
-                    p = slots.clone().acquire_owned() => break p.expect("semaphore is never closed"),
+                    biased;
                     Some(done) = sending.join_next() => {
                         self.record(job, done, &mut first_error).await;
                         report(job);
                     }
+                    p = slots.clone().acquire_owned() => break p.expect("semaphore is never closed"),
                 }
             };
             if first_error.is_some() || pause.load(Ordering::SeqCst) {
+                read_all = false;
                 break;
             }
             let len = piece_len(job, index) as usize;
             let guard = self.buffers.track();
             let mut buf = vec![0u8; len];
-            file.read_exact(&mut buf).await.map_err(io)?;
+            if let Err(e) = file.read_exact(&mut buf).await {
+                first_error.get_or_insert(io(e));
+                read_all = false;
+                break;
+            }
             whole.update(&buf);
             let sha = sha256_hex(&buf);
 
             if let Some(done) = job.done.get(&index) {
                 drop(permit);
                 if done.sha256 != sha {
-                    return Err(UploadError::FileChanged);
+                    first_error.get_or_insert(UploadError::FileChanged);
+                    read_all = false;
+                    break;
                 }
                 continue;
             }
@@ -239,9 +285,8 @@ impl UploadEngine {
             let name = chunk_attachment_name(&job.file_id, index);
             sending.spawn(async move {
                 let _guard = guard;
-                let _permit = permit;
                 let r = client.post_file(&hook, &name, buf, "application/octet-stream").await;
-                (index, r.map(|p| (p, sha)))
+                (index, r.map(|p| (p, sha)), permit)
             });
         }
         while let Some(done) = sending.join_next().await {
@@ -251,11 +296,12 @@ impl UploadEngine {
         if let Some(e) = first_error {
             return Err(e);
         }
-        if job.done.len() as u32 != job.total {
+        if !read_all || job.done.len() as u32 != job.total {
             return Err(UploadError::Paused);
         }
 
-        let manifest = build_manifest(job, whole.finish_hex());
+        let file_sha256 = whole.finish_hex();
+        let manifest = build_manifest(job, file_sha256.clone());
         let posted = self
             .client
             .post_file(
@@ -265,6 +311,14 @@ impl UploadEngine {
                 "application/json",
             )
             .await?;
+        job.posted = Some(PostedManifest {
+            message_id: posted.message_id.clone(),
+            file_sha256,
+        });
+        if let Err(e) = save_job(&self.state_dir, job).await {
+            // the manifest is up; the caller saves to the library right away
+            tracing::warn!("couldn't record the posted manifest: {e}");
+        }
         Ok(Uploaded {
             manifest,
             manifest_message_id: posted.message_id,
@@ -278,7 +332,7 @@ impl UploadEngine {
         first_error: &mut Option<UploadError>,
     ) {
         match joined {
-            Ok((index, Ok((posted, sha)))) => {
+            Ok((index, Ok((posted, sha)), _slot)) => {
                 job.done.insert(
                     index,
                     DonePiece {
@@ -291,7 +345,7 @@ impl UploadEngine {
                     first_error.get_or_insert(e);
                 }
             }
-            Ok((_, Err(e))) => {
+            Ok((_, Err(e), _slot)) => {
                 first_error.get_or_insert(e.into());
             }
             Err(e) => {
@@ -432,6 +486,7 @@ mod tests {
             channel_id: "3".into(),
             created_at: "t".into(),
             done: BTreeMap::new(),
+            posted: None,
         };
         assert_eq!(
             [piece_len(&job, 0), piece_len(&job, 1), piece_len(&job, 2)],

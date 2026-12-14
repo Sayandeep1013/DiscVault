@@ -40,6 +40,8 @@ pub enum ApiError {
     SignedOut,
     #[error("{0}")]
     Conflict(String),
+    #[error("Choose a vault channel first.")]
+    NoVault,
     #[error("{0}")]
     Refused(String),
     #[error("DiscVault's server had a problem ({0}).")]
@@ -125,6 +127,8 @@ pub struct ApiClient {
     base: String,
     wake_for: Duration,
     awake_until: tokio::sync::Mutex<Option<Instant>>,
+    /// Wait before repeating a request the server answered with 502-504.
+    retry_pause: Duration,
 }
 
 impl ApiClient {
@@ -145,7 +149,14 @@ impl ApiClient {
             base: base.trim_end_matches('/').to_owned(),
             wake_for,
             awake_until: Default::default(),
+            retry_pause: Duration::from_secs(2),
         }
+    }
+
+    /// For tests: a shorter wait before repeating a request.
+    pub fn with_retry_pause(mut self, pause: Duration) -> Self {
+        self.retry_pause = pause;
+        self
     }
 
     pub fn base(&self) -> &str {
@@ -189,11 +200,11 @@ impl ApiClient {
         )
     }
 
-    /// The link the browser opens to pick the vault channel.
-    pub fn pick_channel_url(&self, port: u16, state: &str, user_id: Option<&str>) -> String {
-        let uid = user_id.map(|u| format!("&uid={u}")).unwrap_or_default();
+    /// The link the browser opens to pick the vault channel. `user_id` makes the
+    /// server refuse a channel picked while signed in to another Discord account.
+    pub fn pick_channel_url(&self, port: u16, state: &str, user_id: &str) -> String {
         format!(
-            "{}/api/vault/connect?return=desktop&port={port}&state={state}{uid}",
+            "{}/api/vault/connect?return=desktop&port={port}&state={state}&uid={user_id}",
             self.base
         )
     }
@@ -226,7 +237,8 @@ impl ApiClient {
         Ok(json::<LibraryJson>(&res)?.files)
     }
 
-    /// Saves a finished upload. A 409 means the file id is taken; upload again.
+    /// Saves a finished upload. `Conflict`: the file id is taken, upload again.
+    /// `NoVault`: the account has no vault channel (it was changed or removed).
     pub async fn save_file(
         &self,
         s: &Session,
@@ -263,7 +275,26 @@ impl ApiClient {
         format!("{}{path}", self.base)
     }
 
+    /// Sends, and once or twice more if the server answers 502-504 (Render
+    /// restarting, the database waking): it wakes the server again in between.
     async fn send(&self, req: reqwest::RequestBuilder, s: Option<&Session>) -> Result<Vec<u8>, ApiError> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let Some(this) = req.try_clone() else {
+                return self.send_once(req, s).await;
+            };
+            match self.send_once(this, s).await {
+                Err(ApiError::Server(502..=504)) if tries < 3 => {
+                    tokio::time::sleep(self.retry_pause * tries).await;
+                    self.wake().await?;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn send_once(&self, req: reqwest::RequestBuilder, s: Option<&Session>) -> Result<Vec<u8>, ApiError> {
         let req = match s {
             Some(s) => req.bearer_auth(s.secret()),
             None => req,
@@ -284,6 +315,7 @@ impl ApiClient {
         let msg = redact(&msg, &[secret]);
         Err(match status {
             StatusCode::UNAUTHORIZED => ApiError::SignedOut,
+            StatusCode::CONFLICT if msg.contains("vault channel") => ApiError::NoVault,
             StatusCode::CONFLICT => ApiError::Conflict(msg),
             s if s.is_server_error() => {
                 // the server went back to sleep between wake() and now
@@ -322,7 +354,7 @@ mod tests {
             "https://dv.example/api/auth/desktop/start?port=50123&state=st&challenge=ch&method=S256"
         );
         assert_eq!(
-            api.pick_channel_url(50123, "st", Some("42")),
+            api.pick_channel_url(50123, "st", "42"),
             "https://dv.example/api/vault/connect?return=desktop&port=50123&state=st&uid=42"
         );
     }

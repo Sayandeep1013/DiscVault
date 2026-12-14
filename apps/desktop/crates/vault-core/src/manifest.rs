@@ -47,6 +47,8 @@ pub enum ManifestError {
     PieceCount { listed: usize, total: u32 },
     #[error("piece {0} is missing or out of order")]
     Order(usize),
+    #[error("{total} pieces of {chunk_size} bytes can't hold {size} bytes")]
+    Sizes { size: u64, chunk_size: u64, total: u32 },
 }
 
 impl Manifest {
@@ -71,6 +73,19 @@ impl Manifest {
             if c.index as usize != i {
                 return Err(ManifestError::Order(i));
             }
+        }
+        // an empty file may have 0 pieces or 1 empty one (the website writes either)
+        let fits = if self.size == 0 {
+            self.total_chunks <= 1
+        } else {
+            self.chunk_size > 0 && self.total_chunks == piece_count(self.size, self.chunk_size)
+        };
+        if !fits {
+            return Err(ManifestError::Sizes {
+                size: self.size,
+                chunk_size: self.chunk_size,
+                total: self.total_chunks,
+            });
         }
         Ok(())
     }

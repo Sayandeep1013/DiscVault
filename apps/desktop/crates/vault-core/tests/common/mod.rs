@@ -34,6 +34,15 @@ impl Posts {
     pub fn names(&self) -> Vec<String> {
         self.0.lock().unwrap().iter().map(|p| p.0.clone()).collect()
     }
+    pub fn bytes_of_message(&self, message_id: &str) -> Vec<u8> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.2 == message_id)
+            .map(|p| p.1.clone())
+            .unwrap_or_default()
+    }
     pub fn bytes_of(&self, name: &str) -> Vec<u8> {
         self.0
             .lock()
@@ -63,11 +72,12 @@ impl Respond for FakeDiscord {
             let known = self.posts.0.lock().unwrap().iter().any(|p| p.2 == mid);
             let first = !deletes.contains(&mid);
             deletes.push(mid);
-            return if known && first {
+            let answer = if known && first {
                 ResponseTemplate::new(204)
             } else {
                 ResponseTemplate::new(404).set_body_json(json!({"code": 10008, "message": "Unknown Message"}))
             };
+            return answer.set_delay(self.delay);
         }
         if req.method.as_str() == "GET" {
             let posts = self.posts.0.lock().unwrap();
@@ -148,4 +158,13 @@ pub async fn fake_discord_with_cdn(delay: Duration) -> (MockServer, Posts, Cdn) 
         .mount(&server)
         .await;
     (server, posts, cdn)
+}
+
+/// Waits (up to 10 s) until `done` is true.
+pub async fn wait_until(done: impl Fn() -> bool) {
+    let give_up = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < give_up, "waited 10 s for the condition");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
 }

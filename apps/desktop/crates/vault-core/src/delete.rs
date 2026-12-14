@@ -2,7 +2,9 @@
 //!
 //! Deletes are queued in `deletes.json` so they survive closing the app. A
 //! message already gone counts as done, so repeating a delete is harmless;
-//! progress is saved every 25 messages and whenever the work stops.
+//! progress is saved after every message. Files from another vault channel are
+//! left for the server; a file that fails for good (webhook deleted, Discord
+//! refuses) is parked so it doesn't block the others, until Try again.
 
 use std::{
     path::{Path, PathBuf},
@@ -16,8 +18,6 @@ use crate::{
     webhook::{WebhookClient, WebhookError, WebhookUrl},
 };
 
-const SAVE_EVERY: usize = 25;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingDelete {
     pub file_id: String,
@@ -26,6 +26,9 @@ pub struct PendingDelete {
     /// Messages still to remove: the pieces, then the manifest.
     pub message_ids: Vec<String>,
     pub total: usize,
+    /// Stopped by an error that won't go away by itself; waits for Try again.
+    #[serde(default)]
+    pub parked: bool,
 }
 
 impl PendingDelete {
@@ -38,6 +41,7 @@ impl PendingDelete {
             webhook_id: webhook_id.to_owned(),
             total: message_ids.len(),
             message_ids,
+            parked: false,
         }
     }
 
@@ -55,9 +59,6 @@ impl PendingDelete {
 pub enum DeleteError {
     #[error("{0}")]
     Webhook(#[from] WebhookError),
-    /// Posted through another vault channel: the server removes it.
-    #[error("this file is in an older vault channel")]
-    OtherVault,
     #[error("couldn't save the delete list: {0}")]
     Io(String),
     #[error("paused")]
@@ -88,7 +89,19 @@ impl DeleteQueue {
         self.save().await
     }
 
-    /// Works through the first queued file. Done files leave the queue.
+    /// Try again: un-parks every file.
+    pub async fn retry_parked(&mut self) -> Result<(), DeleteError> {
+        self.items.iter_mut().for_each(|i| i.parked = false);
+        self.save().await
+    }
+
+    /// Files posted through another vault channel: the server removes those.
+    pub fn for_server<'a>(&'a self, hook: &'a WebhookUrl) -> impl Iterator<Item = &'a PendingDelete> + 'a {
+        self.items.iter().filter(move |i| i.webhook_id != hook.id())
+    }
+
+    /// Works through the next file of this vault that isn't parked. Done files
+    /// leave the queue. `Ok(None)` when there is nothing to do here.
     pub async fn run_next(
         &mut self,
         client: &WebhookClient,
@@ -96,31 +109,27 @@ impl DeleteQueue {
         pause: &AtomicBool,
         progress: &(dyn Fn(&PendingDelete) + Sync),
     ) -> Result<Option<String>, DeleteError> {
-        let Some(item) = self.items.first() else {
+        let Some(at) = self.items.iter().position(|i| !i.parked && i.webhook_id == hook.id()) else {
             return Ok(None);
         };
-        if item.webhook_id != hook.id() {
-            return Err(DeleteError::OtherVault);
-        }
-        let mut since_save = 0;
-        while let Some(mid) = self.items[0].message_ids.first().cloned() {
+        while let Some(mid) = self.items[at].message_ids.first().cloned() {
             if pause.load(Ordering::SeqCst) {
                 self.save().await?;
                 return Err(DeleteError::Paused);
             }
             if let Err(e) = client.delete_message(hook, &mid).await {
+                if !e.is_temporary() {
+                    self.items[at].parked = true;
+                }
                 self.save().await?;
                 return Err(e.into());
             }
-            self.items[0].message_ids.remove(0);
-            progress(&self.items[0]);
-            since_save += 1;
-            if since_save >= SAVE_EVERY {
-                self.save().await?;
-                since_save = 0;
-            }
+            self.items[at].message_ids.remove(0);
+            // saved before going on, so a closed app repeats at most one delete
+            self.save().await?;
+            progress(&self.items[at]);
         }
-        let done = self.items.remove(0);
+        let done = self.items.remove(at);
         self.save().await?;
         Ok(Some(done.file_id))
     }

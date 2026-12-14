@@ -50,6 +50,8 @@ pub enum DownloadError {
     Io(String),
     #[error("paused")]
     Paused,
+    #[error("this file's record is damaged: {0}")]
+    BadManifest(String),
 }
 
 pub type LinkFuture<'a> = Pin<Box<dyn Future<Output = Result<String, DownloadError>> + Send + 'a>>;
@@ -95,6 +97,7 @@ type Fetched = (u32, Result<Vec<u8>, DownloadError>, OwnedSemaphorePermit);
 pub struct DownloadEngine {
     http: reqwest::Client,
     pieces_at_once: usize,
+    backoff_base: Duration,
 }
 
 impl DownloadEngine {
@@ -108,7 +111,14 @@ impl DownloadEngine {
         Self {
             http,
             pieces_at_once: pieces_at_once.clamp(1, 3),
+            backoff_base: Duration::from_secs(1),
         }
+    }
+
+    /// For tests: shorter waits between tries.
+    pub fn with_backoff_base(mut self, base: Duration) -> Self {
+        self.backoff_base = base;
+        self
     }
 
     /// The partly downloaded file for `dest`.
@@ -126,6 +136,8 @@ impl DownloadEngine {
         pause: &AtomicBool,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<PathBuf, DownloadError> {
+        // library manifests come from the server; never index past what they hold
+        m.check().map_err(|e| DownloadError::BadManifest(e.to_string()))?;
         let part = Self::part_path(dest);
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
@@ -136,23 +148,25 @@ impl DownloadEngine {
             .await
             .map_err(write_err)?;
 
-        // keep whole pieces already written; re-hash them for the file check
+        // A `.part` left from before may be another file with the same name, or
+        // cut short by a power loss: keep only the leading pieces whose hashes
+        // match this manifest, and drop everything from the first mismatch.
         let have = file.metadata().await.map_err(write_err)?.len();
-        let mut start = have.checked_div(m.chunk_size).unwrap_or(0) as u32;
-        start = start.min(m.total_chunks);
-        let kept = (u64::from(start) * m.chunk_size).min(m.size);
-        file.set_len(kept).await.map_err(write_err)?;
+        let whole_pieces = (have.checked_div(m.chunk_size).unwrap_or(0) as u32).min(m.total_chunks);
         let mut whole = FileHasher::new();
         file.seek(std::io::SeekFrom::Start(0)).await.map_err(write_err)?;
-        let mut left = kept;
-        let mut buf = vec![0u8; 1 << 20];
-        while left > 0 {
-            let n = left.min(buf.len() as u64) as usize;
-            file.read_exact(&mut buf[..n]).await.map_err(write_err)?;
-            whole.update(&buf[..n]);
-            left -= n as u64;
+        let mut start = 0u32;
+        while start < whole_pieces {
+            let mut buf = vec![0u8; piece_len(m, start) as usize];
+            file.read_exact(&mut buf).await.map_err(write_err)?;
+            if sha256_hex(&buf) != m.chunks[start as usize].chunk_sha256 {
+                break;
+            }
+            whole.update(&buf);
+            start += 1;
         }
-        drop(buf);
+        let kept = (u64::from(start) * m.chunk_size).min(m.size);
+        file.set_len(kept).await.map_err(write_err)?;
         file.seek(std::io::SeekFrom::Start(kept)).await.map_err(write_err)?;
 
         let mut bytes_done = kept;
@@ -189,8 +203,16 @@ impl DownloadEngine {
                 let expected_len = piece_len(m, index);
                 let http = self.http.clone();
                 let links = links.clone();
+                let piece = Piece {
+                    file_id,
+                    index,
+                    message_id,
+                    sha,
+                    len: expected_len,
+                };
+                let backoff = self.backoff_base;
                 fetching.spawn(async move {
-                    let r = fetch_piece(&http, links.as_ref(), file_id, index, message_id, &sha, expected_len).await;
+                    let r = fetch_piece(&http, links.as_ref(), piece, backoff).await;
                     (index, r, permit)
                 });
             }
@@ -226,6 +248,8 @@ impl DownloadEngine {
         drop(file);
 
         if m.has_file_hash() && whole.finish_hex() != m.file_sha256 {
+            // every piece matched but the whole doesn't: start clean next time
+            let _ = tokio::fs::remove_file(&part).await;
             return Err(DownloadError::FileHashMismatch);
         }
         if tokio::fs::try_exists(dest).await.unwrap_or(false) {
@@ -236,22 +260,35 @@ impl DownloadEngine {
     }
 }
 
-/// One piece: fresh link, fetch, check; a damaged piece is fetched again.
-async fn fetch_piece(
-    http: &reqwest::Client,
-    links: &dyn Links,
+struct Piece {
     file_id: String,
     index: u32,
     message_id: String,
-    sha: &str,
-    expected_len: u64,
+    sha: String,
+    len: u64,
+}
+
+/// Tries for a piece that won't come (no connection, server errors): waits
+/// 1, 2, 4, 8, 16 s between them (plan 5). A damaged piece is tried 3 times.
+const MAX_TRIES: u32 = 6;
+const MAX_DAMAGED: u32 = 3;
+
+/// One piece: fresh link, fetch, check.
+async fn fetch_piece(
+    http: &reqwest::Client,
+    links: &dyn Links,
+    p: Piece,
+    backoff: Duration,
 ) -> Result<Vec<u8>, DownloadError> {
+    let index = p.index;
     let mut last = DownloadError::CorruptPiece(index);
-    for attempt in 0..3u32 {
+    let mut damaged = 0;
+    for attempt in 0..MAX_TRIES {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
+            tokio::time::sleep(backoff * 2u32.pow(attempt - 1)).await;
         }
-        let url = links.link(file_id.clone(), index, message_id.clone()).await?;
+        // link sources retry on their own (the webhook client backs off already)
+        let url = links.link(p.file_id.clone(), index, p.message_id.clone()).await?;
         let res = match http.get(&url).send().await {
             Ok(r) => r,
             Err(e) => {
@@ -270,11 +307,15 @@ async fn fetch_piece(
                 continue;
             }
         };
-        if bytes.len() as u64 == expected_len && sha256_hex(&bytes) == sha {
+        if bytes.len() as u64 == p.len && sha256_hex(&bytes) == p.sha {
             return Ok(bytes.to_vec());
         }
-        tracing::warn!("piece {index} arrived damaged (attempt {})", attempt + 1);
+        damaged += 1;
+        tracing::warn!("piece {index} arrived damaged ({damaged} of {MAX_DAMAGED})");
         last = DownloadError::CorruptPiece(index);
+        if damaged >= MAX_DAMAGED {
+            break;
+        }
     }
     Err(last)
 }

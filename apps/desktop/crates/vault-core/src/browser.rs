@@ -91,7 +91,8 @@ fn base64url(data: &[u8]) -> String {
 }
 
 /// What the browser brought back to `/callback`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// No Debug: it holds the one-time sign-in code.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Callback(pub HashMap<String, String>);
 
 impl Callback {
@@ -138,7 +139,7 @@ impl Loopback {
             let accepted = tokio::time::timeout(left.min(Duration::from_millis(250)), self.listener.accept()).await;
             let Ok(Ok((mut stream, _))) = accepted else { continue };
             let mut buf = vec![0u8; 8192];
-            let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+            let n = match tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf)).await {
                 Ok(Ok(n)) => n,
                 _ => continue,
             };
@@ -240,7 +241,7 @@ pub async fn sign_in(
 /// Opens Discord's "Add a webhook to" screen and waits until the channel is connected.
 pub async fn pick_channel(
     api: &ApiClient,
-    user_id: Option<&str>,
+    user_id: &str,
     open_browser: &(dyn Fn(&str) + Sync),
     limit: Duration,
     cancel: Arc<AtomicBool>,

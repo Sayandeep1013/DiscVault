@@ -10,8 +10,9 @@ use std::{
     time::Duration,
 };
 
-use common::{fake_discord, TOKEN};
+use common::{fake_discord, wait_until, TOKEN};
 use vault_core::{
+    chunk_attachment_name,
     hash::sha256_hex,
     manifest_filename,
     upload::{saved_jobs, UploadEngine, UploadError},
@@ -216,4 +217,102 @@ async fn an_empty_file_is_just_a_manifest() {
     assert_eq!(done.manifest.total_chunks, 0);
     assert_eq!(done.manifest.file_sha256, sha256_hex(b""));
     assert_eq!(posts.names().len(), 1);
+}
+
+/// Plan C5's check: the engine is killed (its task aborted) while piece 4 of 6
+/// is being posted, then a new engine resumes from the saved job.
+#[tokio::test]
+async fn a_killed_upload_resumes_without_resending_finished_pieces() {
+    let (server, posts) = fake_discord(Duration::from_millis(40)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = sample(5_500);
+    let path = dir.path().join("video.mp4");
+    std::fs::write(&path, &data).unwrap();
+
+    let first = engine(&server, dir.path(), "555", 1);
+    let job = first.prepare(&path).await.unwrap();
+    let fourth = chunk_attachment_name(&job.file_id, 3);
+    let mut running_job = job.clone();
+    let running = tokio::spawn(async move { first.run(&mut running_job, &AtomicBool::new(false), &no_progress).await });
+    wait_until(|| posts.names().contains(&fourth)).await;
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+
+    let mut saved = saved_jobs(&dir.path().join("transfers")).await.remove(0);
+    assert_eq!(
+        saved.done.keys().copied().collect::<Vec<_>>(),
+        [0, 1, 2],
+        "pieces 1-3 were recorded"
+    );
+    let done = engine(&server, dir.path(), "555", 1)
+        .run(&mut saved, &AtomicBool::new(false), &no_progress)
+        .await
+        .unwrap();
+
+    let names = posts.names();
+    let sent = |i: u32| {
+        names
+            .iter()
+            .filter(|n| **n == chunk_attachment_name(&job.file_id, i))
+            .count()
+    };
+    assert_eq!(
+        [sent(0), sent(1), sent(2)],
+        [1, 1, 1],
+        "finished pieces are not sent again"
+    );
+    assert_eq!(sent(3), 2, "the piece cut off mid-post is sent again");
+    assert_eq!([sent(4), sent(5)], [1, 1]);
+    assert_eq!(
+        names.iter().filter(|n| **n == manifest_filename(&job.file_id)).count(),
+        1
+    );
+
+    let mut joined = Vec::new();
+    for c in &done.manifest.chunks {
+        joined.extend(posts.bytes_of_message(&c.discord_message_id));
+    }
+    assert_eq!(joined, data, "the resumed upload joins back into the same file");
+    assert_eq!(done.manifest.file_sha256, sha256_hex(&data));
+}
+
+/// All pieces are up but the manifest isn't (its post failed). Resume re-reads
+/// every piece to rebuild the file hash; pausing during that must not post a
+/// manifest with a partial hash.
+#[tokio::test]
+async fn pausing_while_re_reading_does_not_post_a_wrong_manifest() {
+    let (server, posts) = fake_discord(Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.bin");
+    std::fs::write(&path, sample(3_500)).unwrap();
+    let e = engine(&server, dir.path(), "555", 2);
+    let mut job = e.prepare(&path).await.unwrap();
+    e.run(&mut job, &AtomicBool::new(false), &no_progress).await.unwrap();
+    job.posted = None; // as if the manifest's post had failed
+    let before = posts.names().len();
+
+    let err = e.run(&mut job, &AtomicBool::new(true), &no_progress).await.unwrap_err();
+    assert_eq!(err, UploadError::Paused);
+    assert_eq!(posts.names().len(), before, "nothing posted");
+}
+
+/// The finalize queue: a job whose manifest is posted stays saved until the
+/// library has it; running it again just hands back the result.
+#[tokio::test]
+async fn a_posted_upload_is_kept_until_saved_and_never_posted_twice() {
+    let (server, posts) = fake_discord(Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.bin");
+    std::fs::write(&path, sample(2_500)).unwrap();
+    let e = engine(&server, dir.path(), "555", 2);
+    let mut job = e.prepare(&path).await.unwrap();
+    let first = e.run(&mut job, &AtomicBool::new(false), &no_progress).await.unwrap();
+
+    let mut saved = saved_jobs(&dir.path().join("transfers")).await.remove(0);
+    assert!(saved.is_posted());
+    std::fs::remove_file(&path).unwrap(); // the original may be gone by now
+    let before = posts.names().len();
+    let again = e.run(&mut saved, &AtomicBool::new(false), &no_progress).await.unwrap();
+    assert_eq!(again, first);
+    assert_eq!(posts.names().len(), before);
 }

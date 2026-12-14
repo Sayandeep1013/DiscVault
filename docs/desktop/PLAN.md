@@ -210,7 +210,8 @@ apps/desktop/                 Cargo workspace
 
 Database: `bot_configs.kind`, `bot_configs.webhook_id`, `bot_configs.webhook_token_encrypted`,
 `bot_configs.active`; `files.webhook_id`; `sessions` token hashed in place;
-`pending_logins`, `login_codes` (expired rows deleted on every write).
+`login_codes` (expired rows deleted on every write). The pending sign-in rides in the OAuth `state` plus the
+matching `dv_oauth_state` cookie, so no `pending_logins` table is needed.
 
 ## 7. Task list
 
@@ -220,14 +221,14 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [x] P1 Blind review of draft 1. *Check: every finding has an answer in section 11.*
 
 ### M1 Groundwork
-- [ ] S0 Vitest in `apps/web` with a CI step. *Check: CI runs ≥1 web test and is green.*
-- [ ] A0 Discord reference: 3 screenshots of the Discord client (server list + channel list, a channel with attachments, a settings page) in `docs/desktop/ref/`, tokens already in evidence §5. *Check: files present; A1 compares against them.*
+- [x] S0 Vitest in `apps/web` with a CI step. *Check: CI runs ≥1 web test and is green.*
+- [x] A0 Discord reference: 3 screenshots of the Discord client (server list + channel list, a channel with attachments, a settings page) in `claude-workspace/desktop-ref/` (git-ignored: they show the test account), tokens already in evidence §5. *Check: files present; A1 compares against them.*
 - [ ] V2 `POST /attachments/refresh-urls` with a bot that is **not** in the server, against a URL built from stored ids. *Check: refreshed link returns 200 and the right bytes. Needs a bot outside the server: the owner creates one (Discord developer terms), or the old "DiscVault" bot is removed from Experimental for the test. If it fails, section 3's last row becomes "not possible" and the app says so.*
 
 ### M2 Server (apps/web)
-- [ ] S1 Hash session tokens in place (one SQL update), look up by hash. *Check: vitest for lookup; live: existing web sign-in still works after deploy.*
-- [ ] S2 `ChunkMeta.attachmentId` (optional) in `packages/core`; written by web finalize and CLI; parse stays compatible. *Check: core tests for old and new manifests.*
-- [ ] S3 Desktop sign-in (start with cookie, callback branch, token with PKCE, code expiry, port validation, cleanup). *Check: vitest for PKCE, expiry, port range; live: curl drives start → Discord → loopback stub receives a code → token works on `/api/auth/me`.*
+- [x] S1 Hash session tokens in place (one SQL update), look up by hash. *Check: vitest for lookup; live: existing web sign-in still works after deploy.*
+- [x] S2 `ChunkMeta.attachmentId` (optional) in `packages/core`; written by web finalize and CLI; parse stays compatible. *Check: core tests for old and new manifests.*
+- [x] S3 Desktop sign-in (start with cookie, callback branch, token with PKCE, code expiry, port validation, cleanup). *Check: vitest for PKCE, expiry, port range; live: curl drives start → Discord → loopback stub receives a code → token works on `/api/auth/me`.*
 - [ ] S4 Vault connect (`webhook.incoming`), `bot_configs.kind='webhook'`, old webhooks kept inactive. This is V1: first live run on the spare account, owner presses Authorize once. *Check: row stored, webhook link decrypts, a test message posts through it; response shape recorded in evidence (no secrets).*
 - [ ] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
 - [ ] S6 Webhook vaults in existing paths: listing join, `auth/me`, callback routing (no bot no longer means /setup when a webhook vault exists), web delete, web download, `/api/debug` redaction. *Check: live on the spare account: web library lists a webhook file, downloads it identical, deletes it.*
@@ -245,8 +246,8 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [ ] C8 Delete engine with saved queue. *Check: test kills it midway, resumes, all pieces deleted once.*
 
 ### M4 Desktop app (`app`)
-Screenshots: egui_kittest with wgpu on `ubuntu-latest` and Mesa lavapipe (software
-Vulkan). The first CI run writes them with `UPDATE_SNAPSHOTS=force` and uploads them.
+Screenshots: egui_kittest with wgpu on `windows-latest` (WARP, Windows' software
+renderer), so the pictures use the same Windows fonts users see. The first CI run writes them with `UPDATE_SNAPSHOTS=force` and uploads them.
 Claude reviews them and commits them as baselines. After that, CI fails on any
 difference, and a deliberate change is re-baselined the same way.
 - [ ] A1 Shell: two skins, fonts with fallbacks, rail + sidebar + main layout, repaint on demand. *Check: baselines of the empty library in both skins, compared against A0.*
@@ -325,7 +326,7 @@ Draft 1 blind review (critical-reviewer, 5/10, accept with fixes). Answers:
 | Concurrency contradictions | One setting, "Pieces at once" 1-3, for both directions (4.4.3) |
 | Resume doesn't detect a changed file | 4.4.5 and C5 |
 | Non-Latin names | D2 fallbacks; A3 baselines with Japanese, Hindi, emoji; shaping limit recorded |
-| Screenshot testing under-specified | M4 header: wgpu + lavapipe on ubuntu, baselines committed, comparison fails CI |
+| Screenshot testing under-specified | M4 header: wgpu (WARP on the Windows runner), baselines committed, comparison fails CI |
 | No web test runner | S0 |
 | Checks that prove nothing | P1, A5, A6, A7, C5, E2, E3 rewritten with steps and expected values |
 | Desktop side of Pick the channel missing | C7 covers both browser flows |
@@ -338,3 +339,37 @@ Draft 1 blind review (critical-reviewer, 5/10, accept with fixes). Answers:
 | Nit: `guilds` scope only for a name | Dropped; the app says "your vault channel" |
 | Nit: unsourced Tauri/iced numbers | Removed from D2 |
 | Nit: too many full reviews | Quick reviews for M2+M3 and M4 |
+
+### Changes while building (14 Dec 2026)
+
+- **S4 Authorize click.** The owner allowed Claude to use the spare test account, so Claude pressed Authorize
+  for S3 and S4 there; no owner click was needed.
+- **Pending sign-ins.** The `dv_oauth_state` cookie carries the state, so `pending_logins` was dropped (section 6).
+- **Discord blocks Render's shared IP.** S4/S5's live run failed with Discord's "You are being blocked from
+  accessing our API temporarily due to exceeding global rate limits": Render's outgoing IP is shared with other
+  apps, and Discord blocks it for about an hour at a time. An earlier note blamed DiscVault's bot; that was
+  wrong. Options: retry when the block lifts, or route the server's Discord calls through a small Cloudflare
+  Worker relay (`apps/discord-relay`, built and tested, not deployed: owner decision).
+- **Snapshot renderer.** Windows WARP instead of Ubuntu lavapipe (M4 header).
+
+### M3 quick review (critical-reviewer, blind, 4/10, reject). Answers:
+
+| Finding | Answer |
+|---|---|
+| No finalize queue; a failed save re-posts the manifest | Job file records the posted manifest (`posted`) and stays until the library has the file; a posted job is not posted again (test) |
+| Pausing while a resumed upload re-reads its pieces posted a manifest with a partial hash | Any early stop returns Paused; test pauses during the re-read |
+| Download resume trusted any `.part` prefix | Kept pieces are checked against their hashes; bad tail dropped; `.part` deleted after a whole-file mismatch; test with another file's `.part` |
+| C5 and C8 "kill" tests only paused | Both now abort the running task mid-request and resume from disk; slots free only after a piece is recorded, deletes save after every message |
+| C5 "counting allocator" | Replaced by the engine's own buffer count: the fake Discord shares the test process and holds every posted byte, so a process-wide allocator count can't isolate the engine. E3 measures real memory on the release exe |
+| C6 disk-full untested | Not testable on the CI runner without a full volume; the mapping (`StorageFull` → "not enough disk space", `.part` kept) is checked by reading, and E3/E1 cover it by hand if possible |
+| Delete queue blocked by one bad file | Permanent failures park the file (Try again un-parks); other vaults' files are left for the server |
+| 409 meant both "no vault" and "id taken" | `NoVault` told apart by the server's message; test |
+| Piece fetch retried 3 times in 1.5 s | 6 tries, 1-16 s apart; damaged pieces 3 tries |
+| Server 5xx after wake not retried | 502-504 repeat twice after waking again; test |
+| `pick_channel` without `uid` | `uid` required |
+| Stalled loopback connection blocks Cancel 5 s | 1 s read limit |
+| `Callback` derives Debug with the code | Removed |
+| No test that the session token stays out of errors | Added (echoed by the server, and connection failures) |
+| Unchecked library manifests can panic the download | `check()` first, which now also checks piece count against size |
+| Posts retried after a timeout, or cut off by a kill, leave unreferenced copies | Known limit, written in `upload.rs`: Discord can't find an unanswered post, so the copy stays. Harmless to the files; the channel holds a stray piece |
+| Pushed while CI was red | Fixed process: each push is read before the next task starts |

@@ -170,7 +170,7 @@ async fn pick_the_channel_outcomes() {
         let open = browser(opened.clone(), vec![format!("/callback?{answer}&state={{state}}")]);
         let got = pick_channel(
             &api,
-            Some("42"),
+            "42",
             &open,
             Duration::from_secs(10),
             Arc::new(AtomicBool::new(false)),

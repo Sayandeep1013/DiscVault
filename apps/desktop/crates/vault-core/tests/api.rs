@@ -161,3 +161,67 @@ async fn sign_out_is_done_even_if_already_signed_out() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_missing_vault_is_not_mistaken_for_a_taken_file_id() {
+    let server = awake_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/files"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({"error": "No vault channel connected"})))
+        .mount(&server)
+        .await;
+    let api = ApiClient::with_base(&server.uri(), Duration::from_secs(5));
+    let m = Manifest::parse(include_str!(
+        "../../../../../packages/core/fixtures/manifests/cli-made.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        api.save_file(&session(), &m, None).await.unwrap_err(),
+        ApiError::NoVault
+    );
+}
+
+#[tokio::test]
+async fn repeats_a_request_while_the_server_restarts() {
+    let server = awake_server().await;
+    Mock::given(path("/api/v2/vault"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v2/vault"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"vault": null, "hasBotVault": false, "username": "river"})),
+        )
+        .mount(&server)
+        .await;
+    let api = ApiClient::with_base(&server.uri(), Duration::from_secs(5)).with_retry_pause(Duration::from_millis(5));
+    assert_eq!(api.vault(&session()).await.unwrap().username, "river");
+}
+
+#[tokio::test]
+async fn the_session_token_never_appears_in_errors() {
+    let token = "device-token";
+    // the server echoes the token back in its error text
+    let server = awake_server().await;
+    Mock::given(path("/api/v2/files"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": format!("bad token {token}")})))
+        .mount(&server)
+        .await;
+    let api = ApiClient::with_base(&server.uri(), Duration::from_secs(5));
+    let err = api.library(&session()).await.unwrap_err();
+    for text in [err.to_string(), format!("{err:?}")] {
+        assert!(!text.contains(token), "{text}");
+    }
+
+    // no server at all: the connection error must not carry it either
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let api = ApiClient::with_base(&format!("http://127.0.0.1:{closed}"), Duration::from_millis(300));
+    let err = api.library(&session()).await.unwrap_err();
+    assert!(!format!("{err} {err:?}").contains(token));
+}
