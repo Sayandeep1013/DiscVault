@@ -4,7 +4,7 @@ import { uploadChunk } from "@discvault/discord-adapter";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { chunkAttachmentName } from "@discvault/core";
 import { FILE_ID } from "@/lib/manifest-check";
-import { DiscordBusyError } from "@/lib/discord-http";
+import { DiscordBusyError, busyFromRateLimit } from "@/lib/discord-http";
 import { VAULT_GONE_MESSAGE, busyMessage } from "@/lib/messages";
 import { PIECE_SIZE, TOO_BIG_MESSAGE, WEBHOOK_MAX_PIECES, WEBHOOK_UPLOAD_LIMIT } from "@/lib/upload-limits";
 import { WebhookError, postWebhookFile, redact } from "@/lib/webhook";
@@ -53,6 +53,10 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error(`Chunk ${chunkIndex} upload failed:`, err);
+    const busy = busyFromRateLimit(err); // Discord told the bot to wait longer than a request may
+    if (busy) {
+      return NextResponse.json({ error: busyMessage(busy.waitMinutes ? String(busy.waitMinutes) : null) }, { status: 503 });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Discord upload failed" },
       { status: 500 }

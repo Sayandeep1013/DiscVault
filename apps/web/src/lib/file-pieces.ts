@@ -7,7 +7,7 @@ import { createDiscordClient } from "@discvault/discord-adapter";
 import { Routes } from "discord-api-types/v10";
 import pLimit from "p-limit";
 import { botConfigToDiscVaultConfig, getAllBotConfigs, getWebhookToken, type FileRow } from "./db";
-import { DiscordBusyError } from "./discord-http";
+import { DiscordBusyError, busyFromRateLimit } from "./discord-http";
 import { DELETE_UNREACHABLE_MESSAGE, DELETE_WEBHOOK_GONE_MESSAGE, busyMessage } from "./messages";
 import { checkWebhook, redact, webhookFetch } from "./webhook";
 
@@ -123,12 +123,18 @@ export async function reach(row: FileRow, userId: string, opts: { forDelete?: bo
   const rest = createDiscordClient({ botToken: (await botConfigToDiscVaultConfig(cfg)).botToken });
   return {
     deleteConcurrency: 3, // the bot client queues its own rate limits
-    get: async (channelId: string, messageId: string) => (await rest.get(Routes.channelMessage(channelId, messageId))) as Message,
+    get: async (channelId: string, messageId: string) => {
+      try {
+        return (await rest.get(Routes.channelMessage(channelId, messageId))) as Message;
+      } catch (err) {
+        throw busyFromRateLimit(err) ?? err; // Discord told the bot to wait: say so
+      }
+    },
     del: async (channelId: string, messageId: string) => {
       try {
         await rest.delete(Routes.channelMessage(channelId, messageId));
       } catch (err) {
-        if ((err as { code?: number }).code !== 10008) throw err; // already gone
+        if ((err as { code?: number }).code !== 10008) throw busyFromRateLimit(err) ?? err; // 10008: already gone
       }
     },
   };
