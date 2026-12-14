@@ -334,9 +334,25 @@ describe("web download (GET /api/download/:id)", () => {
     expect(((await res.json()) as { error: string }).error).toMatch(/no longer connected/);
   });
 
-  it("Discord refusing mid-download stops the stream, and the log has no token", async () => {
+  it("Discord refusing the first piece: a message before any download starts, and no token", async () => {
     failWebhook = true;
     const res = await downloadRoute.GET(req("/api/download/f1"), params);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    const text = await res.text();
+    expect(JSON.parse(text).error).toBeTruthy();
+    expectNoSecrets(text);
+    expectNoSecrets(logs.join("\n"));
+  });
+
+  it("Discord refusing mid-download stops the stream, and the log has no token", async () => {
+    const real = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/messages/101")
+        ? Response.json({ message: `Invalid Webhook Token https://discord.com/api/webhooks/555/${SECRET}`, code: 50027 }, { status: 401 })
+        : real(input, init)));
+    const res = await downloadRoute.GET(req("/api/download/f1"), params);
+    expect(res.status).toBe(200);
     await expect(res.arrayBuffer()).rejects.toThrow();
     expect(logs.join("\n")).toContain("[download] f1 stopped");
     expectNoSecrets(logs.join("\n"));
