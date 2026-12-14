@@ -268,11 +268,13 @@ async fn no_token_in_errors_or_logs() {
                 .unwrap_err(),
         );
     }
-    // the network itself fails
-    let gone = MockServer::start().await;
-    let uri = gone.uri();
-    drop(gone);
-    let c = WebhookClient::with_api(&uri, 1).with_backoff_base(Duration::from_millis(1));
+    // the network itself fails: a port nothing listens on (wiremock keeps dropped servers alive)
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let c = WebhookClient::with_api(&format!("http://127.0.0.1:{port}"), 1).with_backoff_base(Duration::from_millis(1));
     errors.push(c.post_file(&hook(), "a.bin", b"a".to_vec(), "x/y").await.unwrap_err());
 
     assert_eq!(errors.len(), 6);

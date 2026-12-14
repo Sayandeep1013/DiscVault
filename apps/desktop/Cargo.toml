@@ -19,6 +19,7 @@ tracing = "0.1"
 bytes = "1"
 reqwest = { version = "0.13", features = ["json", "multipart"] }
 wiremock = "0.6"
+tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 # Small, fast release build: the budget is a <= 15 MB exe

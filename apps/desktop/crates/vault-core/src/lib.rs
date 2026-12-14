@@ -6,6 +6,8 @@ pub mod api;
 pub mod hash;
 pub mod manifest;
 pub mod redact;
+pub mod time;
+pub mod upload;
 pub mod webhook;
 
 pub use manifest::{
