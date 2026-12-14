@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { connectMessage } from "@/lib/messages";
 import Link from "next/link";
 
 interface ServerEntry {
@@ -36,6 +37,14 @@ export default function SettingsPage() {
   // Removing
   const [removingGuildId, setRemovingGuildId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+
+  // After "Pick the channel" failed (read once; the page has no Suspense boundary for useSearchParams)
+  const [connectError, setConnectError] = useState<string | null>(null);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const error = q.get("connect_error");
+    if (error) setConnectError(connectMessage(error, q.get("wait")));
+  }, []);
 
   const loadConfig = () =>
     fetch("/api/user/bot-config")
@@ -150,6 +159,9 @@ export default function SettingsPage() {
       </nav>
 
       <main className="px-6 py-8 max-w-2xl mx-auto flex flex-col gap-6">
+        {connectError && (
+          <p className="text-red-400 text-sm border-l-2 border-red-400 pl-3" role="alert">{connectError}</p>
+        )}
 
         {/* Connected Servers */}
         <section className="blueprint-panel p-5">

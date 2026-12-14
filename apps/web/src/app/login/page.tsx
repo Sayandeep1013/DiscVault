@@ -3,6 +3,7 @@
 import { useSearchParams } from "next/navigation";
 import { Suspense, type CSSProperties } from "react";
 import { VaultMark } from "@/components/Blueprint";
+import { busyMessage } from "@/lib/messages";
 
 const ERROR_MESSAGES: Record<string, string> = {
   missing_params: "Sign-in failed: Discord did not send everything back. Try again.",
@@ -28,7 +29,7 @@ function LoginContent() {
 
           {error && (
             <p className="text-red-400 text-sm mt-6 border-l-2 border-red-400 pl-3" role="alert">
-              {ERROR_MESSAGES[error] ?? "Sign-in failed. Try again."}
+              {error === "discord_busy" ? busyMessage(params.get("wait")) : ERROR_MESSAGES[error] ?? "Sign-in failed. Try again."}
             </p>
           )}
 
