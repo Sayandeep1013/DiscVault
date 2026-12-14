@@ -236,29 +236,29 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [ ] S8 Remove the spike routes `/api/upload/slot` and `/api/upload/commit`. *Check: both 404 live.*
 
 ### M3 Desktop core (`vault-core`)
-- [ ] C1 Workspace and `desktop.yml`: fmt, clippy -D warnings, tests, Windows release build, exe artifact with size in the job summary. *Check: CI green, artifact present.*
-- [ ] C2 Manifest types; piece naming; SHA-256; `attachmentId`. *Check: golden tests on fixtures from `packages/core`: CLI-made, web-made (empty file hash), new with attachment ids.*
-- [ ] C3 Redacting webhook client: post (multipart, `wait=true`, `flags: 4096`), get, delete; `X-RateLimit-*` and 429; at most N in flight. *Check: wiremock tests for 429, 5xx, 404/10015, flag present; a test that no token appears in logs or errors after each.*
-- [ ] C4 API client with 90 s wake-up. *Check: wiremock tests for 503-then-200 and timeout.*
-- [ ] C5 Upload engine: streamed pieces, state file, resume with change check, finalize queue. *Check: test kills the engine at piece 3 of 6 and resumes to identical results; test with a changed file asks to start over; test asserts at most N+1 piece buffers alive (counted allocator wrapper).*
-- [ ] C6 Download engine: fresh link per piece, verify, `.part` + rename, resume, disk-full, empty file hash. *Check: tests incl. a corrupted piece rejected and a web-made manifest downloaded.*
-- [ ] C7 Browser flows: sign-in and Pick the channel through the loopback, PKCE, 5-minute timeout, cancel. *Check: tests with a fake server.*
-- [ ] C8 Delete engine with saved queue. *Check: test kills it midway, resumes, all pieces deleted once.*
+- [x] C1 Workspace and `desktop.yml`: fmt, clippy -D warnings, tests, Windows release build, exe artifact with size in the job summary. *Check: CI green, artifact present.*
+- [x] C2 Manifest types; piece naming; SHA-256; `attachmentId`. *Check: golden tests on fixtures from `packages/core`: CLI-made, web-made (empty file hash), new with attachment ids.*
+- [x] C3 Redacting webhook client: post (multipart, `wait=true`, `flags: 4096`), get, delete; `X-RateLimit-*` and 429; at most N in flight. *Check: wiremock tests for 429, 5xx, 404/10015, flag present; a test that no token appears in logs or errors after each.*
+- [x] C4 API client with 90 s wake-up. *Check: wiremock tests for 503-then-200 and timeout.*
+- [x] C5 Upload engine: streamed pieces, state file, resume with change check, finalize queue. *Check: test kills the engine at piece 3 of 6 and resumes to identical results; test with a changed file asks to start over; test asserts at most N+1 piece buffers alive (counted allocator wrapper).*
+- [x] C6 Download engine: fresh link per piece, verify, `.part` + rename, resume, disk-full, empty file hash. *Check: tests incl. a corrupted piece rejected and a web-made manifest downloaded.*
+- [x] C7 Browser flows: sign-in and Pick the channel through the loopback, PKCE, 5-minute timeout, cancel. *Check: tests with a fake server.*
+- [x] C8 Delete engine with saved queue. *Check: test kills it midway, resumes, all pieces deleted once.*
 
 ### M4 Desktop app (`app`)
 Screenshots: egui_kittest with wgpu on `windows-latest` (WARP, Windows' software
 renderer), so the pictures use the same Windows fonts users see. The first CI run writes them with `UPDATE_SNAPSHOTS=force` and uploads them.
 Claude reviews them and commits them as baselines. After that, CI fails on any
 difference, and a deliberate change is re-baselined the same way.
-- [ ] A1 Shell: two skins, fonts with fallbacks, rail + sidebar + main layout, repaint on demand. *Check: baselines of the empty library in both skins, compared against A0.*
-- [ ] A2 Welcome, waking up, waiting for browser, choose vault channel. *Check: baselines per state.*
-- [ ] A3 Library: sheets (Blueprint), cards (Discord), search, kind filter. *Check: baselines with 0, 1 and 12 files, incl. names in Japanese, Hindi and with emoji.*
-- [ ] A4 Transfers: running, paused, failed, deleting. *Check: baselines per state.*
+- [x] A1 Shell: two skins, fonts with fallbacks, rail + sidebar + main layout, repaint on demand. *Check: baselines of the empty library in both skins, compared against A0.*
+- [x] A2 Welcome, waking up, waiting for browser, choose vault channel. *Check: baselines per state.*
+- [x] A3 Library: sheets (Blueprint), cards (Discord), search, kind filter. *Check: baselines with 0, 1 and 12 files, incl. names in Japanese, Hindi and with emoji.*
+- [x] A4 Transfers: running, paused, failed, deleting. *Check: baselines per state.*
 - [ ] A5 Drag and drop, picker, save dialog, delete confirm. *Check (steps on the release exe): drop 2 files → both listed in Transfers; Upload files → picker opens; Download → save dialog shows Downloads; Delete → confirm text as in 4.6.*
 - [ ] A6 Settings, sign out, Credential Manager. *Check: baseline of Settings; steps: sign out → `cmdkey /list` shows no DiscVault entry.*
 - [ ] A7 Keep awake and quit prompt. *Check (steps): during an upload `powercfg /requests` lists DiscVault; closing the window shows the quit prompt; after the upload it is gone.*
 - [ ] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
-- [ ] A9 Motion (owner, 14 Dec: "nothing should feel stiff"). All of it in `app/src/motion.rs`, ease-out, repaints only while something moves:
+- [x] A9 Motion (owner, 14 Dec: "nothing should feel stiff"). All of it in `app/src/motion.rs`, ease-out, repaints only while something moves:
   - hover and focus fade in 120 ms; a held button shrinks 3 %;
   - a new page or sign-in step fades in and settles 10-12 px upward (220 ms);
   - the kind filter's highlight slides between rows (240 ms);
