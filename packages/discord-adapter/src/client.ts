@@ -15,13 +15,16 @@ export function createDiscordClient(config: DiscordClientConfig): REST {
   const rest = new REST({
     version: "10",
     timeout: 30_000,
-    rejectOnRateLimit: (info) => info.retryAfter > maxWait,
-  });
-  rest.on("rateLimited", (info) => {
-    console.warn(
-      `[discord] rate limited: ${info.method} ${info.route} retry in ${Math.round(info.retryAfter / 1000)}s` +
-        ` (global=${info.global}, scope=${info.scope})`
-    );
+    // Logged here because this runs for every rate limit, while the
+    // "rateLimited" event does not fire for every kind (e.g. a block on our IP).
+    rejectOnRateLimit: (info) => {
+      const reject = info.retryAfter > maxWait;
+      console.warn(
+        `[discord] rate limited: ${info.method} ${info.route} retry in ${Math.round(info.retryAfter / 1000)}s` +
+          ` (global=${info.global}, scope=${info.scope}, limit=${info.limit})${reject ? " - failing request" : ""}`
+      );
+      return reject;
+    },
   });
   return rest.setToken(config.botToken);
 }
