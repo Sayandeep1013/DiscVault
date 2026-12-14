@@ -18,12 +18,26 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size([760.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("DiscVault", options, Box::new(|_cc| Ok(Box::new(Window::new()))))
+    eframe::run_native(
+        "DiscVault",
+        options,
+        Box::new(|cc| {
+            // Fonts set during a frame only arrive in the next one, and the first
+            // frame already draws with the look's named families: set them now.
+            let window = Window::new();
+            skin::apply(&cc.egui_ctx, window.model.prefs.skin);
+            Ok(Box::new(Window {
+                applied: Some(window.model.prefs.skin),
+                ..window
+            }))
+        }),
+    )
 }
 
 struct Window {
     model: Model,
     /// The look the context currently has; fonts are only rebuilt when it changes.
+    /// Both looks name the same font families, so a switch is safe mid-frame.
     applied: Option<Skin>,
 }
 

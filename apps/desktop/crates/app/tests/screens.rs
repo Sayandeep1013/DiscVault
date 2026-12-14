@@ -17,12 +17,19 @@ const SIZE: egui::Vec2 = egui::vec2(1040.0, 680.0);
 
 fn harness<'a>(model: &'a mut Model, actions: &'a RefCell<Vec<Action>>) -> Harness<'a> {
     let skin = model.prefs.skin;
-    let mut h = Harness::builder()
-        .with_size(SIZE)
-        .build_ui(move |ui| actions.borrow_mut().extend(view::draw(ui, model)));
-    h.ctx
-        .add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
-    skin::apply(&h.ctx, skin);
+    // Fonts set during a frame arrive in the next one, so the first frame only
+    // sets the look (as the app does before its first frame) and draws nothing.
+    let mut first = true;
+    let mut h = Harness::builder().with_size(SIZE).build_ui(move |ui| {
+        if std::mem::take(&mut first) {
+            ui.ctx()
+                .add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+            skin::apply(ui.ctx(), skin);
+            ui.ctx().request_repaint();
+            return;
+        }
+        actions.borrow_mut().extend(view::draw(ui, model));
+    });
     h.run();
     h
 }
