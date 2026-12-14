@@ -3,6 +3,7 @@ import { exchangeCode, getDiscordUser } from "@/lib/discord-oauth";
 import { generateSessionToken, parseState } from "@/lib/auth";
 import { upsertUser, createSession, getBotConfig, createLoginCode } from "@/lib/db";
 import { LOGIN_CODE_TTL_MS, loopbackRedirect, newLoginCode, parsePort } from "@/lib/desktop-auth";
+import { completeConnect } from "@/lib/vault-connect";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,28 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // "Pick the channel" (webhook.incoming), started at /api/vault/connect
+  const connect = stateParam && storedState && stateParam === storedState ? connectState(stateParam) : null;
+  if (connect) {
+    const cancelled = searchParams.get("error") === "access_denied";
+    const result = code ? await completeConnect(code, connect.uid) : { ok: false as const, error: cancelled ? "access_denied" as const : "connect_failed" as const };
+    if (connect.ret === "desktop") {
+      const res = NextResponse.redirect(loopbackRedirect(connect.port, {
+        ...(result.ok ? { connected: "1" } : { error: result.error }),
+        state: connect.appState,
+      }));
+      res.cookies.delete("dv_oauth_state");
+      return res;
+    }
+    if (!result.ok) {
+      const res = NextResponse.redirect(`${appUrl}/settings?connect_error=${result.error}`);
+      res.cookies.delete("dv_oauth_state");
+      return res;
+    }
+    // Picking the channel also signs the user in on the website
+    return await webSignIn(result.user.id, `${appUrl}/?connected=1`);
+  }
+
   if (!code || !stateParam) return NextResponse.redirect(`${appUrl}/login?error=missing_params`);
   if (!storedState || stateParam !== storedState) return NextResponse.redirect(`${appUrl}/login?error=invalid_state`);
 
@@ -44,31 +67,32 @@ export async function GET(req: NextRequest) {
 
     await upsertUser(discordUser.id, discordUser.username, discordUser.avatar);
 
-    const sessionToken = generateSessionToken();
-    await createSession(sessionToken, discordUser.id, "web");
-
     const botConfig = await getBotConfig(discordUser.id);
     const isFirstLogin = !botConfig;
-
-    // Web flow — 200 + JS redirect so cookie is stored before navigation
-    const redirectTo = isFirstLogin ? `${appUrl}/setup` : `${appUrl}/`;
-    const html = `<!DOCTYPE html><html><head><title>Signing in...</title></head><body>
-<script>window.location.replace(${JSON.stringify(redirectTo)});</script>
-</body></html>`;
-    const res = new NextResponse(html, { status: 200, headers: { "Content-Type": "text/html" } });
-    res.cookies.set("dv_session", sessionToken, {
-      httpOnly: true,
-      sameSite: "lax",
-      maxAge: 604800,
-      path: "/",
-      secure: process.env.NODE_ENV === "production",
-    });
-    res.cookies.delete("dv_oauth_state");
-    return res;
+    return await webSignIn(discordUser.id, isFirstLogin ? `${appUrl}/setup` : `${appUrl}/`);
   } catch (err) {
     console.error("Auth callback error:", err);
     return NextResponse.redirect(`${appUrl}/login?error=auth_failed`);
   }
+}
+
+// Web sign-in: 200 + JS redirect so the cookie is stored before navigation
+async function webSignIn(userId: string, redirectTo: string): Promise<NextResponse> {
+  const sessionToken = generateSessionToken();
+  await createSession(sessionToken, userId, "web");
+  const html = `<!DOCTYPE html><html><head><title>Signing in...</title></head><body>
+<script>window.location.replace(${JSON.stringify(redirectTo)});</script>
+</body></html>`;
+  const res = new NextResponse(html, { status: 200, headers: { "Content-Type": "text/html" } });
+  res.cookies.set("dv_session", sessionToken, {
+    httpOnly: true,
+    sameSite: "lax",
+    maxAge: 604800,
+    path: "/",
+    secure: process.env.NODE_ENV === "production",
+  });
+  res.cookies.delete("dv_oauth_state");
+  return res;
 }
 
 function desktopState(state: string): { port: number; appState: string; challenge: string } | null {
@@ -82,4 +106,22 @@ function desktopState(state: string): { port: number; appState: string; challeng
   const port = parsePort(String(parsed.port ?? ""));
   if (!port || typeof parsed.s !== "string" || typeof parsed.c !== "string") return null;
   return { port, appState: parsed.s, challenge: parsed.c };
+}
+
+type ConnectState =
+  | { ret: "web"; uid: null }
+  | { ret: "desktop"; port: number; appState: string; uid: string | null };
+
+function connectState(state: string): ConnectState | null {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseState(state);
+  } catch {
+    return null;
+  }
+  if (parsed.flow !== "connect") return null;
+  if (parsed.ret !== "desktop") return { ret: "web", uid: null };
+  const port = parsePort(String(parsed.port ?? ""));
+  if (!port || typeof parsed.s !== "string") return null;
+  return { ret: "desktop", port, appState: parsed.s, uid: typeof parsed.uid === "string" ? parsed.uid : null };
 }

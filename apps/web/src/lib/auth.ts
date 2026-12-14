@@ -6,6 +6,8 @@ export interface AuthContext {
   userId: string;
   username: string;
   botConfig: BotConfig | null;
+  /** "web", "cli" or "desktop" */
+  source: string;
 }
 
 export function generateSessionToken(): string {
@@ -33,7 +35,7 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
     const row = await getUserBySession(token);
     if (row) {
       const botConfig = await getBotConfig(row.user_id);
-      return { userId: row.user_id, username: row.username, botConfig };
+      return { userId: row.user_id, username: row.username, botConfig, source: row.source };
     }
   }
 
@@ -43,7 +45,7 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
     const row = await getUserBySession(cookie.value);
     if (row) {
       const botConfig = await getBotConfig(row.user_id);
-      return { userId: row.user_id, username: row.username, botConfig };
+      return { userId: row.user_id, username: row.username, botConfig, source: row.source };
     }
   }
 

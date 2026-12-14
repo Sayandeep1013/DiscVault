@@ -7,18 +7,30 @@ export interface DiscordUser {
   avatar: string | null;
 }
 
-export function buildAuthUrl(state: string): string {
+export function buildAuthUrl(state: string, scope = "identify"): string {
   const params = new URLSearchParams({
     client_id: process.env.DISCORD_CLIENT_ID!,
     redirect_uri: process.env.DISCORD_REDIRECT_URI!,
     response_type: "code",
-    scope: "identify",
+    scope,
     state,
   });
   return `https://discord.com/oauth2/authorize?${params}`;
 }
 
+/** The webhook Discord creates for the `webhook.incoming` scope. */
+export interface GrantedWebhook {
+  id: string;
+  token: string;
+  channelId: string;
+  guildId: string;
+}
+
 export async function exchangeCode(code: string): Promise<string> {
+  return (await exchangeCodeForGrant(code)).accessToken;
+}
+
+export async function exchangeCodeForGrant(code: string): Promise<{ accessToken: string; webhook: GrantedWebhook | null }> {
   const res = await fetch(`${DISCORD_API}/oauth2/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -31,11 +43,21 @@ export async function exchangeCode(code: string): Promise<string> {
     }),
   });
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Discord token exchange failed: ${text}`);
+    // Discord's error body names the problem (invalid_grant…) and holds no secret
+    const text = (await res.text()).slice(0, 300);
+    throw new Error(`Discord token exchange failed (${res.status}): ${text}`);
   }
-  const data = await res.json() as { access_token: string };
-  return data.access_token;
+  const data = (await res.json()) as {
+    access_token: string;
+    webhook?: { id?: unknown; token?: unknown; channel_id?: unknown; guild_id?: unknown };
+  };
+  const w = data.webhook;
+  const isId = (v: unknown): v is string => typeof v === "string" && /^\d{1,25}$/.test(v);
+  const webhook =
+    w && isId(w.id) && typeof w.token === "string" && w.token.length > 0 && isId(w.channel_id) && isId(w.guild_id)
+      ? { id: w.id, token: w.token, channelId: w.channel_id, guildId: w.guild_id }
+      : null;
+  return { accessToken: data.access_token, webhook };
 }
 
 export async function getDiscordUser(accessToken: string): Promise<DiscordUser> {

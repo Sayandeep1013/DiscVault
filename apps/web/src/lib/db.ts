@@ -142,6 +142,11 @@ async function db(): Promise<Pool> {
       CREATE INDEX IF NOT EXISTS files_guild_idx ON files (guild_id);
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS hashed BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS device_name TEXT;
+      ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'bot';
+      ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS webhook_id TEXT;
+      ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS webhook_token_encrypted TEXT;
+      ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS webhook_id TEXT;
       CREATE TABLE IF NOT EXISTS login_codes (
         code_hash   TEXT PRIMARY KEY,
         user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -199,7 +204,7 @@ export async function createSession(
 
 export async function getUserBySession(
   token: string
-): Promise<{ user_id: string; username: string; avatar: string | null } | null> {
+): Promise<{ user_id: string; username: string; avatar: string | null; source: string } | null> {
   const hash = hashToken(token);
   const now = Date.now();
   const { rows } = await (await db()).query(
@@ -219,7 +224,7 @@ export async function getUserBySession(
       new Date(now + 90 * 86_400_000).toISOString(),
     ]);
   }
-  return { user_id: row.user_id, username: row.username, avatar: row.avatar };
+  return { user_id: row.user_id, username: row.username, avatar: row.avatar, source: row.source };
 }
 
 // ── Desktop sign-in codes (one use, two minutes) ──────────────────────────────
@@ -246,6 +251,80 @@ export async function consumeLoginCode(code: string): Promise<{ userId: string; 
 
 export async function deleteSession(token: string): Promise<void> {
   await (await db()).query(`DELETE FROM sessions WHERE token = $1`, [hashToken(token)]);
+}
+
+// ── Webhook vaults (bot-free: a channel the user picked on Discord's own screen) ─
+
+export interface WebhookVault {
+  id: string;
+  userId: string;
+  guildId: string;
+  channelId: string;
+  webhookId: string;
+  active: boolean;
+  createdAt: string;
+}
+
+interface RawWebhookVaultRow {
+  id: string;
+  user_id: string;
+  guild_id: string;
+  manifest_channel_id: string;
+  webhook_id: string;
+  active: boolean;
+  created_at: string;
+}
+
+function rowToWebhookVault(r: RawWebhookVaultRow): WebhookVault {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    guildId: r.guild_id,
+    channelId: r.manifest_channel_id,
+    webhookId: r.webhook_id,
+    active: r.active,
+    createdAt: r.created_at,
+  };
+}
+
+/**
+ * Stores a new webhook vault as the user's active one. Older webhook vaults stay,
+ * marked inactive, so files they posted can still be fetched and deleted.
+ */
+export async function saveWebhookVault(
+  userId: string,
+  v: { webhookId: string; encryptedToken: string; guildId: string; channelId: string }
+): Promise<void> {
+  const d = await db();
+  await d.query(`UPDATE bot_configs SET active = false WHERE user_id = $1 AND kind = 'webhook'`, [userId]);
+  await d.query(
+    `INSERT INTO bot_configs (id, user_id, guild_id, guild_name, bot_username, bot_token_encrypted,
+       vault_channel_ids, manifest_channel_id, created_at, kind, webhook_id, webhook_token_encrypted, active)
+     VALUES ($1, $2, $3, '', '', '', $4, $5, $6, 'webhook', $7, $8, true)
+     ON CONFLICT(id) DO UPDATE SET webhook_token_encrypted = EXCLUDED.webhook_token_encrypted, active = true`,
+    [`wh_${v.webhookId}`, userId, v.guildId, JSON.stringify([v.channelId]), v.channelId,
+     new Date().toISOString(), v.webhookId, v.encryptedToken]
+  );
+}
+
+export async function getActiveWebhookVault(userId: string): Promise<WebhookVault | null> {
+  const { rows } = await (await db()).query(
+    `SELECT * FROM bot_configs WHERE user_id = $1 AND kind = 'webhook' AND active = true
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId]
+  );
+  const row = rows[0] as RawWebhookVaultRow | undefined;
+  return row ? rowToWebhookVault(row) : null;
+}
+
+/** The webhook's secret token, for server-side use only. Never log or return it to a browser. */
+export async function getWebhookToken(userId: string, webhookId: string): Promise<string | null> {
+  const { rows } = await (await db()).query(
+    `SELECT webhook_token_encrypted FROM bot_configs WHERE user_id = $1 AND kind = 'webhook' AND webhook_id = $2`,
+    [userId, webhookId]
+  );
+  const enc = (rows[0] as { webhook_token_encrypted: string | null } | undefined)?.webhook_token_encrypted;
+  return enc ? decryptToken(enc) : null;
 }
 
 // ── Bot config ─────────────────────────────────────────────────────────────────
@@ -304,7 +383,7 @@ export async function markServerSynced(userId: string, guildId: string): Promise
 // Returns the first/any config for a user — used by auth context
 export async function getBotConfig(userId: string): Promise<BotConfig | null> {
   const { rows } = await (await db()).query(
-    `SELECT * FROM bot_configs WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1`,
+    `SELECT * FROM bot_configs WHERE user_id = $1 AND kind = 'bot' ORDER BY created_at ASC LIMIT 1`,
     [userId]
   );
   const row = rows[0] as RawBotConfigRow | undefined;
@@ -314,7 +393,7 @@ export async function getBotConfig(userId: string): Promise<BotConfig | null> {
 // Returns ALL configs for a user (all connected servers)
 export async function getAllBotConfigs(userId: string): Promise<BotConfig[]> {
   const { rows } = await (await db()).query(
-    `SELECT * FROM bot_configs WHERE user_id = $1 ORDER BY created_at ASC`,
+    `SELECT * FROM bot_configs WHERE user_id = $1 AND kind = 'bot' ORDER BY created_at ASC`,
     [userId]
   );
   return (rows as RawBotConfigRow[]).map(rowToBotConfig);
@@ -323,7 +402,7 @@ export async function getAllBotConfigs(userId: string): Promise<BotConfig[]> {
 export async function removeBotConfig(userId: string, guildId: string): Promise<void> {
   // Handle both id formats: new bc_{userId}_{guildId} and legacy bc_{userId}
   await (await db()).query(
-    `DELETE FROM bot_configs WHERE user_id = $1 AND guild_id = $2`,
+    `DELETE FROM bot_configs WHERE user_id = $1 AND guild_id = $2 AND kind = 'bot'`,
     [userId, guildId]
   );
 }
@@ -332,13 +411,13 @@ export async function getDecryptedBotToken(userId: string, guildId?: string): Pr
   let row: { bot_token_encrypted: string } | undefined;
   if (guildId) {
     const { rows } = await (await db()).query(
-      `SELECT bot_token_encrypted FROM bot_configs WHERE user_id = $1 AND guild_id = $2`,
+      `SELECT bot_token_encrypted FROM bot_configs WHERE user_id = $1 AND guild_id = $2 AND kind = 'bot'`,
       [userId, guildId]
     );
     row = rows[0] as typeof row;
   } else {
     const { rows } = await (await db()).query(
-      `SELECT bot_token_encrypted FROM bot_configs WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1`,
+      `SELECT bot_token_encrypted FROM bot_configs WHERE user_id = $1 AND kind = 'bot' ORDER BY created_at ASC LIMIT 1`,
       [userId]
     );
     row = rows[0] as typeof row;
@@ -359,6 +438,65 @@ export async function botConfigToDiscVaultConfig(botConfig: BotConfig): Promise<
 }
 
 // ── Files & upload state ───────────────────────────────────────────────────────
+
+// ── Files posted through a webhook vault (desktop app) ─────────────────────────
+
+/**
+ * Saves a finished desktop upload. Server, channel and webhook come from the
+ * caller's own vault, never from the request. Returns "conflict" when the file
+ * id already belongs to someone else (or was deleted), and nothing is changed.
+ */
+export async function saveVaultFile(
+  manifest: Manifest,
+  meta: { ownerId: string; guildId: string; channelId: string; webhookId: string; manifestMessageId: string | null }
+): Promise<"saved" | "conflict"> {
+  const { rows } = await (await db()).query(
+    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
+                        owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     ON CONFLICT(id) DO UPDATE SET
+       manifest_json = EXCLUDED.manifest_json,
+       manifest_message_id = COALESCE(EXCLUDED.manifest_message_id, files.manifest_message_id)
+     WHERE files.owner_id = EXCLUDED.owner_id AND files.webhook_id = EXCLUDED.webhook_id AND files.deleted_at IS NULL
+     RETURNING id`,
+    [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
+     manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
+     manifest.createdAt, JSON.stringify(manifest),
+     meta.ownerId, meta.guildId, meta.channelId, meta.manifestMessageId, meta.webhookId]
+  );
+  return rows.length > 0 ? "saved" : "conflict";
+}
+
+export interface VaultFileEntry {
+  manifest: Manifest;
+  ownerId: string | null;
+  guildId: string;
+  webhookId: string | null;
+  createdAt: string;
+}
+
+/**
+ * Every file the user may see: those in a server where they have any vault (bot
+ * or webhook), plus their own. One row per file, however many vaults match.
+ */
+export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> {
+  const { rows } = await (await db()).query(
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at
+     FROM files f
+     WHERE f.deleted_at IS NULL
+       AND (f.owner_id = $1 OR EXISTS (SELECT 1 FROM bot_configs b WHERE b.user_id = $1 AND b.guild_id = f.guild_id))
+     ORDER BY f.created_at DESC`,
+    [userId]
+  );
+  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string }>)
+    .map((r) => ({
+      manifest: JSON.parse(r.manifest_json) as Manifest,
+      ownerId: r.owner_id,
+      guildId: r.guild_id,
+      webhookId: r.webhook_id,
+      createdAt: r.created_at,
+    }));
+}
 
 export interface FileMeta {
   ownerId: string | null;
@@ -394,7 +532,7 @@ export async function listFilesForUser(userId: string): Promise<FileEntry[]> {
   const { rows } = await (await db()).query(
     `SELECT f.manifest_json, f.owner_id, f.guild_id, b.guild_name
      FROM files f
-     JOIN bot_configs b ON b.guild_id = f.guild_id AND b.user_id = $1
+     JOIN bot_configs b ON b.guild_id = f.guild_id AND b.user_id = $1 AND b.kind = 'bot'
      WHERE f.deleted_at IS NULL
      ORDER BY f.created_at DESC`,
     [userId]
