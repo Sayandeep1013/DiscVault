@@ -54,8 +54,8 @@ export function urlOf(msg: Message, name: string): string {
 export interface Reach {
   get(channelId: string, messageId: string): Promise<Message>;
   del(channelId: string, messageId: string): Promise<void>;
-  /** Messages this reach may delete at once: 1 for a webhook (it has its own small rate limit), more for a bot. */
-  readonly deleteConcurrency: number;
+  /** Messages this reach may delete at once: 1 for a webhook (it has its own small rate limit); 3 when not set. */
+  readonly deleteConcurrency?: number;
 }
 
 /** A failed webhook call as a PieceError: 503 when Discord is turning the server away, else 502 with `fallback`. */
@@ -184,7 +184,7 @@ export async function deletePieces(row: FileRow, userId: string, via?: Reach): P
   const targets = messagesOf(row);
   try {
     const r = via ?? (await reach(row, userId));
-    const limit = pLimit(r.deleteConcurrency);
+    const limit = pLimit(r.deleteConcurrency ?? 3);
     await Promise.all(
       targets.map((t) =>
         limit(async () => {
