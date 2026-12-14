@@ -178,19 +178,19 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
   const errorCount = jobs.filter((j) => j.status === "error").length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b2556]/70 backdrop-blur-[3px]">
       <div className="blueprint-panel w-full max-w-xl mx-4 max-h-[85vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-blueprint-border shrink-0">
-          <span className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold">
+          <h2 className="lettering text-xl font-semibold text-blueprint-cyan">
             {phase === "pick"
-              ? "// Upload Files"
+              ? "Upload files"
               : phase === "uploading"
-              ? `// Uploading ${doneCount}/${totalFiles}`
-              : `// Done — ${doneCount}/${totalFiles} uploaded`}
-          </span>
-          <button onClick={onClose} className="text-blueprint-muted hover:text-blueprint-cyan text-lg leading-none">
-            ×
+              ? `Uploading ${doneCount} of ${totalFiles}`
+              : `${doneCount} of ${totalFiles} uploaded`}
+          </h2>
+          <button onClick={onClose} className="lettering text-sm text-blueprint-muted hover:text-blueprint-cyan">
+            Close
           </button>
         </div>
 
@@ -212,8 +212,8 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
                 input.click();
               }}
             >
-              <div className="text-blueprint-muted text-xs uppercase tracking-widest">
-                {jobs.length === 0 ? "Drag & drop or click — select multiple files" : "+ Add more files"}
+              <div className="text-blueprint-cyanDim text-sm">
+                {jobs.length === 0 ? "Drop files here, or click to choose them" : "Add more files"}
               </div>
             </div>
           )}
@@ -243,7 +243,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
                         </div>
                         <div className="text-xs text-blueprint-muted flex justify-between">
                           <span>{pct}%</span>
-                          {job.total > 0 && <span>Chunk {job.chunk}/{job.total}</span>}
+                          {job.total > 0 && <span>Piece {job.chunk} of {job.total}</span>}
                           <span>{formatBytes(job.bytes)} / {formatBytes(job.file.size)}</span>
                         </div>
                       </>
@@ -266,16 +266,15 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
 
           {phase === "allDone" && (
             <div className="text-center py-2">
-              <div className="text-blueprint-cyan text-2xl mb-2">✓</div>
               <div className="text-blueprint-cyanDim text-sm">
                 {doneCount} file{doneCount !== 1 ? "s" : ""} uploaded
                 {errorCount > 0 && <span className="text-red-400 ml-2">({errorCount} failed)</span>}
               </div>
               <button
                 onClick={onClose}
-                className="mt-4 px-6 py-2 border border-blueprint-cyan text-blueprint-cyan text-xs uppercase tracking-widest hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors"
+                className="lettering mt-4 px-6 py-2 text-sm font-semibold bg-blueprint-cyan text-blueprint-bg hover:bg-white transition-colors"
               >
-                Close
+                Back to your vault
               </button>
             </div>
           )}
@@ -289,8 +288,8 @@ function StatusBadge({ status }: { status: FileUploadJob["status"] }) {
   const map = {
     queued: { label: "Queued", cls: "text-blueprint-muted border-blueprint-border" },
     uploading: { label: "Uploading", cls: "text-blueprint-cyan border-blueprint-cyan animate-pulse" },
-    done: { label: "Done", cls: "text-green-400 border-green-400" },
-    error: { label: "Error", cls: "text-red-400 border-red-400" },
+    done: { label: "Uploaded", cls: "text-green-400 border-green-400" },
+    error: { label: "Failed", cls: "text-red-400 border-red-400" },
   };
   const { label, cls } = map[status];
   return <span className={`text-xs border px-1.5 py-0.5 shrink-0 ${cls}`}>{label}</span>;

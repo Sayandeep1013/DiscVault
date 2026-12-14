@@ -144,9 +144,9 @@ export default function SettingsPage() {
   return (
     <div className="min-h-screen relative z-10">
       <nav className="border-b border-blueprint-border bg-blueprint-navy px-6 py-3 flex items-center gap-4">
-        <Link href="/" className="text-blueprint-muted text-xs hover:text-blueprint-cyan transition-colors">← Back to Vault</Link>
+        <Link href="/" className="lettering text-sm text-blueprint-muted hover:text-blueprint-cyan transition-colors">Back to your vault</Link>
         <span className="text-blueprint-border">|</span>
-        <span className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold">// Settings</span>
+        <h1 className="lettering text-2xl font-semibold leading-none text-blueprint-cyan">Settings</h1>
       </nav>
 
       <main className="px-6 py-8 max-w-2xl mx-auto flex flex-col gap-6">

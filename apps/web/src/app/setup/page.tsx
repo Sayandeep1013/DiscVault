@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
+import { VaultMark } from "@/components/Blueprint";
 
 // Discord bot tokens encode the bot's client ID in their first segment (base64).
 // This lets us build the invite URL without asking the user to find it separately.
@@ -88,8 +89,8 @@ function SetupContent() {
   return (
     <div className="min-h-screen relative z-10">
       <nav className="border-b border-blueprint-border bg-blueprint-navy px-6 py-3 flex items-center gap-3">
-        <div className="w-8 h-8 border border-blueprint-cyan flex items-center justify-center text-blueprint-cyan text-xs font-bold">DV</div>
-        <span className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold">// Vault Setup</span>
+        <span className="text-blueprint-cyan"><VaultMark size={28} /></span>
+        <h1 className="lettering text-2xl font-semibold leading-none text-blueprint-cyan">Set up your vault</h1>
         <span className="text-blueprint-muted text-xs ml-auto">Step {step} of 3</span>
       </nav>
 

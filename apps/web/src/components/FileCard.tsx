@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import type { FileEntry } from "@/lib/db";
-import { formatBytes, formatDate, fileIcon } from "@/lib/format";
+import { formatBytes, formatDate } from "@/lib/format";
+import { DimensionLine } from "@/components/Blueprint";
 
 interface FileCardProps {
   manifest: FileEntry;
@@ -55,65 +56,74 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
   };
 
   return (
-    <div className="blueprint-panel p-4 flex flex-col gap-3 hover:border-blueprint-cyan transition-colors group">
-      {/* File type icon + name */}
-      <div className="flex items-start gap-3">
-        <span className="text-2xl leading-none mt-0.5">{fileIcon(manifest.mimeType)}</span>
-        <div className="flex-1 min-w-0">
-          <div className="text-blueprint-cyanDim text-sm font-medium truncate" title={manifest.title}>
-            {manifest.title}
-          </div>
-          <div className="text-blueprint-muted text-xs truncate" title={manifest.originalFilename}>
+    <article className="blueprint-panel p-5 pb-4 flex flex-col gap-4 hover:border-blueprint-cyan transition-colors">
+      <header className="min-w-0">
+        <div className="text-[11px] text-blueprint-muted mb-1">{fileKind(manifest.mimeType)}</div>
+        <h2 className="lettering text-xl font-semibold leading-tight text-blueprint-cyan truncate" title={manifest.title}>
+          {manifest.title}
+        </h2>
+        {manifest.originalFilename !== manifest.title && (
+          <div className="text-xs text-blueprint-muted truncate mt-0.5" title={manifest.originalFilename}>
             {manifest.originalFilename}
           </div>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-blueprint-muted">
-        <span>{formatBytes(manifest.size)}</span>
-        <span>{manifest.totalChunks} chunks</span>
-        <span>{formatDate(manifest.createdAt)}</span>
-        {manifest._serverName && (
-          <span className="text-blueprint-cyanFaint border border-blueprint-cyanFaint px-1.5 py-0.5 text-xs" style={{ color: "#38bdf820", borderColor: "#1e3a5f" }}>
-            <span style={{ color: "#7dd3fc" }}>⬡ {manifest._serverName}</span>
-          </span>
         )}
-      </div>
+      </header>
 
-      {/* File ID */}
-      <div className="font-mono text-xs text-blueprint-cyan bg-blueprint-bg border border-blueprint-cyanFaint px-2 py-1 truncate">
-        [{manifest.fileId}]
-      </div>
+      <DimensionLine label={formatBytes(manifest.size)} parts={manifest.totalChunks} />
 
-      {/* Actions */}
-      <div className="flex gap-2 mt-auto pt-1">
+      {/* Title block */}
+      <dl className="grid grid-cols-[1.4fr_1fr] border border-blueprint-border text-xs mt-auto">
+        <div className="col-span-2 px-2 py-1.5 border-b border-blueprint-border flex items-baseline gap-2 min-w-0">
+          <dt className="lettering text-[10px] uppercase text-blueprint-muted shrink-0">File ID</dt>
+          <dd className="font-mono text-[12px] text-blueprint-cyan truncate">{manifest.fileId}</dd>
+        </div>
+        <div className="px-2 py-1.5 border-r border-blueprint-border min-w-0">
+          <dt className="lettering text-[10px] uppercase text-blueprint-muted">Server</dt>
+          <dd className="truncate text-blueprint-cyanDim" title={manifest._serverName}>{manifest._serverName || "Unknown"}</dd>
+        </div>
+        <div className="px-2 py-1.5 min-w-0">
+          <dt className="lettering text-[10px] uppercase text-blueprint-muted">Added</dt>
+          <dd className="truncate text-blueprint-cyanDim">{formatDate(manifest.createdAt)}</dd>
+        </div>
+      </dl>
+
+      <div className="flex gap-2">
         <button
           onClick={download}
           disabled={downloading}
-          className="flex-1 py-1.5 text-xs border border-blueprint-cyan text-blueprint-cyan hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors disabled:opacity-50 disabled:cursor-wait uppercase tracking-wider"
+          className="lettering flex-1 py-2 text-sm font-semibold bg-blueprint-cyan text-blueprint-bg hover:bg-white transition-colors disabled:opacity-60 disabled:cursor-wait"
         >
-          {downloading ? "Loading..." : "↓ Download"}
+          {downloading ? "Starting download" : "Download"}
         </button>
         <button
-          onClick={copyId}
-          className="px-3 py-1.5 text-xs border border-blueprint-border text-blueprint-muted hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
-          title="Copy file ID"
+          onClick={() => void copyId()}
+          className="lettering px-3 py-2 text-sm border border-blueprint-border text-blueprint-cyanDim hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
+          title="Copy the file ID, for the command-line tool"
         >
-          {copied ? "✓" : "⎘"}
+          {copied ? "Copied" : "Copy ID"}
         </button>
         {manifest._canDelete && (
           <button
             onClick={() => void remove()}
             disabled={deleting}
-            className="px-3 py-1.5 text-xs border border-blueprint-border text-blueprint-muted hover:border-red-400 hover:text-red-400 transition-colors disabled:opacity-50"
-            title="Delete file"
+            className="lettering px-3 py-2 text-sm border border-blueprint-border text-red-400 hover:border-red-400 transition-colors disabled:opacity-60"
           >
-            {deleting ? "…" : "🗑"}
+            {deleting ? "Deleting" : "Delete"}
           </button>
         )}
       </div>
-      {deleteError && <div className="text-xs text-red-400">{deleteError}</div>}
-    </div>
+      {deleteError && <p className="text-xs text-red-400">Could not delete: {deleteError}</p>}
+    </article>
   );
+}
+
+function fileKind(mimeType: string | null | undefined): string {
+  if (!mimeType) return "File";
+  if (mimeType.startsWith("video/")) return "Video";
+  if (mimeType.startsWith("audio/")) return "Audio";
+  if (mimeType.startsWith("image/")) return "Image";
+  if (mimeType.includes("pdf")) return "PDF";
+  if (/zip|tar|rar|7z|compressed/.test(mimeType)) return "Archive";
+  if (mimeType.startsWith("text/")) return "Text";
+  return "File";
 }
