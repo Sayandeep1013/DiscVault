@@ -1,7 +1,7 @@
 // Webhook links carry their secret in the path. Everything that might be logged
 // or shown goes through redact(); only the webhook id is ever named.
 
-const DISCORD_API = "https://discord.com/api/v10";
+import { discordFetch } from "./discord-http";
 
 const WEBHOOK_PATH = /(\/webhooks\/\d+\/)[A-Za-z0-9_.-]+/g;
 
@@ -29,10 +29,9 @@ export class WebhookError extends Error {
 
 /** Posts a plain text message without pinging anyone or buzzing phones. */
 export async function postWebhookMessage(webhookId: string, token: string, content: string): Promise<{ messageId: string }> {
-  const url = `${DISCORD_API}/webhooks/${webhookId}/${token}?wait=true`;
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await discordFetch(`/api/v10/webhooks/${webhookId}/${token}?wait=true`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content, flags: 4096, allowed_mentions: { parse: [] } }),
@@ -56,7 +55,7 @@ export async function postWebhookMessage(webhookId: string, token: string, conte
 /** Deletes a webhook we were given but won't keep, so nothing is left behind. */
 export async function deleteWebhook(webhookId: string, token: string): Promise<void> {
   try {
-    await fetch(`${DISCORD_API}/webhooks/${webhookId}/${token}`, { method: "DELETE" });
+    await discordFetch(`/api/v10/webhooks/${webhookId}/${token}`, { method: "DELETE" });
   } catch {
     // best effort; the user can remove it under Server Settings → Integrations
   }
