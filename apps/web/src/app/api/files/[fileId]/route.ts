@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { botConfigToDiscVaultConfig, getAllBotConfigs, getFileRow, markFileDeleted } from "@/lib/db";
 import { createDiscordClient } from "@discvault/discord-adapter";
@@ -6,6 +6,7 @@ import { Routes } from "discord-api-types/v10";
 import pLimit from "p-limit";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 // Deletes a file the user owns: hidden from every library at once, then its
 // chunk and manifest messages are removed from Discord in the background.
@@ -33,7 +34,8 @@ export async function DELETE(
   if (row.manifestChannelId && row.manifestMessageId) {
     targets.push({ channelId: row.manifestChannelId, messageId: row.manifestMessageId });
   }
-  void deleteMessages(createDiscordClient({ botToken }), fileId, targets);
+  // after(): runs once the response is sent, and is kept alive on serverless hosts too
+  after(() => deleteMessages(createDiscordClient({ botToken }), fileId, targets));
 
   return NextResponse.json({ ok: true, messages: targets.length });
 }
