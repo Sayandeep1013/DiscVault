@@ -86,3 +86,13 @@ jobs:
           name: e2e-driver
           path: apps/desktop/target/release/examples/e2e.exe
           if-no-files-found: error
+
+      # The headless limits-test driver (sizes, names, many files, big file); never shipped
+      - name: Build the limits-test driver
+        run: cargo build --release --locked -p discvault --example limits
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: limits-driver
+          path: apps/desktop/target/release/examples/limits.exe
+          if-no-files-found: error
