@@ -15,6 +15,7 @@ const sessions: string[] = [];
 vi.mock("@/lib/db", () => ({
   upsertUser: vi.fn(async () => {}),
   getBotConfig: vi.fn(async () => null),
+  getActiveWebhookVault: vi.fn(async () => null),
   createLoginCode: vi.fn(async () => {}),
   createSession: vi.fn(async (_t: string, userId: string) => { sessions.push(userId); }),
   saveWebhookVault: vi.fn(async (userId: string, v: Record<string, string>) => { saved.push({ userId, v }); }),

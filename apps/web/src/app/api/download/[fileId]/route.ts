@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { getAllBotConfigs, getFileManifest, botConfigToDiscVaultConfig, type BotConfig } from "@/lib/db";
+import { getAllBotConfigs, getFileRow, botConfigToDiscVaultConfig, userHasGuild, type FileRow } from "@/lib/db";
+import { PieceError, pieceUrl, reach, type Message, type Reach } from "@/lib/file-pieces";
+import { redact } from "@/lib/webhook";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { parseManifest, hashBuffer } from "@discvault/core";
 import type { ChunkMeta, Manifest } from "@discvault/core";
@@ -40,6 +42,14 @@ async function findManifest(
   return null;
 }
 
+/** The file's DB row when this user may fetch it: the library's access rule. */
+async function accessibleRow(fileId: string, userId: string): Promise<FileRow | null> {
+  const row = await getFileRow(fileId);
+  if (!row || row.deleted) return null;
+  if (row.ownerId === userId) return row;
+  return row.guildId !== null && (await userHasGuild(userId, row.guildId)) ? row : null;
+}
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ fileId: string }> }
@@ -48,33 +58,41 @@ export async function GET(
   const ctx = await getAuthContext(req);
   if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const configs = await getAllBotConfigs(ctx.userId);
-  if (configs.length === 0) return NextResponse.json({ error: "Not configured" }, { status: 404 });
-
-  // 1. Manifest from the DB (fast), served by whichever of the user's servers holds the chunks.
+  // 1. The file from the DB (fast), fetched through whoever posted it: the
+  //    webhook of one of the owner's vault channels, or a bot in its server.
   let manifest: Manifest | null = null;
-  let botConfig: BotConfig | undefined;
+  let via: Reach | null = null;
   try {
-    const fromDb = await getFileManifest(fileId);
-    const guildId = fromDb?.chunks[0]?.discordGuildId;
-    const match = configs.find((c) => c.guildId === guildId);
-    if (fromDb && match) {
-      manifest = parseManifest(fromDb);
-      botConfig = match;
+    const row = await accessibleRow(fileId, ctx.userId);
+    if (row) {
+      try {
+        via = await reach(row, ctx.userId);
+        manifest = parseManifest(row.manifest);
+      } catch (err) {
+        // A webhook file can only come through its webhook; say why it can't.
+        if (row.webhookId && err instanceof PieceError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        console.error(`[download] ${fileId}:`, redact(err instanceof Error ? err.message : String(err)));
+      }
     }
   } catch (err) {
-    console.error(`[download] DB manifest lookup failed for ${fileId}:`, err);
+    console.error(`[download] DB lookup failed for ${fileId}:`, redact(err instanceof Error ? err.message : String(err)));
   }
 
-  // 2. Fallback: scan each server's manifests channel on Discord.
-  if (!manifest) {
-    for (const cfg of configs) {
+  // 2. Fallback: scan each bot server's manifests channel on Discord.
+  if (!manifest || !via) {
+    for (const cfg of await getAllBotConfigs(ctx.userId)) {
       try {
         const { botToken } = await botConfigToDiscVaultConfig(cfg);
-        const found = await findManifest(createDiscordClient({ botToken }), cfg.manifestChannelId, fileId);
+        const rest = createDiscordClient({ botToken });
+        const found = await findManifest(rest, cfg.manifestChannelId, fileId);
         if (found) {
           manifest = found;
-          botConfig = cfg;
+          via = {
+            get: async (channelId, messageId) => (await rest.get(Routes.channelMessage(channelId, messageId))) as Message,
+            del: async () => {},
+          };
           break;
         }
       } catch (err) {
@@ -83,14 +101,12 @@ export async function GET(
     }
   }
 
-  if (!manifest || !botConfig) {
+  if (!manifest || !via) {
     return NextResponse.json({ error: "File not found" }, { status: 404 });
   }
 
-  const { botToken } = await botConfigToDiscVaultConfig(botConfig);
-  const rest = createDiscordClient({ botToken });
-
   const m = manifest;
+  const r = via;
 
   // Stream chunks one by one directly to the browser.
   // This keeps server RAM usage at ~1 chunk (9 MB) at a time regardless of file size.
@@ -99,14 +115,9 @@ export async function GET(
     async start(controller) {
       try {
         for (const chunk of m.chunks as ChunkMeta[]) {
-          const msg = (await rest.get(
-            Routes.channelMessage(chunk.discordChannelId, chunk.discordMessageId)
-          )) as { attachments: Array<{ url: string }> };
-
-          const att = msg.attachments[0];
-          if (!att) throw new Error(`Missing attachment for chunk ${chunk.index}`);
-
-          const res = await fetch(att.url);
+          // A fresh link right before use: links expire
+          const url = await pieceUrl(r, chunk);
+          const res = await fetch(url);
           if (!res.ok) throw new Error(`HTTP ${res.status} fetching chunk ${chunk.index}`);
 
           const data = Buffer.from(await res.arrayBuffer());
@@ -123,7 +134,9 @@ export async function GET(
         }
         controller.close();
       } catch (err) {
-        controller.error(err);
+        const message = redact(err instanceof Error ? err.message : String(err));
+        console.error(`[download] ${fileId} stopped:`, message);
+        controller.error(new Error(message));
       }
     },
   });

@@ -21,10 +21,11 @@ export default function LibraryPage() {
   useEffect(() => {
     fetch("/api/auth/me")
       .then((r) => r.json())
-      .then((d: { authenticated?: boolean; hasBotConfig?: boolean }) => {
+      .then((d: { authenticated?: boolean; hasVault?: boolean }) => {
         if (!d.authenticated) {
           router.replace("/login");
-        } else if (!d.hasBotConfig) {
+        } else if (!d.hasVault) {
+          // no bot server and no vault channel yet
           router.replace("/setup");
         }
       })

@@ -2,6 +2,7 @@
 // posted them. The desktop app does this itself for its current webhook; the
 // server covers older webhooks of the same user and bot-posted files.
 
+import type { ChunkMeta } from "@discvault/core";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { Routes } from "discord-api-types/v10";
 import pLimit from "p-limit";
@@ -18,17 +19,26 @@ export class PieceError extends Error {
   }
 }
 
-type Message = { attachments?: Array<{ url?: string; filename?: string }> };
+export type Message = { attachments?: Array<{ url?: string; filename?: string }> };
 
-function urlOf(msg: Message, name: string): string {
+export function urlOf(msg: Message, name: string): string {
   const atts = msg.attachments ?? [];
   const url = (atts.find((a) => a.filename === name) ?? atts[0])?.url;
   if (!url) throw new PieceError("A piece's message has no attachment", 502);
   return url;
 }
 
-/** Who can reach the file's messages: its webhook (with the owner's stored token) or a bot in its server. */
-async function reach(row: FileRow, userId: string) {
+/** Reads and deletes a file's Discord messages through whoever posted them. */
+export interface Reach {
+  get(channelId: string, messageId: string): Promise<Message>;
+  del(channelId: string, messageId: string): Promise<void>;
+}
+
+/**
+ * Who can reach the file's messages: its webhook (with the owner's stored token)
+ * or a bot in its server. Throws PieceError (409) when neither is connected.
+ */
+export async function reach(row: FileRow, userId: string): Promise<Reach> {
   if (row.webhookId) {
     const token = row.ownerId ? await getWebhookToken(row.ownerId, row.webhookId) : null;
     if (!token) throw new PieceError("This file's vault channel is no longer connected.", 409);
@@ -72,7 +82,7 @@ export async function pieceLinks(
   const limit = pLimit(3);
   return Promise.all(
     chunks.map((c) =>
-      limit(async () => ({ index: c.index, url: urlOf(await r.get(c.discordChannelId, c.discordMessageId), c.attachmentName) }))
+      limit(async () => ({ index: c.index, url: await pieceUrl(r, c) }))
     )
   );
 }
@@ -86,20 +96,30 @@ export function messagesOf(row: FileRow): Array<{ channelId: string; messageId: 
   return out;
 }
 
-/** Removes the file's messages from Discord; logs how many went. Never throws. */
-export async function deletePieces(row: FileRow, userId: string): Promise<void> {
+/** A fresh download link for one piece, fetched right before use. */
+export async function pieceUrl(r: Reach, c: ChunkMeta): Promise<string> {
+  return urlOf(await r.get(c.discordChannelId, c.discordMessageId), c.attachmentName);
+}
+
+/**
+ * Removes the file's messages from Discord; logs how many went. Never throws.
+ * Pass `via` when the caller already resolved who can reach the file.
+ */
+export async function deletePieces(row: FileRow, userId: string, via?: Reach): Promise<void> {
   let failed = 0;
+  let forbidden = 0;
   const targets = messagesOf(row);
   try {
-    const r = await reach(row, userId);
+    const r = via ?? (await reach(row, userId));
     const limit = pLimit(3);
     await Promise.all(
       targets.map((t) =>
         limit(async () => {
           try {
             await r.del(t.channelId, t.messageId);
-          } catch {
+          } catch (err) {
             failed++;
+            if ((err as { status?: number }).status === 403) forbidden++; // posted by another bot
           }
         })
       )
@@ -108,5 +128,8 @@ export async function deletePieces(row: FileRow, userId: string): Promise<void> 
     failed = targets.length;
     console.error(`[delete] ${row.id}:`, redact(err instanceof Error ? err.message : String(err)));
   }
-  console.log(`[delete] ${row.id}: ${targets.length - failed}/${targets.length} Discord messages removed`);
+  console.log(
+    `[delete] ${row.id}: ${targets.length - failed}/${targets.length} Discord messages removed` +
+      (forbidden ? ` (${forbidden} posted by another bot: needs Manage Messages)` : "")
+  );
 }

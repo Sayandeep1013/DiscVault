@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { exchangeCode, getDiscordUser } from "@/lib/discord-oauth";
 import { generateSessionToken, parseState } from "@/lib/auth";
-import { upsertUser, createSession, getBotConfig, createLoginCode } from "@/lib/db";
+import { upsertUser, createSession, getBotConfig, createLoginCode, getActiveWebhookVault } from "@/lib/db";
 import { LOGIN_CODE_TTL_MS, loopbackRedirect, newLoginCode, parsePort } from "@/lib/desktop-auth";
 import { completeConnect } from "@/lib/vault-connect";
 import { DiscordBusyError } from "@/lib/discord-http";
@@ -69,9 +69,10 @@ export async function GET(req: NextRequest) {
 
     await upsertUser(discordUser.id, discordUser.username, discordUser.avatar);
 
-    const botConfig = await getBotConfig(discordUser.id);
-    const isFirstLogin = !botConfig;
-    return await webSignIn(discordUser.id, isFirstLogin ? `${appUrl}/setup` : `${appUrl}/`);
+    // Setup only when there is nowhere to keep files yet: no bot server and no
+    // vault channel picked (the desktop app's or the website's "Pick the channel").
+    const hasVault = (await getBotConfig(discordUser.id)) !== null || (await getActiveWebhookVault(discordUser.id)) !== null;
+    return await webSignIn(discordUser.id, hasVault ? `${appUrl}/` : `${appUrl}/setup`);
   } catch (err) {
     console.error("Auth callback error:", err);
     if (err instanceof DiscordBusyError) {

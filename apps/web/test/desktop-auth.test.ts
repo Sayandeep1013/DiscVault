@@ -50,6 +50,7 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 vi.mock("@/lib/db", () => ({
   upsertUser: vi.fn(async () => {}),
   getBotConfig: vi.fn(async () => null),
+  getActiveWebhookVault: vi.fn(async () => null),
   createSession: vi.fn(async (_t: string, userId: string, source: string, device: string | null) => {
     sessions.push({ userId, source, device });
   }),
