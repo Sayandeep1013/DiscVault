@@ -82,3 +82,19 @@ scripts must set one too.
 Website sign-in now says "Discord is turning away DiscVault's server for a
 short while. Your account is fine. Try again in about N minutes." when Discord
 answers 429 (#16).
+
+## E1, first run of the app's own worker (22:41 UTC)
+
+The headless driver (`apps/desktop/crates/app/examples/e2e.rs`, built by CI run 49341343414) ran the app's worker against discvault.onrender.com. It used profile `e2e`, its own data folder, and `DISCVAULT_BROWSER` writing the sign-in link to a file. The link was opened in the spare account's browser in the background, and Authorize was pressed there. Spare account saiyaan1013, vault channel `dv-webhook-test` (connected earlier).
+
+| Step | Result |
+|---|---|
+| Open | Welcome (no saved sign-in for this profile) |
+| Sign in | waking, then waiting for browser, then the library. The vault was already connected, so Pick the channel was skipped (plan 4.3) |
+| Session saved | Credential Manager entry `DiscVault/session/e2e` |
+| Upload 30,000,000 random bytes | 4 pieces in 14 s, saved to the library |
+| Download | 5 s |
+| Same bytes | SHA-256 cbf91c45…0bad3f on both sides |
+| Delete | **not yet**: 404, because `DELETE /api/v2/files/:id` (S7) is only on the branch and Render deploys `main` |
+
+Still to run after the server changes are live: delete (pieces removed by the app's queue), sign-out (Credential Manager entry gone), and removing the test file `vv_YnBzIOd3v-` from the vault.
