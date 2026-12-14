@@ -50,3 +50,18 @@ describe("sessions are stored hashed", () => {
     expect(migration?.sql).toMatch(/sha256/);
   });
 });
+
+describe("bot paths never read webhook vaults", () => {
+  it("every bot config query filters kind = 'bot'", async () => {
+    const db = await import("@/lib/db");
+    await db.getBotConfig("u");
+    await db.getAllBotConfigs("u");
+    await db.getDecryptedBotToken("u", "g").catch(() => null);
+    await db.getDecryptedBotToken("u").catch(() => null);
+    await db.removeBotConfig("u", "g");
+    await db.listFilesForUser("u");
+    const reads = calls.filter((c) => /FROM bot_configs|JOIN bot_configs/.test(c.sql) && !/^\s*(CREATE|ALTER)/.test(c.sql));
+    expect(reads.length).toBe(6);
+    for (const r of reads) expect(r.sql).toMatch(/kind = 'bot'/);
+  });
+});
