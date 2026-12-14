@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const queries: Array<{ sql: string; params: unknown[] }> = [];
 let listingRows: unknown[] = [];
 let vaultRows: unknown[] = [];
+let upsertRows: unknown[] = [];
 
 vi.mock("pg", () => ({
   Pool: class {
@@ -15,13 +16,14 @@ vi.mock("pg", () => ({
       queries.push({ sql, params });
       if (sql.includes("FROM files f")) return { rows: listingRows };
       if (sql.includes("SELECT 1 FROM bot_configs WHERE user_id = $1 LIMIT 1")) return { rows: vaultRows };
+      if (sql.includes("INSERT INTO files")) return { rows: upsertRows };
       return { rows: [] };
     }
   },
 }));
 
 process.env.DATABASE_URL = "postgres://test";
-const { listFilesForUser, userHasAnyVault } = await import("@/lib/db");
+const { listFilesForUser, saveFile, userHasAnyVault } = await import("@/lib/db");
 
 const m = (id: string) => JSON.stringify({ version: 1, fileId: id, title: id, originalFilename: `${id}.bin`, size: 1,
   mimeType: "x", chunkSize: 1, totalChunks: 0, fileSha256: "", createdAt: "2026-12-14", chunks: [] });
@@ -30,6 +32,7 @@ beforeEach(() => {
   queries.length = 0;
   listingRows = [];
   vaultRows = [];
+  upsertRows = [];
 });
 
 describe("listFilesForUser", () => {
@@ -66,5 +69,27 @@ describe("userHasAnyVault", () => {
     expect(q.sql).not.toMatch(/kind/);
     vaultRows = [];
     expect(await userHasAnyVault("u1")).toBe(false);
+  });
+});
+
+describe("saveFile (bot path and sync): no file id takeover", () => {
+  const manifest = JSON.parse(m("vv_AbCdEfG")) as Parameters<typeof saveFile>[0];
+  const meta = { ownerId: "u1", guildId: "g1", manifestChannelId: "mc", manifestMessageId: "9" };
+
+  it("only updates a live, bot-posted row with the same owner, and never moves ownership", async () => {
+    upsertRows = [{ id: "vv_AbCdEfG" }];
+    expect(await saveFile(manifest, meta)).toBe("saved");
+    const q = queries.find((x) => x.sql.includes("INSERT INTO files"))!;
+    const sql = q.sql.replace(/\s+/g, " ");
+    expect(sql).toMatch(/ON CONFLICT\(id\) DO UPDATE SET .* WHERE files\.owner_id IS NOT DISTINCT FROM EXCLUDED\.owner_id AND files\.deleted_at IS NULL AND files\.webhook_id IS NULL RETURNING id/);
+    expect(sql).not.toMatch(/owner_id = COALESCE/);
+    expect(q.params[0]).toBe("vv_AbCdEfG");
+    expect(q.params[9]).toBe("u1");
+  });
+
+  it("no row inserted or updated is a conflict", async () => {
+    upsertRows = [];
+    expect(await saveFile(manifest, meta)).toBe("conflict");
+    expect(await saveFile(manifest, { ...meta, ownerId: null })).toBe("conflict");
   });
 });

@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { getActiveWebhookVault, getBotConfig, getDecryptedBotToken, getWebhookToken } from "@/lib/db";
-import { discordFetch } from "@/lib/discord-http";
-import { redact } from "@/lib/webhook";
+import { checkWebhook, redact } from "@/lib/webhook";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { Routes } from "discord-api-types/v10";
 
@@ -68,12 +67,12 @@ export async function GET(req: NextRequest) {
           tokenDecrypted: !!token,
         };
         if (token) {
-          // Discord's answer includes the token and link: keep only what helps
-          const res = await discordFetch(`/api/v10/webhooks/${vault.webhookId}/${token}`);
-          const body = (await res.json().catch(() => ({}))) as { name?: string; channel_id?: string; code?: number; message?: string };
-          info["discord"] = res.ok
-            ? { ok: true, name: body.name ?? null, channelId: body.channel_id ?? null }
-            : { ok: false, status: res.status, code: body.code ?? null, message: body.message ?? null };
+          // The same check a delete makes first; it keeps only the name and channel
+          const check = await checkWebhook(vault.webhookId, token);
+          info["discord"] =
+            check.state === "ok"
+              ? { ok: true, name: check.name, channelId: check.channelId }
+              : { ok: false, gone: check.state === "gone", status: check.status, code: check.code, message: check.message };
         }
         result["webhookVault"] = info;
       } else {

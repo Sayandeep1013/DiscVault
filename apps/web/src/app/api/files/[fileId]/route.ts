@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { getFileRow, markFileDeleted } from "@/lib/db";
 import { PieceError, deletePieces, messagesOf, reach, type Reach } from "@/lib/file-pieces";
+import { DELETE_UNREACHABLE_MESSAGE } from "@/lib/messages";
 import { redact } from "@/lib/webhook";
 
 export const dynamic = "force-dynamic";
@@ -26,16 +27,17 @@ export async function DELETE(
     return NextResponse.json({ error: "Only the person who uploaded this file can delete it." }, { status: 403 });
   }
 
-  // Before hiding it: make sure the pieces can still be removed from Discord.
+  // Before hiding it: make sure the pieces can still be removed from Discord
+  // (for a webhook file, that its webhook still exists).
   let via: Reach;
   try {
-    via = await reach(row, ctx.userId);
+    via = await reach(row, ctx.userId, { forDelete: true });
   } catch (err) {
     const message = redact(err instanceof Error ? err.message : String(err));
     console.error(`[delete] ${fileId}:`, message);
     return err instanceof PieceError
       ? NextResponse.json({ error: message }, { status: err.status })
-      : NextResponse.json({ error: "Couldn't reach Discord to remove this file. Try again." }, { status: 502 });
+      : NextResponse.json({ error: DELETE_UNREACHABLE_MESSAGE }, { status: 502 });
   }
 
   await markFileDeleted(fileId);

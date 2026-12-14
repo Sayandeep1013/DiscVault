@@ -43,6 +43,7 @@ describe("relay worker", () => {
     ["POST", "/api/v10/oauth2/token"],
     ["GET", "/api/v10/users/@me"],
     ["POST", "/api/v10/webhooks/123/abc-DEF_1?wait=true"],
+    ["GET", "/api/v10/webhooks/123/abc"],
     ["GET", "/api/v10/webhooks/123/abc/messages/456"],
     ["DELETE", "/api/v10/webhooks/123/abc/messages/456"],
     ["DELETE", "/api/v10/webhooks/123/abc"],

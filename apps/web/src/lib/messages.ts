@@ -23,3 +23,10 @@ export function connectMessage(error: string, wait: string | null): string {
 /** A website upload found the vault's webhook gone in Discord. */
 export const VAULT_GONE_MESSAGE =
   "Your vault channel was disconnected in Discord. In Settings, press Change channel and pick it again, then upload again.";
+
+/** Deleting a file whose vault channel's webhook was deleted in Discord: the file stays. */
+export const DELETE_WEBHOOK_GONE_MESSAGE =
+  "The vault channel's webhook is gone, so DiscVault can't remove this file's pieces.";
+
+/** Deleting a file when Discord couldn't be asked about its pieces: the file stays. */
+export const DELETE_UNREACHABLE_MESSAGE = "Couldn't reach Discord to remove this file. Try again.";

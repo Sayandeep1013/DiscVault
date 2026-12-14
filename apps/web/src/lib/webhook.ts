@@ -56,6 +56,66 @@ export async function postWebhookMessage(webhookId: string, token: string, conte
 const MAX_WEBHOOK_WAIT_SEC = 10;
 const MAX_POST_TRIES = 4;
 
+/** Seconds a 429 asks to wait: the JSON body's retry_after, else the Retry-After header, else 1. */
+function retryAfterSec(res: Response, body: { retry_after?: unknown }): number {
+  if (typeof body.retry_after === "number" && body.retry_after > 0) return body.retry_after;
+  const header = Number(res.headers.get("retry-after"));
+  return Number.isFinite(header) && header > 0 ? header : 1;
+}
+
+/**
+ * Waits out a webhook's own short rate limit before try `attempt + 1`. A long
+ * wait, or too many tries, means Discord is turning this server away.
+ */
+async function waitOutRateLimit(wait: number, attempt: number): Promise<void> {
+  if (wait > MAX_WEBHOOK_WAIT_SEC || attempt >= MAX_POST_TRIES) throw new DiscordBusyError(Math.ceil(wait));
+  await new Promise((r) => setTimeout(r, wait * 1000));
+}
+
+/**
+ * A call to the webhook itself (`rest` is what follows `/webhooks/{id}/{token}`,
+ * e.g. "" or "/messages/123"), with no body or one that can be sent again.
+ * Waits out short 429s like postWebhookFile; a long one throws DiscordBusyError.
+ * Any other answer is returned as is. Errors never contain the token.
+ */
+export async function webhookFetch(webhookId: string, token: string, rest: string, init: RequestInit = {}): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    let res: Response;
+    try {
+      res = await discordFetch(`/api/v10/webhooks/${webhookId}/${token}${rest}`, init);
+    } catch (err) {
+      throw new WebhookError(webhookId, 0, null, redact(`webhook ${webhookId}: ${String(err)}`, token));
+    }
+    if (res.status !== 429) return res;
+    const body = (await res.json().catch(() => ({}))) as { retry_after?: unknown };
+    await waitOutRateLimit(retryAfterSec(res, body), attempt);
+  }
+}
+
+/**
+ * Whether the webhook still exists in Discord (GET /webhooks/{id}/{token}).
+ * "gone": 404 or 10015 Unknown Webhook. Discord's answer carries the token and
+ * link, so only the name and channel are kept. Throws like webhookFetch.
+ */
+export async function checkWebhook(
+  webhookId: string,
+  token: string
+): Promise<
+  | { state: "ok"; name: string | null; channelId: string | null }
+  | { state: "gone" | "failed"; status: number; code: number | null; message: string | null }
+> {
+  const res = await webhookFetch(webhookId, token, "");
+  const body = (await res.json().catch(() => ({}))) as { name?: string; channel_id?: string; code?: number; message?: string };
+  if (res.ok) return { state: "ok", name: body.name ?? null, channelId: body.channel_id ?? null };
+  const code = typeof body.code === "number" ? body.code : null;
+  return {
+    state: res.status === 404 || code === 10015 ? "gone" : "failed",
+    status: res.status,
+    code,
+    message: typeof body.message === "string" ? redact(body.message, token) : null,
+  };
+}
+
 export interface PostedFile {
   messageId: string;
   attachmentId: string;
@@ -101,12 +161,9 @@ export async function postWebhookFile(
       }
       return { messageId: msg.id, attachmentId: att.id, size: att.size };
     }
-    const body = (await res.json().catch(() => ({}))) as { code?: number; message?: string; retry_after?: number };
+    const body = (await res.json().catch(() => ({}))) as { code?: number; message?: string; retry_after?: unknown };
     if (res.status === 429) {
-      const wait = typeof body.retry_after === "number" && body.retry_after > 0 ? body.retry_after : 1;
-      if (wait > MAX_WEBHOOK_WAIT_SEC) throw new DiscordBusyError(Math.ceil(wait));
-      if (attempt >= MAX_POST_TRIES) throw new DiscordBusyError(Math.ceil(wait));
-      await new Promise((r) => setTimeout(r, wait * 1000));
+      await waitOutRateLimit(retryAfterSec(res, body), attempt);
       continue;
     }
     throw new WebhookError(

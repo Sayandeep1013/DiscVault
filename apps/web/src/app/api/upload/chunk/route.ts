@@ -11,6 +11,8 @@ import { WebhookError, postWebhookFile, redact } from "@/lib/webhook";
 
 export const dynamic = "force-dynamic";
 
+const PIECE_TOO_BIG = `A piece can be at most ${PIECE_SIZE} bytes`;
+
 export async function POST(req: NextRequest) {
   const target = await resolveUploadTarget(req);
   if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
@@ -20,6 +22,12 @@ export async function POST(req: NextRequest) {
 
   if (!fileId || chunkIndexStr === null) {
     return NextResponse.json({ error: "Missing x-file-id or x-chunk-index headers" }, { status: 400 });
+  }
+
+  // No piece is bigger than PIECE_SIZE: refuse a bigger body before reading it
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > PIECE_SIZE) {
+    return NextResponse.json({ error: PIECE_TOO_BIG }, { status: 413 });
   }
 
   const chunkIndex = parseInt(chunkIndexStr, 10);
@@ -32,6 +40,7 @@ export async function POST(req: NextRequest) {
   const channelId = config.vaultChannelIds[chunkIndex % channelCount]!;
 
   const data = Buffer.from(await req.arrayBuffer());
+  if (data.length > PIECE_SIZE) return NextResponse.json({ error: PIECE_TOO_BIG }, { status: 413 });
   const rest = createDiscordClient({ botToken: config.botToken });
 
   try {

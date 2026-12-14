@@ -14,6 +14,9 @@ let session: { user_id: string } | null;
 let vault: typeof VAULT | null;
 let botConfig: Record<string, unknown> | null;
 let saveResult: "saved" | "conflict";
+let botSaveResult: "saved" | "conflict";
+let existing: Record<string, unknown> | null;
+const botSaves: Array<{ manifest: Record<string, unknown>; meta: Record<string, unknown> }> = [];
 const saves: Array<{ manifest: Record<string, unknown>; meta: Record<string, unknown> }> = [];
 const botUploads: string[] = [];
 type Call = { method: string; url: string; init?: RequestInit };
@@ -32,7 +35,11 @@ vi.mock("@/lib/db", () => ({
     saves.push({ manifest, meta });
     return saveResult;
   }),
-  saveFile: vi.fn(async () => {}),
+  saveFile: vi.fn(async (manifest: Record<string, unknown>, meta: Record<string, unknown>) => {
+    botSaves.push({ manifest, meta });
+    return botSaveResult;
+  }),
+  getFileRow: vi.fn(async () => existing),
 }));
 vi.mock("@discvault/discord-adapter", () => ({
   createDiscordClient: () => ({}),
@@ -45,7 +52,7 @@ vi.mock("@discvault/discord-adapter", () => ({
 const chunkRoute = await import("@/app/api/upload/chunk/route");
 const finalizeRoute = await import("@/app/api/upload/finalize/route");
 const meRoute = await import("@/app/api/auth/me/route");
-const { uploadSizeError, WEBHOOK_UPLOAD_LIMIT, TOO_BIG_MESSAGE, PIECE_SIZE } = await import("@/lib/upload-limits");
+const { uploadSizeError, shouldRetryStatus, WEBHOOK_UPLOAD_LIMIT, TOO_BIG_MESSAGE, PIECE_SIZE } = await import("@/lib/upload-limits");
 const { deletePieces, pieceLinks, WebhookGoneError } = await import("@/lib/file-pieces");
 const { VAULT_GONE_MESSAGE } = await import("@/lib/messages");
 
@@ -78,9 +85,11 @@ beforeEach(() => {
   vault = { ...VAULT };
   botConfig = null;
   saveResult = "saved";
+  botSaveResult = "saved";
+  existing = null;
   calls = [];
   answers = [];
-  for (const a of [saves, botUploads, logs]) a.length = 0;
+  for (const a of [saves, botSaves, botUploads, logs]) a.length = 0;
   delete process.env.DISCORD_RELAY_URL;
   delete process.env.DISCORD_RELAY_KEY;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -209,6 +218,36 @@ describe("POST /api/upload/chunk, webhook vault", () => {
     session = null;
     expect((await chunkRoute.POST(pieceReq(new Uint8Array(1), { "x-file-size": "1" }))).status).toBe(401);
   });
+
+  it("a body declared bigger than one piece is refused before it is read, on both paths", async () => {
+    const tooBig = { "x-file-size": String(PIECE_SIZE * 2), "content-length": String(PIECE_SIZE + 1) };
+    const r = pieceReq(new Uint8Array(4), tooBig);
+    const read = vi.spyOn(r, "arrayBuffer");
+    const res = await chunkRoute.POST(r);
+    expect(res.status).toBe(413);
+    expect(((await res.json()) as { error: string }).error).toMatch(/at most 9437184 bytes/);
+    expect(read).not.toHaveBeenCalled();
+
+    botConfig = { guildId: "g9" };
+    expect((await chunkRoute.POST(pieceReq(new Uint8Array(4), tooBig))).status).toBe(413);
+    expect(botUploads).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("exactly one piece is still taken", async () => {
+    answers.push(posted(PIECE_SIZE));
+    const res = await chunkRoute.POST(
+      pieceReq(new Uint8Array(PIECE_SIZE), { "x-file-size": String(PIECE_SIZE + 1), "content-length": String(PIECE_SIZE) })
+    );
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("upload window retries", () => {
+  it("sends a piece again only after 429 or 5xx, never after another 4xx", () => {
+    for (const s of [429, 500, 502, 503]) expect(shouldRetryStatus(s), String(s)).toBe(true);
+    for (const s of [400, 401, 403, 404, 409, 413]) expect(shouldRetryStatus(s), String(s)).toBe(false);
+  });
 });
 
 describe("POST /api/upload/finalize, webhook vault", () => {
@@ -259,10 +298,25 @@ describe("POST /api/upload/finalize, webhook vault", () => {
     expect((await finalizeRoute.POST(finalizeReq(body({ size: 5 })))).status).toBe(400);
   });
 
-  it("someone else's file id: 409", async () => {
+  it("an id taken in a race (the save's own check): 409", async () => {
     saveResult = "conflict";
     answers.push(posted(1));
     expect((await finalizeRoute.POST(finalizeReq(body()))).status).toBe(409);
+  });
+
+  it("someone else's file id, or a deleted file's: 409 before anything is posted", async () => {
+    for (const row of [
+      { ownerId: "u2", deleted: false, webhookId: "777" },
+      { ownerId: null, deleted: false, webhookId: null },
+      { ownerId: "u1", deleted: true, webhookId: "555" },
+    ]) {
+      existing = { id: FILE_ID, ...row };
+      const res = await finalizeRoute.POST(finalizeReq(body()));
+      expect(res.status, JSON.stringify(row)).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/already in use/);
+    }
+    expect(calls).toHaveLength(0);
+    expect(saves).toHaveLength(0);
   });
 
   it("the manifest post failing doesn't lose the upload, and its log has no token", async () => {
@@ -271,6 +325,57 @@ describe("POST /api/upload/finalize, webhook vault", () => {
     expect(res.status).toBe(200);
     expect(saves[0]!.meta.manifestMessageId).toBeNull();
     expectNoSecret(logs.join("\n"));
+  });
+});
+
+describe("POST /api/upload/finalize, bot server: no file id takeover", () => {
+  const body = (over: Record<string, unknown> = {}) => ({
+    fileId: FILE_ID, filename: "notes.txt", title: "notes.txt", size: 2,
+    chunks: [{ index: 0, messageId: "900", channelId: "b1", guildId: "g9", chunkSha256: "a".repeat(64) }],
+    ...over,
+  });
+  beforeEach(() => { botConfig = { guildId: "g9" }; });
+
+  it("a new id is saved with its owner, the manifest posted by the bot", async () => {
+    const res = await finalizeRoute.POST(finalizeReq(body()));
+    expect(await res.json()).toEqual({ ok: true, fileId: FILE_ID });
+    expect(botUploads).toEqual([`bm ${FILE_ID}.manifest.json`]);
+    expect(botSaves[0]!.meta).toMatchObject({ ownerId: "u1", guildId: "g9" });
+  });
+
+  it("the uploader's own bot file (a retried finalize) is saved again", async () => {
+    existing = { id: FILE_ID, ownerId: "u1", deleted: false, webhookId: null };
+    expect((await finalizeRoute.POST(finalizeReq(body()))).status).toBe(200);
+    expect(botSaves).toHaveLength(1);
+  });
+
+  it("refuses someone else's id, a deleted file's, and a webhook file's, before posting or saving", async () => {
+    for (const row of [
+      { ownerId: "u2", deleted: false, webhookId: null },
+      { ownerId: null, deleted: false, webhookId: null },
+      { ownerId: "u1", deleted: true, webhookId: null },
+      { ownerId: "u1", deleted: false, webhookId: "555" },
+      { ownerId: "u2", deleted: false, webhookId: "777" },
+    ]) {
+      existing = { id: FILE_ID, ...row };
+      const res = await finalizeRoute.POST(finalizeReq(body()));
+      expect(res.status, JSON.stringify(row)).toBe(409);
+    }
+    expect(botUploads).toHaveLength(0);
+    expect(botSaves).toHaveLength(0);
+  });
+
+  it("the save finding the id taken (a race) is a 409 too", async () => {
+    botSaveResult = "conflict";
+    expect((await finalizeRoute.POST(finalizeReq(body()))).status).toBe(409);
+  });
+
+  it("checks the file id's form, as the webhook path does", async () => {
+    for (const fileId of ["f1", "../etc", "vv_short", `vv_${"x".repeat(22)}`, 42]) {
+      expect((await finalizeRoute.POST(finalizeReq(body({ fileId })))).status, String(fileId)).toBe(400);
+    }
+    expect(botUploads).toHaveLength(0);
+    expect(botSaves).toHaveLength(0);
   });
 });
 
@@ -316,5 +421,67 @@ describe("message gone vs webhook gone", () => {
     expect(err).toBeInstanceOf(WebhookGoneError);
     expect((err as InstanceType<typeof WebhookGoneError>).status).toBe(409);
     expect((err as Error).message).toMatch(/disconnected in Discord/);
+  });
+});
+
+describe("webhook rate limits when fetching and deleting pieces", () => {
+  const manifest = {
+    version: 1, fileId: "f1", title: "t", originalFilename: "t.bin", size: 3, mimeType: "x", chunkSize: 1, totalChunks: 3,
+    fileSha256: "", createdAt: "2026-12-14",
+    chunks: [0, 1, 2].map((i) => ({ index: i, discordGuildId: "g1", discordChannelId: "c1", discordMessageId: `${100 + i}`, attachmentName: `f1.part00000${i}.bin`, chunkSha256: "a".repeat(64) })),
+  };
+  const row = { id: "f1", ownerId: "u1", guildId: "g1", webhookId: "555", manifestChannelId: "c1", manifestMessageId: null, deleted: false,
+    manifest } as unknown as Parameters<typeof deletePieces>[0];
+  const limited = (body: Record<string, unknown> | null, headers: Record<string, string> = {}) => () =>
+    body ? Response.json(body, { status: 429, headers }) : new Response(null, { status: 429, headers });
+  const done = () => new Response(null, { status: 204 });
+  const message = (mid: string) => () => Response.json({ attachments: [{ url: `https://cdn.example/${mid}`, filename: "x" }] });
+
+  it("a delete told to wait (retry_after) waits and tries again, instead of failing", async () => {
+    answers.push(limited({ message: "You are being rate limited.", retry_after: 0.01, global: false }), done, done, done);
+    expect(await deletePieces(row, "u1")).toEqual({ removed: 3, total: 3, webhookGone: false });
+    expect(calls.map((c) => `${c.method} ${c.url.split("/messages/")[1]}`)).toEqual(["DELETE 100", "DELETE 100", "DELETE 101", "DELETE 102"]);
+  });
+
+  it("the Retry-After header is honoured when the body has no retry_after", async () => {
+    answers.push(limited(null, { "retry-after": "0.01" }), done, done, done);
+    expect((await deletePieces(row, "u1")).removed).toBe(3);
+  });
+
+  it("deletes go one at a time through a webhook", async () => {
+    let inFlight = 0;
+    let most = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ method: init?.method ?? "GET", url: String(input), init });
+      most = Math.max(most, ++inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return new Response(null, { status: 204 });
+    }));
+    expect((await deletePieces(row, "u1")).removed).toBe(3);
+    expect(most).toBe(1);
+  });
+
+  it("a fresh link told to wait gets it on the next try", async () => {
+    answers.push(limited({ retry_after: 0.01 }), message("100"));
+    expect(await pieceLinks(row, "u1", 0, 1)).toEqual([{ index: 0, url: "https://cdn.example/100" }]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("a long wait means Discord is turning the server away: a plain 503, no token", async () => {
+    answers.push(limited({ message: `rate limited /api/webhooks/555/${SECRET}`, retry_after: 1800, global: true }));
+    const err = await pieceLinks(row, "u1", 0, 1).catch((e: unknown) => e);
+    expect((err as { status?: number }).status).toBe(503);
+    expect((err as Error).message).toMatch(/Discord is turning away DiscVault's server.*30 minutes/);
+    expectNoSecret((err as Error).message);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("gives up after a few short waits; the pieces left are not counted as removed", async () => {
+    for (let i = 0; i < 12; i++) answers.push(limited({ retry_after: 0.01 }));
+    const result = await deletePieces(row, "u1");
+    expect(result).toMatchObject({ removed: 0, total: 3, webhookGone: false });
+    expect(calls).toHaveLength(12); // 4 tries for each of the 3 messages
+    expectNoSecret(logs.join("\n"));
   });
 });

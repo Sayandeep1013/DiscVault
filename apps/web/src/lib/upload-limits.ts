@@ -19,3 +19,12 @@ export const WEBHOOK_MAX_PIECES = Math.ceil(WEBHOOK_UPLOAD_LIMIT / PIECE_SIZE);
 export function uploadSizeError(size: number, limit: number | null): string | null {
   return limit !== null && size > limit ? TOO_BIG_MESSAGE : null;
 }
+
+/**
+ * Whether the upload window should send a piece again after this HTTP answer:
+ * only for 429 and 5xx (network errors are retried too). Any other 4xx is the
+ * server refusing the piece itself, so trying again can't help.
+ */
+export function shouldRetryStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}

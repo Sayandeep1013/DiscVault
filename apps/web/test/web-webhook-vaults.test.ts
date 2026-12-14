@@ -28,6 +28,8 @@ let row: Record<string, unknown> | null;
 let hasGuild: boolean;
 let library: unknown[];
 let failWebhook: boolean;
+let failDeletes: boolean;
+let goneWebhook: boolean;
 const deleted: string[] = [];
 const pending: Array<Promise<unknown>> = [];
 const botCalls: string[] = [];
@@ -102,6 +104,8 @@ beforeEach(() => {
   anyVault = true;
   hasGuild = true;
   failWebhook = false;
+  failDeletes = false;
+  goneWebhook = false;
   library = [{ ...manifest, _serverName: "Your vault channel", _guildId: "g1", _canDelete: true }];
   row = { id: "f1", ownerId: "u1", guildId: "g1", webhookId: "555", manifestChannelId: "c1", manifestMessageId: "199",
     deleted: false, manifest };
@@ -114,9 +118,10 @@ beforeEach(() => {
       const mid = Number(new URL(url).pathname.split("/")[3]);
       return new Response(piece(mid - 100));
     }
-    if (failWebhook) {
+    if (failWebhook || (failDeletes && method === "DELETE")) {
       return Response.json({ message: `Invalid Webhook Token https://discord.com/api/webhooks/555/${SECRET}`, code: 50027 }, { status: 401 });
     }
+    if (goneWebhook) return Response.json({ message: "Unknown Webhook", code: 10015 }, { status: 404 });
     const m = url.match(/\/webhooks\/(\d+)\/[^/]+(?:\/messages\/(\d+))?$/);
     if (!m) return new Response("unexpected", { status: 500 });
     if (method === "DELETE") return new Response(null, { status: 204 });
@@ -213,7 +218,10 @@ describe("web delete (DELETE /api/files/:id)", () => {
     expect(await res.json()).toEqual({ ok: true, messages: 3 });
     expect(deleted).toEqual(["f1"]);
     await Promise.all(pending);
-    expect(webCalls.map((c) => `${c.method} ${c.url.split("/messages/")[1]}`).sort()).toEqual(["DELETE 100", "DELETE 101", "DELETE 199"]);
+    // first the webhook itself, then each message one at a time
+    expect(webCalls.map((c) => `${c.method} ${c.url.split("/messages/")[1] ?? "webhook"}`)).toEqual(
+      ["GET webhook", "DELETE 100", "DELETE 101", "DELETE 199"]
+    );
     expect(webCalls.every((c) => c.url.includes("/webhooks/555/"))).toBe(true);
     expect(logs.join("\n")).toContain("3/3 Discord messages removed");
     expectNoSecrets(trail());
@@ -223,7 +231,7 @@ describe("web delete (DELETE /api/files/:id)", () => {
     row = { ...row!, webhookId: "444" };
     await deleteRoute.DELETE(req("/api/files/f1", "DELETE"), params);
     await Promise.all(pending);
-    expect(webCalls).toHaveLength(3);
+    expect(webCalls).toHaveLength(4); // the webhook check, then 3 deletes
     expect(webCalls.every((c) => c.url.includes("/webhooks/444/"))).toBe(true);
     expectNoSecrets(trail());
   });
@@ -247,10 +255,29 @@ describe("web delete (DELETE /api/files/:id)", () => {
   });
 
   it("Discord failing to delete is logged without the token", async () => {
-    failWebhook = true;
+    failDeletes = true;
     await deleteRoute.DELETE(req("/api/files/f1", "DELETE"), params);
     await Promise.all(pending);
     expect(logs.join("\n")).toContain("0/3 Discord messages removed");
+    expectNoSecrets(logs.join("\n"));
+  });
+
+  it("the vault channel's webhook is gone in Discord: 409 in plain words, and the file stays", async () => {
+    goneWebhook = true;
+    const res = await deleteRoute.DELETE(req("/api/files/f1", "DELETE"), params);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "The vault channel's webhook is gone, so DiscVault can't remove this file's pieces." });
+    expect(deleted).toHaveLength(0);
+    await Promise.all(pending);
+    expect(webCalls.map((c) => c.method)).toEqual(["GET"]);
+  });
+
+  it("Discord refusing the webhook check: 502, the file stays, no token anywhere", async () => {
+    failWebhook = true;
+    const res = await deleteRoute.DELETE(req("/api/files/f1", "DELETE"), params);
+    expect(res.status).toBe(502);
+    expectNoSecrets(await res.text());
+    expect(deleted).toHaveLength(0);
     expectNoSecrets(logs.join("\n"));
   });
 
@@ -342,6 +369,14 @@ describe("GET /api/debug", () => {
     failWebhook = true;
     const text = await (await debugRoute.GET(req("/api/debug"))).text();
     expect(text).toContain("[redacted]");
+    expectNoSecrets(text);
+  });
+
+  it("a webhook deleted in Discord shows as gone, through the same check a delete makes", async () => {
+    goneWebhook = true;
+    const text = await (await debugRoute.GET(req("/api/debug"))).text();
+    expect(JSON.parse(text)).toMatchObject({ webhookVault: { discord: { ok: false, gone: true, status: 404, code: 10015 } } });
+    expect(webCalls.filter((c) => c.url.includes("/webhooks/555/")).map((c) => c.method)).toEqual(["GET"]);
     expectNoSecrets(text);
   });
 

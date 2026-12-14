@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveUploadTarget, type WebhookUploadTarget } from "@/lib/config-resolver";
-import { saveFile, saveVaultFile } from "@/lib/db";
-import { checkVaultManifest } from "@/lib/manifest-check";
+import { getFileRow, saveFile, saveVaultFile } from "@/lib/db";
+import { FILE_ID, checkVaultManifest } from "@/lib/manifest-check";
 import { PIECE_SIZE, TOO_BIG_MESSAGE, WEBHOOK_UPLOAD_LIMIT } from "@/lib/upload-limits";
 import { postWebhookFile, redact } from "@/lib/webhook";
 import { uploadChunk, createDiscordClient } from "@discvault/discord-adapter";
@@ -10,6 +10,8 @@ import type { ChunkMeta, Manifest } from "@discvault/core";
 import mime from "mime";
 
 export const dynamic = "force-dynamic";
+
+const ID_IN_USE = "This file id is already in use. Upload again to get a new one.";
 
 export async function POST(req: NextRequest) {
   const target = await resolveUploadTarget(req);
@@ -33,6 +35,9 @@ export async function POST(req: NextRequest) {
   const { fileId, filename, title, size, chunks } = body;
   if (!fileId || !filename || !chunks?.length) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+  }
+  if (typeof fileId !== "string" || !FILE_ID.test(fileId)) {
+    return NextResponse.json({ error: "Invalid fileId" }, { status: 400 });
   }
   if (target.kind === "webhook" && !(typeof size === "number" && size <= WEBHOOK_UPLOAD_LIMIT)) {
     return NextResponse.json({ error: TOO_BIG_MESSAGE }, { status: 413 });
@@ -60,6 +65,14 @@ export async function POST(req: NextRequest) {
     chunks: chunkMetas,
   });
 
+  // A file id is the uploader's for good: someone else's, a deleted file's, or
+  // (on the bot path) a webhook file's id is refused before anything is posted.
+  // The save below checks the same in SQL, for two finalizes racing.
+  const existing = await getFileRow(fileId);
+  if (existing && (existing.ownerId !== target.userId || existing.deleted || (target.kind === "bot" && existing.webhookId))) {
+    return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
+  }
+
   if (target.kind === "webhook") return finalizeWebhook(target, manifest);
 
   // Post the manifest to Discord first so its message ID can be stored (used to
@@ -75,8 +88,9 @@ export async function POST(req: NextRequest) {
     console.error("manifest post failed:", err);
   }
 
+  let result: "saved" | "conflict";
   try {
-    await saveFile(manifest, {
+    result = await saveFile(manifest, {
       ownerId: userId,
       guildId: config.guildId,
       manifestChannelId: config.manifestChannelId,
@@ -86,6 +100,7 @@ export async function POST(req: NextRequest) {
     console.error("saveFile failed:", err);
     return NextResponse.json({ error: "Database error saving manifest" }, { status: 500 });
   }
+  if (result === "conflict") return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
 
   return NextResponse.json({ ok: true, fileId });
 }
@@ -121,8 +136,6 @@ async function finalizeWebhook(target: WebhookUploadTarget, built: Manifest): Pr
     console.error("saveVaultFile failed:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({ error: "Database error saving manifest" }, { status: 500 });
   }
-  if (result === "conflict") {
-    return NextResponse.json({ error: "This file id is already in use. Upload again to get a new one." }, { status: 409 });
-  }
+  if (result === "conflict") return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
   return NextResponse.json({ ok: true, fileId: manifest.fileId });
 }

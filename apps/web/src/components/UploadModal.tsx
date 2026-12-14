@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "@/lib/format";
-import { PIECE_SIZE, uploadSizeError } from "@/lib/upload-limits";
+import { PIECE_SIZE, shouldRetryStatus, uploadSizeError } from "@/lib/upload-limits";
 
 const CHUNK_SIZE = PIECE_SIZE; // 9 MB
 const PARALLEL_CHUNKS = 3;
@@ -89,10 +89,12 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
       // Per-chunk SHA-256 using built-in WebCrypto
       const chunkSha256 = hexFromBuffer(await crypto.subtle.digest("SHA-256", chunkBuf));
 
-      // Each chunk is a small, independent POST; retried on network/server errors
+      // Each chunk is a small, independent POST; retried on network errors, 5xx
+      // and 429 only. Any other 4xx (too big, wrong piece, vault gone) is final.
       let lastErr: Error | null = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         if (abortRef.current?.signal.aborted) throw new Error("Cancelled");
+        let noRetry = false;
         try {
           const res = await fetch("/api/upload/chunk", {
             method: "POST",
@@ -107,6 +109,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
           });
           if (!res.ok) {
             const err = await res.json().catch(() => ({})) as { error?: string };
+            noRetry = !shouldRetryStatus(res.status);
             throw new Error(err.error ?? `Chunk ${i} upload failed (HTTP ${res.status})`);
           }
           const data = await res.json() as { messageId: string; channelId: string; guildId: string; attachmentId?: string };
@@ -116,6 +119,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
           return;
         } catch (err) {
           lastErr = err instanceof Error ? err : new Error(String(err));
+          if (noRetry) throw lastErr;
           await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
         }
       }

@@ -505,25 +505,35 @@ export interface FileMeta {
   manifestMessageId: string | null;
 }
 
-// Insert or update a file. Ownership and Discord locations are only filled in
-// when still empty, so a later sync can never take a file from its owner.
-export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<void> {
+/**
+ * Inserts or updates a bot-posted file (website bot path, sync). An existing row
+ * is only updated when it is live, was posted by a bot (no webhook) and has the
+ * same owner, so nobody can take over a file id: not another user, not a sync
+ * that names no owner for someone's file, not anyone for a deleted file.
+ * Discord locations are only filled in when still empty. Returns "conflict" when
+ * the row exists and nothing was changed.
+ */
+export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<"saved" | "conflict"> {
   const guildId = meta?.guildId ?? manifest.chunks[0]?.discordGuildId ?? null;
-  await (await db()).query(
+  const { rows } = await (await db()).query(
     `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
                         owner_id, guild_id, manifest_channel_id, manifest_message_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      ON CONFLICT(id) DO UPDATE SET
        manifest_json = EXCLUDED.manifest_json,
-       owner_id = COALESCE(files.owner_id, EXCLUDED.owner_id),
        guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
        manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
-       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)`,
+       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
+     WHERE files.owner_id IS NOT DISTINCT FROM EXCLUDED.owner_id
+       AND files.deleted_at IS NULL
+       AND files.webhook_id IS NULL
+     RETURNING id`,
     [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
      manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
      manifest.createdAt, JSON.stringify(manifest),
      meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null]
   );
+  return rows.length > 0 ? "saved" : "conflict";
 }
 
 // Every live file on the servers this user has connected, through a bot or a

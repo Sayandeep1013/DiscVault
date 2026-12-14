@@ -7,8 +7,9 @@ import { createDiscordClient } from "@discvault/discord-adapter";
 import { Routes } from "discord-api-types/v10";
 import pLimit from "p-limit";
 import { botConfigToDiscVaultConfig, getAllBotConfigs, getWebhookToken, type FileRow } from "./db";
-import { discordFetch } from "./discord-http";
-import { redact } from "./webhook";
+import { DiscordBusyError } from "./discord-http";
+import { DELETE_UNREACHABLE_MESSAGE, DELETE_WEBHOOK_GONE_MESSAGE, busyMessage } from "./messages";
+import { checkWebhook, redact, webhookFetch } from "./webhook";
 
 /** Most links one request may ask for: 10 pieces is 90 MB ahead of the download. */
 export const MAX_LINKS = 10;
@@ -53,20 +54,54 @@ export function urlOf(msg: Message, name: string): string {
 export interface Reach {
   get(channelId: string, messageId: string): Promise<Message>;
   del(channelId: string, messageId: string): Promise<void>;
+  /** Messages this reach may delete at once: 1 for a webhook (it has its own small rate limit), more for a bot. */
+  readonly deleteConcurrency: number;
+}
+
+/** A failed webhook call as a PieceError: 503 when Discord is turning the server away, else 502 with `fallback`. */
+function pieceErrorOf(err: unknown, fallback: string): PieceError {
+  if (err instanceof DiscordBusyError) return new PieceError(busyMessage(err.waitMinutes ? String(err.waitMinutes) : null), 503);
+  return new PieceError(fallback, 502);
+}
+
+/** A webhook call that waits out short rate limits; errors never contain the token. */
+async function webhookCall(webhookId: string, token: string, rest: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await webhookFetch(webhookId, token, rest, init);
+  } catch (err) {
+    throw pieceErrorOf(err, redact(err instanceof Error ? err.message : String(err), token));
+  }
 }
 
 /**
  * Who can reach the file's messages: its webhook (with the owner's stored token)
  * or a bot in its server. Throws PieceError (409) when neither is connected.
+ * With `forDelete`, a webhook is first asked whether it still exists, so a file
+ * is never hidden while its pieces can't be removed: 409 when it is gone, 502/503
+ * when Discord couldn't be asked.
  */
-export async function reach(row: FileRow, userId: string): Promise<Reach> {
+export async function reach(row: FileRow, userId: string, opts: { forDelete?: boolean } = {}): Promise<Reach> {
   if (row.webhookId) {
-    const token = row.ownerId ? await getWebhookToken(row.ownerId, row.webhookId) : null;
+    const webhookId = row.webhookId;
+    const token = row.ownerId ? await getWebhookToken(row.ownerId, webhookId) : null;
     if (!token) throw new PieceError("This file's vault channel is no longer connected.", 409);
-    const base = `/api/v10/webhooks/${row.webhookId}/${token}/messages`;
+    if (opts.forDelete) {
+      let check: Awaited<ReturnType<typeof checkWebhook>>;
+      try {
+        check = await checkWebhook(webhookId, token);
+      } catch (err) {
+        throw pieceErrorOf(err, DELETE_UNREACHABLE_MESSAGE);
+      }
+      if (check.state === "gone") throw new PieceError(DELETE_WEBHOOK_GONE_MESSAGE, 409);
+      if (check.state === "failed") {
+        console.error(`[delete] ${row.id}: checking webhook ${webhookId} got HTTP ${check.status}${check.code ? ` code ${check.code}` : ""}`);
+        throw new PieceError(DELETE_UNREACHABLE_MESSAGE, 502);
+      }
+    }
     return {
+      deleteConcurrency: 1,
       get: async (_channelId: string, messageId: string): Promise<Message> => {
-        const res = await discordFetch(`${base}/${messageId}`);
+        const res = await webhookCall(webhookId, token, `/messages/${messageId}`);
         if (!res.ok) {
           if ((await webhookAnswer(res)) === "webhook-gone") throw new WebhookGoneError();
           throw new PieceError(redact(`Discord answered ${res.status} for piece message ${messageId}`, token), 502);
@@ -74,7 +109,7 @@ export async function reach(row: FileRow, userId: string): Promise<Reach> {
         return (await res.json()) as Message;
       },
       del: async (_channelId: string, messageId: string): Promise<void> => {
-        const res = await discordFetch(`${base}/${messageId}`, { method: "DELETE" });
+        const res = await webhookCall(webhookId, token, `/messages/${messageId}`, { method: "DELETE" });
         if (res.ok) return;
         const answer = await webhookAnswer(res);
         if (answer === "message-gone") return; // already deleted counts as done
@@ -87,6 +122,7 @@ export async function reach(row: FileRow, userId: string): Promise<Reach> {
   if (!cfg) throw new PieceError("That file's server is no longer connected.", 409);
   const rest = createDiscordClient({ botToken: (await botConfigToDiscVaultConfig(cfg)).botToken });
   return {
+    deleteConcurrency: 3, // the bot client queues its own rate limits
     get: async (channelId: string, messageId: string) => (await rest.get(Routes.channelMessage(channelId, messageId))) as Message,
     del: async (channelId: string, messageId: string) => {
       try {
@@ -148,7 +184,7 @@ export async function deletePieces(row: FileRow, userId: string, via?: Reach): P
   const targets = messagesOf(row);
   try {
     const r = via ?? (await reach(row, userId));
-    const limit = pLimit(3);
+    const limit = pLimit(r.deleteConcurrency);
     await Promise.all(
       targets.map((t) =>
         limit(async () => {
