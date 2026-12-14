@@ -34,9 +34,54 @@ Driver from Desktop CI run 49349151169 (`f4469fc`, the code merged in #17). Same
 
 The delete step is also the live check of the relay change. The new delete route asks Discord whether the webhook still exists before it hides the file. With the old relay, that request would have been refused and the delete answered 409 "webhook gone".
 
-## Not checked yet
+## Website and channel checks (later on 15 Dec)
 
-- **Channel `dv-webhook-test` empty of this run's messages** (part of E1's check). The driver reports every piece removed. Nobody has looked at the channel itself, because the browser that holds the spare account (chrome-devtools) didn't connect this session.
-- **Yesterday's test file `vv_YnBzIOd3v-`** (4 pieces plus manifest) is still in the spare vault. Its delete was refused on 14 Dec, before S7 was live. Delete it from the library.
-- `/api/debug`'s webhook line needs a website session cookie, so it wasn't read. The delete step above covers the same relay call.
-- S6, S7 (bot-file links), W1, W2: these need the website in a signed-in browser.
+The chrome-devtools MCP didn't connect, so its profile (spare account saiyaan1013, signed in to Discord and to the site) was driven headless by a small Playwright script (`claude-workspace/recipes/run.mjs`, git-ignored). No window was shown.
+
+| Check | Result |
+|---|---|
+| **E1 channel** | `#dv-webhook-test` holds 3 messages: the two "DiscVault is connected" notes from 14 Dec and the one piece of `S5 live check.bin`, still in the library. Nothing from the 14 and 15 Dec driver runs. **PASS** |
+| **S6 download** of a webhook file, library Download button | `e2e-30mb.bin` (`vv_YnBzIOd3v-`), 10 s, SHA-256 cbf91c45…0bad3f, identical to 14 Dec. **PASS** |
+| **S6 delete**, library Delete button | confirm text as in plan 4.6; `{"ok":true,"messages":5}` (4 pieces + manifest); gone from the list. Removed 14 Dec's leftover. **PASS** |
+| **S7 links**, webhook file | `vv_GCJ6D3uPiO`: 1 link, piece hash matches |
+| **S7 links**, bot file | `vv_MpeHp78` (116 MB, 13 pieces): 10 links (the most per call), all 10 piece hashes match. **PASS** |
+| **W1** | Settings: "Your vault channel", Connected 14 Dec, **Change channel**; bot servers under "Advanced". Setup: **Pick the channel** first, "Advanced: use your own bot" below. **PASS** |
+| **W2 upload**, bot path | 20 MB uploaded through the Upload window, 3 pieces (`vv_REndUfI`). This account has a bot server, so the website keeps using the bot (by design), and the 100 MB cap (webhook vaults only) doesn't apply. Its download check is still to do (below). The 150 MB refusal can only be seen on a webhook-only account |
+
+### Found and fixed: the bot told to wait (#20)
+
+Discord rate-limited the spare server's bot twice (`scope=user`, 1830 s, later 54 minutes). The first one started before any of these checks. Every bot call then failed without saying why: links answered a bare 502, a website download started streaming and broke off, and a website upload was retried four times and showed only "Failed".
+
+#20 maps the bot client's `RateLimitError` to the existing busy message, answers 503, and reaches the first piece before a download starts. The library button asks first and shows the reason on the card. Live after the deploy:
+
+- `GET /api/download/vv_62ZwGO8yLI?check=1` → 503 "Discord is turning away DiscVault's server for a short while. Your account is fine. Try again in about 6 minutes."
+- Library card: "Could not download: …Try again in about 6 minutes." No broken download started.
+- Upload window: "Failed. Discord is turning away DiscVault's server for a short while. Your account is fine. Try again in about 54 minutes."
+- Download button, webhook file, in a clean browser: SHA-256 identical, 1.2 s.
+
+### Two legacy files have lost their pieces
+
+`vv_iytGmF3` (Aug 2026) and `vv_62ZwGO8yLI` (May 2026), both bot files: their piece messages exist but carry no attachment any more ("A piece's message has no attachment"). The data is gone from Discord. No code change can bring it back.
+
+## Limits (plan R4): 8/8
+
+`limits` driver from Desktop CI 49395524008, profile `e2e`, pieces at once 2, signed in through Discord's consent screen in the headless spare browser. Every case's files were deleted and their pieces removed (delete queue clear).
+
+| Case | Result |
+|---|---|
+| empty (0 bytes) | accepted: 0 pieces, downloaded identical (0 bytes) |
+| one byte | 1 piece, up 2.0 s, down 1.1 s, identical, name kept |
+| exactly one piece (9,437,184 bytes) | 1 piece, up 7.2 s, down 1.8 s, identical |
+| one piece plus a byte | 2 pieces, up 6.8 s, down 1.8 s, identical |
+| non-ASCII name `résumé 日本語 🎵 (copy) ….txt` | identical, name kept |
+| 200-character name | identical, name kept (200 chars) |
+| 25 files at once (23.1 MiB) | all listed, all identical; up 43 s, down 9 s; 9 rate-limit waits (11.2 s) handled by the app, none shown to the user |
+| 1 GiB file | 114 pieces. Upload 338 s (3.0 MiB/s), **peak working set 44 MiB**, CPU 12.7 s (≈4 % of one core). Download 144 s (7.1 MiB/s), peak 61 MiB, CPU 14.7 s. Idle 24 MiB |
+
+Budgets (section 9): memory during a big upload ≤ 150 MB (44 MiB: memory doesn't grow with file size); CPU during a 2-at-once upload ≤ 15 % of one core (≈4 %). Release exe 10.93 MB (≤ 15 MB).
+
+## Still to do
+
+- W2 download check of a website-uploaded bot file, once Discord lets the spare bot back in.
+- The 150 MB website refusal on a webhook-only account (unit-tested; not seen live).
+- A5 and A7 steps on the installed release exe.

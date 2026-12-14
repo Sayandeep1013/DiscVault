@@ -231,7 +231,7 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [x] S3 Desktop sign-in (start with cookie, callback branch, token with PKCE, code expiry, port validation, cleanup). *Check: vitest for PKCE, expiry, port range; live: curl drives start → Discord → loopback stub receives a code → token works on `/api/auth/me`.*
 - [x] S4 Vault connect (`webhook.incoming`), `bot_configs.kind='webhook'`, old webhooks kept inactive. This is V1: first live run on the spare account, owner presses Authorize once. *Check: row stored, webhook link decrypts, a test message posts through it; response shape recorded in evidence (no secrets).*
 - [x] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
-- [ ] S6 Webhook vaults in existing paths: listing join, `auth/me`, callback routing (no bot no longer means /setup when a webhook vault exists), web delete, web download, `/api/debug` redaction. *Check: live on the spare account: web library lists a webhook file, downloads it identical, deletes it.*
+- [x] S6 Webhook vaults in existing paths: listing join, `auth/me`, callback routing (no bot no longer means /setup when a webhook vault exists), web delete, web download, `/api/debug` redaction. *Check: live on the spare account: web library lists a webhook file, downloads it identical, deletes it.* Done 15 Dec (`evidence/2026-12-15-live-checks.md`).
 - [ ] S7 `DELETE /api/v2/files/:id` and `GET .../links` per section 3. *Check: live: links for a bot file and a webhook file both download; delete of an old-webhook file empties it from the channel.*
 - [x] S8 Remove the spike routes `/api/upload/slot` and `/api/upload/commit`. *Check: both 404 live.* Done 15 Dec: both 404 (`evidence/2026-12-15-live-checks.md`).
 
@@ -274,19 +274,19 @@ difference, and a deliberate change is re-baselined the same way.
   *Check: screen tests green with the new waking, waiting and settings baselines; on the release exe, Task Manager shows 0 % CPU when idle and the owner judges the feel.*
 
 ### M5 End to end (spare account, Experimental, `dv-webhook-test`)
-- [ ] E1 Fresh install: sign in, connect, upload 30 MB, download, delete. *Check: SHA-256 equal; channel has no DiscVault messages afterwards.*
+- [x] E1 Fresh install: sign in, connect, upload 30 MB, download, delete. *Check: SHA-256 equal; channel has no DiscVault messages afterwards.* Done 15 Dec (`evidence/2026-12-15-live-checks.md`).
 - [ ] E2 Second PC (separate credential target), cold server, killed and resumed upload, web library shows the desktop file. *Check: each step's expected result as in 4.2-4.4 observed, written in `docs/desktop/evidence/`.*
 - [ ] E3 Budgets on the release exe (section 9). *Check: each number within budget, measured as stated there.*
 
 ### M6 Website follows
-- [ ] W1 Web setup offers **Pick the channel** first; bot setup moves under Advanced. *Check: live on spare account.*
+- [x] W1 Web setup offers **Pick the channel** first; bot setup moves under Advanced. *Check: live on spare account.* Done 15 Dec (`evidence/2026-12-15-live-checks.md`).
 - [ ] W2 Web upload for webhook vaults through the server, refused over 100 MB per file with "Use the desktop app for files over 100 MB". *Check: live: 20 MB round trip works, 150 MB refused.*
 
 ### M7 Release
 - [ ] R1 GitHub Release: exe, SHA-256, user guide with the SmartScreen "More info → Run anyway" step until signing exists. *Check: link downloads, checksum matches.*
 - [ ] R2 Owner decisions in section 10 recorded here.
 - [ ] R3 Installer, Start menu and in-app updates (owner, 15 Dec 2026: "findable via search", "proper updates inside the app"). Velopack: `DiscVault-win-Setup.exe` installs per user (no admin), adds a Start menu entry and an uninstall entry; the app checks GitHub Releases once a day, downloads in the background, installs on the next start or with **Restart to update**. `release.yml` publishes on a `v*` tag. *Check: install from the release, found by Windows search; publish the next version; the installed app updates itself to it.*
-- [ ] R4 Limits (owner, 15 Dec 2026: "do limit testing too"). *Check: `limits` driver live: empty and 1-byte files, exactly one piece and one piece plus a byte, non-ASCII and long names, 25 files at once, one 1 GB file with peak memory; website 100 MB cap; every case cleaned up in Discord.*
+- [ ] R4 Limits (owner, 15 Dec 2026: "do limit testing too"). *Check: `limits` driver live: empty and 1-byte files, exactly one piece and one piece plus a byte, non-ASCII and long names, 25 files at once, one 1 GB file with peak memory; website 100 MB cap; every case cleaned up in Discord.* 15 Dec: all 8 desktop cases pass; the website cap is still to see on a webhook-only account (`evidence/2026-12-15-live-checks.md`).
 
 ## 8. Checker and reviewer
 
