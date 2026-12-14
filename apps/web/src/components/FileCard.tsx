@@ -1,16 +1,36 @@
 "use client";
 
 import { useState } from "react";
-import type { Manifest } from "@discvault/core";
+import type { FileEntry } from "@/lib/db";
 import { formatBytes, formatDate, fileIcon } from "@/lib/format";
 
 interface FileCardProps {
-  manifest: Manifest & { _serverName?: string };
+  manifest: FileEntry;
+  onDeleted: (fileId: string) => void;
 }
 
-export default function FileCard({ manifest }: FileCardProps) {
+export default function FileCard({ manifest, onDeleted }: FileCardProps) {
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const remove = async () => {
+    if (!window.confirm(`Delete "${manifest.title}"? It is removed from Discord too. This cannot be undone.`)) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await fetch(`/api/files/${encodeURIComponent(manifest.fileId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({})) as { error?: string };
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+      onDeleted(manifest.fileId);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+      setDeleting(false);
+    }
+  };
 
   const copyId = async () => {
     await navigator.clipboard.writeText(manifest.fileId);
@@ -82,7 +102,18 @@ export default function FileCard({ manifest }: FileCardProps) {
         >
           {copied ? "✓" : "⎘"}
         </button>
+        {manifest._canDelete && (
+          <button
+            onClick={() => void remove()}
+            disabled={deleting}
+            className="px-3 py-1.5 text-xs border border-blueprint-border text-blueprint-muted hover:border-red-400 hover:text-red-400 transition-colors disabled:opacity-50"
+            title="Delete file"
+          >
+            {deleting ? "…" : "🗑"}
+          </button>
+        )}
       </div>
+      {deleteError && <div className="text-xs text-red-400">{deleteError}</div>}
     </div>
   );
 }

@@ -11,6 +11,14 @@ export interface BotConfig {
   botUsername: string;
   vaultChannelIds: string[];
   manifestChannelId: string;
+  lastSyncedAt: string | null;
+}
+
+// A stored file as the library shows it: the manifest plus who may do what.
+export interface FileEntry extends Manifest {
+  _serverName: string;
+  _guildId: string;
+  _canDelete: boolean;
 }
 
 // ── Connection pool ────────────────────────────────────────────────────────────
@@ -124,7 +132,24 @@ async function db(): Promise<Pool> {
     await withRetry(() => pool().query(`
       ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS guild_name TEXT NOT NULL DEFAULT '';
       ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS bot_username TEXT NOT NULL DEFAULT '';
+      ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS last_synced_at TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS owner_id TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS guild_id TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS manifest_channel_id TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS manifest_message_id TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS deleted_at TEXT;
+      CREATE INDEX IF NOT EXISTS files_guild_idx ON files (guild_id);
     `));
+    // Backfill the server of files saved before guild_id existed. Kept apart so a
+    // bad legacy row can never stop the app from starting.
+    try {
+      await pool().query(
+        `UPDATE files SET guild_id = (manifest_json::json->'chunks'->0->>'discordGuildId')
+         WHERE guild_id IS NULL`
+      );
+    } catch (err) {
+      console.error("[db] guild_id backfill failed:", err);
+    }
     _ready = true;
   }
   return resilientPool(pool());
@@ -196,6 +221,7 @@ export async function saveBotConfig(
 type RawBotConfigRow = {
   id: string; user_id: string; guild_id: string; guild_name: string; bot_username: string;
   bot_token_encrypted: string; vault_channel_ids: string; manifest_channel_id: string;
+  last_synced_at: string | null;
 };
 
 function rowToBotConfig(row: RawBotConfigRow): BotConfig {
@@ -207,7 +233,15 @@ function rowToBotConfig(row: RawBotConfigRow): BotConfig {
     botUsername: row.bot_username ?? "",
     vaultChannelIds: JSON.parse(row.vault_channel_ids) as string[],
     manifestChannelId: row.manifest_channel_id,
+    lastSyncedAt: row.last_synced_at ?? null,
   };
+}
+
+export async function markServerSynced(userId: string, guildId: string): Promise<void> {
+  await (await db()).query(
+    `UPDATE bot_configs SET last_synced_at = $1 WHERE user_id = $2 AND guild_id = $3`,
+    [new Date().toISOString(), userId, guildId]
+  );
 }
 
 // Returns the first/any config for a user — used by auth context
@@ -269,20 +303,95 @@ export async function botConfigToDiscVaultConfig(botConfig: BotConfig): Promise<
 
 // ── Files & upload state ───────────────────────────────────────────────────────
 
-export async function saveFile(manifest: Manifest): Promise<void> {
+export interface FileMeta {
+  ownerId: string | null;
+  guildId: string;
+  manifestChannelId: string | null;
+  manifestMessageId: string | null;
+}
+
+// Insert or update a file. Ownership and Discord locations are only filled in
+// when still empty, so a later sync can never take a file from its owner.
+export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<void> {
+  const guildId = meta?.guildId ?? manifest.chunks[0]?.discordGuildId ?? null;
   await (await db()).query(
-    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     ON CONFLICT(id) DO UPDATE SET manifest_json = EXCLUDED.manifest_json`,
+    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
+                        owner_id, guild_id, manifest_channel_id, manifest_message_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT(id) DO UPDATE SET
+       manifest_json = EXCLUDED.manifest_json,
+       owner_id = COALESCE(files.owner_id, EXCLUDED.owner_id),
+       guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
+       manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
+       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)`,
     [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
      manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
-     manifest.createdAt, JSON.stringify(manifest)]
+     manifest.createdAt, JSON.stringify(manifest),
+     meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null]
   );
+}
+
+// Every live file on the servers this user has connected. Sharing works by
+// server: anyone connected to the same server sees the same files.
+export async function listFilesForUser(userId: string): Promise<FileEntry[]> {
+  const { rows } = await (await db()).query(
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, b.guild_name
+     FROM files f
+     JOIN bot_configs b ON b.guild_id = f.guild_id AND b.user_id = $1
+     WHERE f.deleted_at IS NULL
+     ORDER BY f.created_at DESC`,
+    [userId]
+  );
+  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; guild_name: string }>).map(
+    (r) => ({
+      ...(JSON.parse(r.manifest_json) as Manifest),
+      _serverName: r.guild_name || r.guild_id,
+      _guildId: r.guild_id,
+      _canDelete: r.owner_id === userId,
+    })
+  );
+}
+
+export interface FileRow {
+  id: string;
+  ownerId: string | null;
+  guildId: string | null;
+  manifestChannelId: string | null;
+  manifestMessageId: string | null;
+  deleted: boolean;
+  manifest: Manifest;
+}
+
+export async function getFileRow(fileId: string): Promise<FileRow | null> {
+  const { rows } = await (await db()).query(
+    `SELECT id, owner_id, guild_id, manifest_channel_id, manifest_message_id, deleted_at, manifest_json
+     FROM files WHERE id = $1`,
+    [fileId]
+  );
+  const r = rows[0] as {
+    id: string; owner_id: string | null; guild_id: string | null; manifest_channel_id: string | null;
+    manifest_message_id: string | null; deleted_at: string | null; manifest_json: string;
+  } | undefined;
+  if (!r) return null;
+  return {
+    id: r.id,
+    ownerId: r.owner_id,
+    guildId: r.guild_id,
+    manifestChannelId: r.manifest_channel_id,
+    manifestMessageId: r.manifest_message_id,
+    deleted: r.deleted_at !== null,
+    manifest: JSON.parse(r.manifest_json) as Manifest,
+  };
+}
+
+export async function markFileDeleted(fileId: string): Promise<void> {
+  await (await db()).query(`UPDATE files SET deleted_at = $1 WHERE id = $2`, [new Date().toISOString(), fileId]);
+  await (await db()).query(`DELETE FROM upload_state WHERE file_id = $1`, [fileId]);
 }
 
 export async function getFileManifest(fileId: string): Promise<Manifest | null> {
   const { rows } = await (await db()).query(
-    `SELECT manifest_json FROM files WHERE id = $1`,
+    `SELECT manifest_json FROM files WHERE id = $1 AND deleted_at IS NULL`,
     [fileId]
   );
   const row = rows[0] as { manifest_json: string } | undefined;

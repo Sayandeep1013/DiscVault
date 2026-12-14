@@ -52,22 +52,29 @@ export async function POST(req: NextRequest) {
     chunks: chunkMetas,
   });
 
+  // Post the manifest to Discord first so its message ID can be stored (used to
+  // delete it later). Non-fatal: the DB copy is enough to list and download.
+  const { config, userId } = resolved;
+  let manifestMessageId: string | null = null;
   try {
-    await saveFile(manifest);
+    const rest = createDiscordClient({ botToken: config.botToken });
+    const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2), "utf-8");
+    const posted = await uploadChunk(rest, config.manifestChannelId, `${fileId}.manifest.json`, manifestBuf);
+    manifestMessageId = posted.messageId;
+  } catch (err) {
+    console.error("manifest post failed:", err);
+  }
+
+  try {
+    await saveFile(manifest, {
+      ownerId: userId,
+      guildId: config.guildId,
+      manifestChannelId: config.manifestChannelId,
+      manifestMessageId,
+    });
   } catch (err) {
     console.error("saveFile failed:", err);
     return NextResponse.json({ error: "Database error saving manifest" }, { status: 500 });
-  }
-
-  // Post manifest JSON to Discord manifests channel
-  try {
-    const { config } = resolved;
-    const rest = createDiscordClient({ botToken: config.botToken });
-    const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2), "utf-8");
-    await uploadChunk(rest, config.manifestChannelId, `${fileId}.manifest.json`, manifestBuf);
-  } catch (err) {
-    console.error("manifest post failed:", err);
-    // Non-fatal — manifest is saved in DB, file is recoverable
   }
 
   return NextResponse.json({ ok: true, fileId });
