@@ -10,6 +10,6 @@ export default defineConfig({
     environment: "node",
     // Node workers only, two at most (keeps CI and any local run light)
     pool: "forks",
-    poolOptions: { forks: { maxForks: 2 } },
+    poolOptions: { forks: { minForks: 1, maxForks: 2 } },
   },
 });
