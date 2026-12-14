@@ -2,10 +2,28 @@ import { REST } from "@discordjs/rest";
 
 export interface DiscordClientConfig {
   botToken: string;
+  /**
+   * Longest rate-limit wait to sit out before failing the request instead.
+   * Default 15 s, so a web request never hangs for minutes when Discord (or its
+   * Cloudflare edge) throttles us. The CLI passes Infinity to keep waiting.
+   */
+  maxRateLimitWaitMs?: number;
 }
 
 export function createDiscordClient(config: DiscordClientConfig): REST {
-  return new REST({ version: "10" }).setToken(config.botToken);
+  const maxWait = config.maxRateLimitWaitMs ?? 15_000;
+  const rest = new REST({
+    version: "10",
+    timeout: 30_000,
+    rejectOnRateLimit: (info) => info.retryAfter > maxWait,
+  });
+  rest.on("rateLimited", (info) => {
+    console.warn(
+      `[discord] rate limited: ${info.method} ${info.route} retry in ${Math.round(info.retryAfter / 1000)}s` +
+        ` (global=${info.global}, scope=${info.scope})`
+    );
+  });
+  return rest.setToken(config.botToken);
 }
 
 export class RateLimitError extends Error {

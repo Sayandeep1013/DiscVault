@@ -20,7 +20,7 @@ const CONCURRENCY = 4;
 export async function runDownload(fileId: string, opts: DownloadOptions): Promise<void> {
   const config = await loadConfig();
   const db = await openDb(DB_PATH);
-  const rest = createDiscordClient({ botToken: config.botToken });
+  const rest = createDiscordClient({ botToken: config.botToken, maxRateLimitWaitMs: Infinity });
 
   // Load manifest: local first, then Discord manifests channel
   let manifest: Manifest | null = null;

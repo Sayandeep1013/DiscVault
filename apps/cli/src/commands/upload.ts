@@ -34,7 +34,7 @@ const getConcurrency = (channelCount: number) => Math.min(channelCount * 4, 40);
 export async function runUpload(filePath: string, opts: UploadOptions): Promise<void> {
   const config = await loadConfig();
   const db = await openDb(DB_PATH);
-  const rest = createDiscordClient({ botToken: config.botToken });
+  const rest = createDiscordClient({ botToken: config.botToken, maxRateLimitWaitMs: Infinity });
 
   await stat(filePath); // throws if file not found
   const filename = basename(filePath);
