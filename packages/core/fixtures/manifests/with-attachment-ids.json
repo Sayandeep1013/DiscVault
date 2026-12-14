@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "fileId": "vv_newExampl",
+  "title": "Report final.pdf",
+  "originalFilename": "Report final.pdf",
+  "size": 9437185,
+  "mimeType": "application/pdf",
+  "chunkSize": 9437184,
+  "totalChunks": 2,
+  "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "createdAt": "2026-12-14T13:00:00.000Z",
+  "chunks": [
+    { "index": 0, "discordGuildId": "1506970008591532052", "discordChannelId": "1582013701974794354", "discordMessageId": "1582014009073209425", "attachmentName": "vv_newExampl.part000000.bin", "chunkSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "attachmentId": "1582014009400000001" },
+    { "index": 1, "discordGuildId": "1506970008591532052", "discordChannelId": "1582013701974794354", "discordMessageId": "1582014091621441598", "attachmentName": "vv_newExampl.part000001.bin", "chunkSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "attachmentId": "1582014091900000002" }
+  ]
+}

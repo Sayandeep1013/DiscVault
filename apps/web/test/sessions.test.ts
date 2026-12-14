@@ -1,0 +1,52 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+
+// Record every SQL call instead of talking to Postgres.
+const calls: Array<{ sql: string; params: unknown[] }> = [];
+vi.mock("pg", () => {
+  class Pool {
+    on() {}
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      return { rows: [] };
+    }
+  }
+  return { Pool };
+});
+
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+beforeEach(() => {
+  process.env.DATABASE_URL = "postgres://test/test";
+  calls.length = 0;
+  vi.resetModules(); // fresh db module, so start-up migrations run in every test
+});
+
+describe("sessions are stored hashed", () => {
+  it("createSession writes the hash, never the token", async () => {
+    const { createSession } = await import("@/lib/db");
+    await createSession("plain-token-abc", "user-1", "desktop");
+    const insert = calls.find((c) => c.sql.includes("INSERT INTO sessions"))!;
+    expect(insert.params[0]).toBe(sha("plain-token-abc"));
+    expect(JSON.stringify(insert.params)).not.toContain("plain-token-abc");
+    expect(insert.params[3]).toBe("desktop");
+  });
+
+  it("lookup and delete use the hash", async () => {
+    const { getUserBySession, deleteSession } = await import("@/lib/db");
+    await getUserBySession("plain-token-abc");
+    await deleteSession("plain-token-abc");
+    const lookup = calls.find((c) => c.sql.includes("FROM sessions s"))!;
+    const del = calls.find((c) => c.sql.includes("DELETE FROM sessions"))!;
+    expect(lookup.params[0]).toBe(sha("plain-token-abc"));
+    expect(del.params[0]).toBe(sha("plain-token-abc"));
+  });
+
+  it("the one-time migration only touches unhashed rows", async () => {
+    const { getUserBySession } = await import("@/lib/db");
+    await getUserBySession("x");
+    const migration = calls.find((c) => c.sql.includes("UPDATE sessions"));
+    expect(migration?.sql).toMatch(/WHERE hashed = false/);
+    expect(migration?.sql).toMatch(/sha256/);
+  });
+});

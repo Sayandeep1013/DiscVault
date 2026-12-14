@@ -5,6 +5,12 @@ export interface ChunkMeta {
   discordMessageId: string;
   attachmentName: string;
   chunkSha256: string;
+  /**
+   * Discord's id for the piece's attachment. Lets a download link be rebuilt and
+   * refreshed even if the webhook or bot that posted it is gone. Optional: older
+   * manifests don't have it.
+   */
+  attachmentId?: string;
 }
 
 export interface Manifest {

@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
       messageId: result.messageId,
       channelId: result.channelId,
       guildId: config.guildId,
+      attachmentId: result.attachmentId,
     });
   } catch (err) {
     console.error(`Chunk ${chunkIndex} upload failed:`, err);

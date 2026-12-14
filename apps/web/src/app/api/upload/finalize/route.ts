@@ -23,6 +23,7 @@ export async function POST(req: NextRequest) {
       channelId: string;
       guildId: string;
       chunkSha256: string;
+      attachmentId?: string;
     }>;
   };
 
@@ -38,6 +39,7 @@ export async function POST(req: NextRequest) {
     discordMessageId: c.messageId,
     attachmentName: `${fileId}.part${String(c.index).padStart(6, "0")}.bin`,
     chunkSha256: c.chunkSha256,
+    ...(typeof c.attachmentId === "string" && /^\d{1,25}$/.test(c.attachmentId) ? { attachmentId: c.attachmentId } : {}),
   }));
 
   const manifest = createManifest({

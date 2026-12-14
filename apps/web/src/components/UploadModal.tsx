@@ -12,6 +12,7 @@ interface UploadedChunkInfo {
   channelId: string;
   guildId: string;
   chunkSha256: string;
+  attachmentId?: string;
 }
 
 interface FileUploadJob {
@@ -94,7 +95,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
             const err = await res.json().catch(() => ({})) as { error?: string };
             throw new Error(err.error ?? `Chunk ${i} upload failed (HTTP ${res.status})`);
           }
-          const data = await res.json() as { messageId: string; channelId: string; guildId: string };
+          const data = await res.json() as { messageId: string; channelId: string; guildId: string; attachmentId?: string };
           uploadedChunks.push({ index: i, ...data, chunkSha256 });
           bytesDone += end - start;
           updateJob(job.id, { chunk: uploadedChunks.length, total: totalChunks, bytes: bytesDone });

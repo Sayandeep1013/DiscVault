@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "fileId": "vv_cliExampl",
+  "title": "holiday.mp4",
+  "originalFilename": "holiday.mp4",
+  "size": 12582912,
+  "mimeType": "video/mp4",
+  "chunkSize": 9437184,
+  "totalChunks": 2,
+  "fileSha256": "6f1d6c2a0c5e0f8f0b9a1d5e2b7c4a3f9e8d7c6b5a49382716051f2e3d4c5b6a",
+  "createdAt": "2026-05-22T12:08:41.000Z",
+  "chunks": [
+    { "index": 0, "discordGuildId": "1506970008591532052", "discordChannelId": "1506971886016397333", "discordMessageId": "1507300000000000001", "attachmentName": "vv_cliExampl.part000000.bin", "chunkSha256": "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9" },
+    { "index": 1, "discordGuildId": "1506970008591532052", "discordChannelId": "1506971977360080948", "discordMessageId": "1507300000000000002", "attachmentName": "vv_cliExampl.part000001.bin", "chunkSha256": "f9e8d7c6b5a4938271605f4e3d2c1b0af9e8d7c6b5a4938271605f4e3d2c1b0a" }
+  ]
+}

@@ -1,6 +1,7 @@
 import { Pool } from "pg";
 import type { Manifest } from "@discvault/core";
 import { decryptToken } from "./crypto";
+import { hashToken } from "./token-hash";
 import type { DiscVaultConfig } from "./config";
 
 export interface BotConfig {
@@ -139,7 +140,14 @@ async function db(): Promise<Pool> {
       ALTER TABLE files ADD COLUMN IF NOT EXISTS manifest_message_id TEXT;
       ALTER TABLE files ADD COLUMN IF NOT EXISTS deleted_at TEXT;
       CREATE INDEX IF NOT EXISTS files_guild_idx ON files (guild_id);
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS hashed BOOLEAN NOT NULL DEFAULT false;
     `));
+    // Sessions used to be stored in plain text. Hash those rows in place, once;
+    // rows written since are marked hashed and are left alone.
+    await withRetry(() => pool().query(
+      `UPDATE sessions SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex'), hashed = true
+       WHERE hashed = false`
+    ));
     // Backfill the server of files saved before guild_id existed. Kept apart so a
     // bad legacy row can never stop the app from starting.
     try {
@@ -166,12 +174,14 @@ export async function upsertUser(id: string, username: string, avatar: string | 
   );
 }
 
-export async function createSession(token: string, userId: string, source: "web" | "cli" = "web"): Promise<void> {
-  const days = source === "cli" ? 90 : 7;
+export type SessionSource = "web" | "cli" | "desktop";
+
+export async function createSession(token: string, userId: string, source: SessionSource = "web"): Promise<void> {
+  const days = source === "web" ? 7 : 90;
   const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
   await (await db()).query(
-    `INSERT INTO sessions (token, user_id, expires_at, source) VALUES ($1, $2, $3, $4)`,
-    [token, userId, expiresAt, source]
+    `INSERT INTO sessions (token, user_id, expires_at, source, hashed) VALUES ($1, $2, $3, $4, true)`,
+    [hashToken(token), userId, expiresAt, source]
   );
 }
 
@@ -182,13 +192,13 @@ export async function getUserBySession(
     `SELECT u.id AS user_id, u.username, u.avatar
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token = $1 AND s.expires_at > $2`,
-    [token, new Date().toISOString()]
+    [hashToken(token), new Date().toISOString()]
   );
   return (rows[0] as { user_id: string; username: string; avatar: string | null } | undefined) ?? null;
 }
 
 export async function deleteSession(token: string): Promise<void> {
-  await (await db()).query(`DELETE FROM sessions WHERE token = $1`, [token]);
+  await (await db()).query(`DELETE FROM sessions WHERE token = $1`, [hashToken(token)]);
 }
 
 // ── Bot config ─────────────────────────────────────────────────────────────────

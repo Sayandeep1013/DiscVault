@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "fileId": "vv_webExampl",
+  "title": "photo.jpg",
+  "originalFilename": "photo.jpg",
+  "size": 281600,
+  "mimeType": "image/jpeg",
+  "chunkSize": 9437184,
+  "totalChunks": 1,
+  "fileSha256": "",
+  "createdAt": "2026-08-18T09:30:00.000Z",
+  "chunks": [
+    { "index": 0, "discordGuildId": "1506970008591532052", "discordChannelId": "1506971886016397333", "discordMessageId": "1507300000000000010", "attachmentName": "vv_webExampl.part000000.bin", "chunkSha256": "1111111111111111111111111111111111111111111111111111111111111111" }
+  ]
+}
