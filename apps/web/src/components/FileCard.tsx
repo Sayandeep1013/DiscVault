@@ -15,6 +15,7 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
   const [downloading, setDownloading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const remove = async () => {
     if (!window.confirm(`Delete "${manifest.title}"? It is removed from Discord too. This cannot be undone.`)) return;
@@ -42,8 +43,22 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
   // Use a plain anchor click — the browser handles the download natively,
   // streams directly to disk, shows its own progress in the download tray.
   // This avoids loading the entire file into JS memory (which crashes for large files).
-  const download = () => {
+  const download = async () => {
     setDownloading(true);
+    setDownloadError(null);
+    // Ask first: when Discord can't hand over the pieces, say why here instead
+    // of leaving a failed download in the browser's tray.
+    try {
+      const res = await fetch(`/api/download/${encodeURIComponent(manifest.fileId)}?check=1`);
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : String(err));
+      setDownloading(false);
+      return;
+    }
     const a = document.createElement("a");
     a.href = `/api/download/${manifest.fileId}`;
     // filename* in Content-Disposition handles the real name; this is a fallback
@@ -112,6 +127,7 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
           </button>
         )}
       </div>
+      {downloadError && <p className="text-xs text-red-400">Could not download: {downloadError}</p>}
       {deleteError && <p className="text-xs text-red-400">Could not delete: {deleteError}</p>}
     </article>
   );

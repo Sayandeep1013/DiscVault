@@ -31,6 +31,19 @@ export class DiscordBusyError extends Error {
   }
 }
 
+/**
+ * The bot client (@discordjs/rest) gave up on a request because Discord asked it
+ * to wait longer than a web request may (its RateLimitError, `retryAfter` in
+ * ms). Null for any other error.
+ */
+export function busyFromRateLimit(err: unknown): DiscordBusyError | null {
+  if (!err || typeof err !== "object") return null;
+  const e = err as { retryAfter?: unknown; scope?: unknown; name?: unknown };
+  const rateLimited =
+    typeof e.retryAfter === "number" && (typeof e.scope === "string" || String(e.name).startsWith("RateLimitError"));
+  return rateLimited ? new DiscordBusyError(Math.ceil((e.retryAfter as number) / 1000)) : null;
+}
+
 /** Throws DiscordBusyError for a 429, reading the wait from the header or the JSON body. */
 export async function throwIfBusy(res: Response): Promise<void> {
   if (res.status !== 429) return;

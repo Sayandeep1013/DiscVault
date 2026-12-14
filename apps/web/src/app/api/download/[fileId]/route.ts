@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { getAllBotConfigs, getFileRow, botConfigToDiscVaultConfig, userHasGuild, type FileRow } from "@/lib/db";
 import { PieceError, pieceUrl, reach, type Message, type Reach } from "@/lib/file-pieces";
+import { DiscordBusyError } from "@/lib/discord-http";
+import { busyMessage } from "@/lib/messages";
 import { redact } from "@/lib/webhook";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { parseManifest, hashBuffer } from "@discvault/core";
@@ -107,6 +109,20 @@ export async function GET(
 
   const m = manifest;
   const r = via;
+  const chunks = m.chunks as ChunkMeta[];
+
+  // Reach the first piece before answering, so a refusal (Discord busy, the
+  // webhook gone) is a message, not a download that breaks off. `?check=1`
+  // stops here: the library asks first, then starts the real download.
+  let firstUrl: string | null = null;
+  if (chunks.length > 0) {
+    try {
+      firstUrl = await pieceUrl(r, chunks[0]!);
+    } catch (err) {
+      return pieceFailure(fileId, err);
+    }
+  }
+  if (req.nextUrl.searchParams.has("check")) return NextResponse.json({ ok: true });
 
   // Stream chunks one by one directly to the browser.
   // This keeps server RAM usage at ~1 chunk (9 MB) at a time regardless of file size.
@@ -114,9 +130,9 @@ export async function GET(
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
-        for (const chunk of m.chunks as ChunkMeta[]) {
-          // A fresh link right before use: links expire
-          const url = await pieceUrl(r, chunk);
+        for (const [i, chunk] of chunks.entries()) {
+          // A fresh link right before use: links expire (the first was just fetched)
+          const url = i === 0 && firstUrl ? firstUrl : await pieceUrl(r, chunk);
           const res = await fetch(url);
           if (!res.ok) throw new Error(`HTTP ${res.status} fetching chunk ${chunk.index}`);
 
@@ -154,4 +170,14 @@ export async function GET(
       "X-Accel-Buffering": "no",
     },
   });
+}
+
+/** The answer when a file's pieces can't be reached on Discord right now. */
+function pieceFailure(fileId: string, err: unknown): NextResponse {
+  if (err instanceof DiscordBusyError) {
+    return NextResponse.json({ error: busyMessage(err.waitMinutes === null ? null : String(err.waitMinutes)) }, { status: 503 });
+  }
+  if (err instanceof PieceError) return NextResponse.json({ error: err.message }, { status: err.status });
+  console.error(`[download] ${fileId}: first piece unreachable:`, redact(err instanceof Error ? err.message : String(err)));
+  return NextResponse.json({ error: "Couldn't reach this file's pieces on Discord. Try again." }, { status: 502 });
 }
