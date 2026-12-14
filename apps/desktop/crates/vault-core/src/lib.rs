@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod browser;
+pub mod delete;
 pub mod download;
 pub mod hash;
 pub mod manifest;

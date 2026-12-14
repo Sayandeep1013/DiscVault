@@ -23,6 +23,8 @@ pub struct Posts(pub Arc<Mutex<Vec<(String, Vec<u8>, String)>>>); // (filename, 
 pub struct Cdn {
     pub damaged: Arc<Mutex<HashSet<String>>>,
     pub fetches: Arc<Mutex<Vec<String>>>,
+    /// Every DELETE, by message id (repeats included).
+    pub deletes: Arc<Mutex<Vec<String>>>,
 }
 
 impl Posts {
@@ -50,6 +52,18 @@ struct FakeDiscord {
 impl Respond for FakeDiscord {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let path = req.url.path().to_owned();
+        if req.method.as_str() == "DELETE" {
+            let mid = path.rsplit('/').next().unwrap_or("").to_owned();
+            let mut deletes = self.cdn.deletes.lock().unwrap();
+            let known = self.posts.0.lock().unwrap().iter().any(|p| p.2 == mid);
+            let first = !deletes.contains(&mid);
+            deletes.push(mid);
+            return if known && first {
+                ResponseTemplate::new(204)
+            } else {
+                ResponseTemplate::new(404).set_body_json(json!({"code": 10008, "message": "Unknown Message"}))
+            };
+        }
         if req.method.as_str() == "GET" {
             let posts = self.posts.0.lock().unwrap();
             if let Some(mid) = path.strip_prefix("/cdn/") {

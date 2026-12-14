@@ -138,11 +138,7 @@ impl DownloadEngine {
 
         // keep whole pieces already written; re-hash them for the file check
         let have = file.metadata().await.map_err(write_err)?.len();
-        let mut start = if m.chunk_size == 0 {
-            0
-        } else {
-            (have / m.chunk_size) as u32
-        };
+        let mut start = have.checked_div(m.chunk_size).unwrap_or(0) as u32;
         start = start.min(m.total_chunks);
         let kept = (u64::from(start) * m.chunk_size).min(m.size);
         file.set_len(kept).await.map_err(write_err)?;
