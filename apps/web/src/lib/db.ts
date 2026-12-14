@@ -280,6 +280,15 @@ export async function saveFile(manifest: Manifest): Promise<void> {
   );
 }
 
+export async function getFileManifest(fileId: string): Promise<Manifest | null> {
+  const { rows } = await (await db()).query(
+    `SELECT manifest_json FROM files WHERE id = $1`,
+    [fileId]
+  );
+  const row = rows[0] as { manifest_json: string } | undefined;
+  return row ? (JSON.parse(row.manifest_json) as Manifest) : null;
+}
+
 export async function initUploadState(fileId: string, totalChunks: number): Promise<void> {
   if (totalChunks === 0) return;
   const pg = await db();

@@ -1,5 +1,3 @@
-import type { DiscVaultConfig } from "./config";
-
 const PREFIX = "DISCVAULT:";
 
 // Server config (shareable — contains channel IDs but NO bot token)
@@ -10,7 +8,7 @@ export interface ServerConfig {
 }
 
 // Generate an invite code that shares channel config only — each friend brings their own bot token
-export function encodeInvite(config: DiscVaultConfig): string {
+export function encodeInvite(config: ServerConfig): string {
   const serverConfig: ServerConfig = {
     guildId: config.guildId,
     vaultChannelIds: config.vaultChannelIds,

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveConfig } from "@/lib/config-resolver";
+import { getAuthContext } from "@/lib/auth";
+import { getAllBotConfigs, getFileManifest, botConfigToDiscVaultConfig, type BotConfig } from "@/lib/db";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { parseManifest, hashBuffer } from "@discvault/core";
 import type { ChunkMeta, Manifest } from "@discvault/core";
@@ -40,26 +41,54 @@ async function findManifest(
 }
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ fileId: string }> }
 ) {
   const { fileId } = await params;
-  const resolved = await resolveConfig(_req);
-  if (!resolved) return NextResponse.json({ error: "Not configured" }, { status: 404 });
-  const { config } = resolved;
+  const ctx = await getAuthContext(req);
+  if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const rest = createDiscordClient({ botToken: config.botToken });
+  const configs = await getAllBotConfigs(ctx.userId);
+  if (configs.length === 0) return NextResponse.json({ error: "Not configured" }, { status: 404 });
 
-  let manifest: Manifest | null;
+  // 1. Manifest from the DB (fast), served by whichever of the user's servers holds the chunks.
+  let manifest: Manifest | null = null;
+  let botConfig: BotConfig | undefined;
   try {
-    manifest = await findManifest(rest, config.manifestChannelId, fileId);
+    const fromDb = await getFileManifest(fileId);
+    const guildId = fromDb?.chunks[0]?.discordGuildId;
+    const match = configs.find((c) => c.guildId === guildId);
+    if (fromDb && match) {
+      manifest = parseManifest(fromDb);
+      botConfig = match;
+    }
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    console.error(`[download] DB manifest lookup failed for ${fileId}:`, err);
   }
 
+  // 2. Fallback: scan each server's manifests channel on Discord.
   if (!manifest) {
+    for (const cfg of configs) {
+      try {
+        const { botToken } = await botConfigToDiscVaultConfig(cfg);
+        const found = await findManifest(createDiscordClient({ botToken }), cfg.manifestChannelId, fileId);
+        if (found) {
+          manifest = found;
+          botConfig = cfg;
+          break;
+        }
+      } catch (err) {
+        console.error(`[download] manifest scan failed on ${cfg.guildName || cfg.guildId}:`, err);
+      }
+    }
+  }
+
+  if (!manifest || !botConfig) {
     return NextResponse.json({ error: "File not found" }, { status: 404 });
   }
+
+  const { botToken } = await botConfigToDiscVaultConfig(botConfig);
+  const rest = createDiscordClient({ botToken });
 
   const m = manifest;
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { exchangeCode, getDiscordUser } from "@/lib/discord-oauth";
-import { parseState, generateSessionToken } from "@/lib/auth";
+import { generateSessionToken } from "@/lib/auth";
 import { upsertUser, createSession, getBotConfig } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
@@ -15,14 +15,6 @@ export async function GET(req: NextRequest) {
   if (!code || !stateParam) return NextResponse.redirect(`${appUrl}/login?error=missing_params`);
   if (!storedState || stateParam !== storedState) return NextResponse.redirect(`${appUrl}/login?error=invalid_state`);
 
-  let cliPort: number | undefined;
-  try {
-    const parsed = parseState(stateParam);
-    if (typeof parsed["cliPort"] === "number") cliPort = parsed["cliPort"];
-  } catch {
-    return NextResponse.redirect(`${appUrl}/login?error=invalid_state`);
-  }
-
   try {
     const accessToken = await exchangeCode(code);
     const discordUser = await getDiscordUser(accessToken);
@@ -30,25 +22,10 @@ export async function GET(req: NextRequest) {
     await upsertUser(discordUser.id, discordUser.username, discordUser.avatar);
 
     const sessionToken = generateSessionToken();
-    const source = cliPort ? "cli" : "web";
-    await createSession(sessionToken, discordUser.id, source);
+    await createSession(sessionToken, discordUser.id, "web");
 
     const botConfig = await getBotConfig(discordUser.id);
     const isFirstLogin = !botConfig;
-
-    if (cliPort) {
-      try {
-        await fetch(`http://localhost:${cliPort}/token`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: sessionToken, username: discordUser.username }),
-        });
-      } catch { /* CLI server may already be closed */ }
-
-      const res = NextResponse.redirect(`${appUrl}/auth/cli-success`);
-      res.cookies.delete("dv_oauth_state");
-      return res;
-    }
 
     // Web flow — 200 + JS redirect so cookie is stored before navigation
     const redirectTo = isFirstLogin ? `${appUrl}/setup` : `${appUrl}/`;
