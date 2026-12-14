@@ -201,6 +201,21 @@ pub enum Status {
     Problem(String),
 }
 
+/// A newer DiscVault, for an app installed with Setup (plan R3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AppUpdate {
+    /// Nothing known yet, or this copy wasn't installed with Setup.
+    #[default]
+    Idle,
+    Checking,
+    /// Downloading the new version, percent done.
+    Downloading(u8),
+    /// Downloaded: it installs the next time DiscVault starts, or now with a restart.
+    Ready(String),
+    /// The restart that installs it is starting: the window closes.
+    Restarting,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Model {
     pub gate: Gate,
@@ -220,6 +235,7 @@ pub struct Model {
     pub quit_prompt: Option<usize>,
     /// Files are being dragged over the window.
     pub dropping: bool,
+    pub update: AppUpdate,
 }
 
 impl Default for Gate {
@@ -284,6 +300,7 @@ pub enum Action {
     ChangeChannel,
     SignOut,
     CheckForUpdates,
+    RestartToUpdate,
     QuitAnyway,
     KeepRunning,
 }

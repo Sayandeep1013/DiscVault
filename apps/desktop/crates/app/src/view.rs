@@ -8,7 +8,7 @@ use eframe::egui::{
 
 use crate::{
     model::{
-        human_size, time_left, type_tag, Action, Direction, FileRow, Gate, Kind, Model, Page, Status, Step,
+        human_size, time_left, type_tag, Action, AppUpdate, Direction, FileRow, Gate, Kind, Model, Page, Status, Step,
         TransferRow, TransferState,
     },
     motion::{self, mix},
@@ -1217,14 +1217,48 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
             muted(ui, p, "Transfers stop. Your files stay in your Discord channel.");
         });
         section(ui, p, "About", |ui| {
+            let busy = m.active_transfers() > 0;
             ui.horizontal(|ui| {
                 text(ui, format!("DiscVault {}", m.version), p.body(15.0), p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, p, "Check for updates", Tone::Quiet).clicked() {
-                        out.push(Action::CheckForUpdates);
-                    }
-                });
+                let offer = match &m.update {
+                    AppUpdate::Ready(_) if !busy => Some(("Restart to update", Tone::Primary, Action::RestartToUpdate)),
+                    AppUpdate::Idle => Some(("Check for updates", Tone::Quiet, Action::CheckForUpdates)),
+                    _ => None,
+                };
+                if let Some((label, tone, action)) = offer {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, p, label, tone).clicked() {
+                            out.push(action);
+                        }
+                    });
+                }
             });
+            match &m.update {
+                AppUpdate::Idle => {}
+                AppUpdate::Checking => {
+                    muted(ui, p, "Checking for a new version…");
+                }
+                AppUpdate::Downloading(percent) => {
+                    muted(ui, p, format!("Downloading the new version: {percent}%"));
+                }
+                AppUpdate::Ready(version) if busy => {
+                    muted(
+                        ui,
+                        p,
+                        format!("DiscVault {version} is ready. It installs when your transfers finish and you restart DiscVault."),
+                    );
+                }
+                AppUpdate::Ready(version) => {
+                    muted(
+                        ui,
+                        p,
+                        format!("DiscVault {version} is ready. It installs the next time you open DiscVault, or now."),
+                    );
+                }
+                AppUpdate::Restarting => {
+                    muted(ui, p, "Installing the new version. DiscVault opens again in a moment.");
+                }
+            }
         });
     });
 }

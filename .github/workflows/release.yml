@@ -1,0 +1,113 @@
+name: Release
+
+# Push a tag vX.Y.Z (same as the workspace version in apps/desktop/Cargo.toml)
+# to publish DiscVault-win-Setup.exe and the update packages on GitHub Releases.
+# Installed copies find the new version there and update themselves (plan R3).
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: apps/desktop
+    shell: pwsh
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches the app version, release notes exist
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $line = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+          $version = $line.Matches[0].Groups[1].Value
+          if ($tag -ne $version) { throw "Tag v$tag doesn't match the app version $version in apps/desktop/Cargo.toml" }
+          $notes = "../../docs/desktop/release-notes/v$version.md"
+          if (-not (Test-Path $notes)) { throw "Missing $notes" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "NOTES=$((Resolve-Path $notes).Path)" >> $env:GITHUB_ENV
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+
+      - name: Release build
+        run: cargo build --release --locked -p discvault
+
+      - name: Size
+        run: |
+          $mb = [math]::Round((Get-Item target/release/DiscVault.exe).Length / 1MB, 2)
+          "DiscVault.exe: $mb MB (budget 15 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          if ($mb -gt 15) { throw "Exe is over the 15 MB budget" }
+
+      - name: Velopack CLI
+        run: |
+          dotnet tool install -g vpk
+          vpk -H | Select-Object -First 3
+
+      - name: Previous release (for small delta updates)
+        run: |
+          vpk download github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} --outputDir Releases
+          if ($LASTEXITCODE -ne 0) { "No earlier release to make a delta from"; $global:LASTEXITCODE = 0 }
+
+      - name: Pack
+        run: |
+          New-Item -ItemType Directory -Force publish | Out-Null
+          Copy-Item target/release/DiscVault.exe publish/
+          vpk pack `
+            --packId DiscVault `
+            --packVersion $env:VERSION `
+            --packDir publish `
+            --mainExe DiscVault.exe `
+            --packTitle DiscVault `
+            --packAuthors DiscVault `
+            --icon crates/app/assets/icon/discvault.ico `
+            --shortcuts StartMenuRoot `
+            --releaseNotes $env:NOTES `
+            --outputDir Releases
+          if ($LASTEXITCODE -ne 0) { throw "vpk pack failed" }
+          Get-ChildItem Releases | Format-Table Name, Length
+
+      - name: Publish on GitHub Releases
+        run: |
+          vpk upload github `
+            --repoUrl https://github.com/${{ github.repository }} `
+            --token ${{ secrets.GITHUB_TOKEN }} `
+            --outputDir Releases `
+            --publish `
+            --releaseName "DiscVault $env:VERSION" `
+            --tag v$env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "vpk upload failed" }
+
+      - name: Checksums and install guide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $files = Get-ChildItem Releases -File | Where-Object { $_.Name -like "DiscVault-win-*" }
+          $sums = $files | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+          $sums | Set-Content -Encoding utf8NoBOM SHA256SUMS.txt
+          $sums | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          $body = (Get-Content -Raw $env:NOTES) + "`n## SHA-256`n`n``````text`n" + ($sums -join "`n") + "`n```````n"
+          $body | Set-Content -Encoding utf8NoBOM notes-with-sums.md
+          gh release upload "v$env:VERSION" SHA256SUMS.txt --clobber --repo ${{ github.repository }}
+          gh release edit "v$env:VERSION" --notes-file notes-with-sums.md --repo ${{ github.repository }}

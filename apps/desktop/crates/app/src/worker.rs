@@ -27,9 +27,12 @@ use vault_core::{
 };
 
 use crate::{
-    model::{Account, Direction, FileRow, Gate, Status, Step, TransferRow, TransferState},
+    model::{Account, AppUpdate, Direction, FileRow, Gate, Status, Step, TransferRow, TransferState},
     platform, store,
 };
+
+/// Where Setup-installed copies look for new versions.
+const RELEASES_REPO: &str = "https://github.com/Sayandeep1013/DiscVault";
 
 /// What the window asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +61,8 @@ pub enum Cmd {
     CheckForUpdates {
         asked: bool,
     },
+    /// Install the downloaded version now: the window closes and DiscVault starts again.
+    RestartToUpdate,
 }
 
 /// What changed, for the window to show.
@@ -69,6 +74,7 @@ pub enum Event {
     Transfer(TransferRow),
     TransferGone(String),
     Status(Status),
+    Update(AppUpdate),
 }
 
 /// The window's end of the worker.
@@ -148,6 +154,17 @@ struct Hands {
     api: Arc<ApiClient>,
     state: Mutex<State>,
     deletes: tokio::sync::Mutex<Option<DeleteQueue>>,
+    /// A downloaded new version, waiting to be installed.
+    update: Mutex<Option<Downloaded>>,
+    /// A check or download is under way.
+    updating: AtomicBool,
+}
+
+/// A new version on disk and the installer's handle to it.
+#[derive(Clone)]
+struct Downloaded {
+    manager: velopack::UpdateManager,
+    asset: velopack::VelopackAsset,
 }
 
 impl Hands {
@@ -162,6 +179,8 @@ impl Hands {
                 ..Default::default()
             }),
             deletes: tokio::sync::Mutex::new(None),
+            update: Mutex::new(None),
+            updating: AtomicBool::new(false),
         }
     }
 
@@ -258,6 +277,7 @@ impl Hands {
             }
             Cmd::SignOut => self.sign_out().await,
             Cmd::CheckForUpdates { asked } => self.check_for_updates(asked).await,
+            Cmd::RestartToUpdate => self.restart_to_update().await,
         }
     }
 
@@ -1058,6 +1078,114 @@ impl Hands {
     // ------------------------------------------------------------ updates
 
     async fn check_for_updates(&self, asked: bool) {
+        if self.updating.swap(true, Ordering::SeqCst) {
+            return; // one check at a time
+        }
+        // Copies installed with Setup update themselves; any other copy (a
+        // developer build, the bare exe) is only told where to look.
+        let manager = tokio::task::spawn_blocking(|| {
+            velopack::UpdateManager::new(
+                velopack::sources::GithubSource::new(RELEASES_REPO, None, false),
+                None,
+                None,
+            )
+            .ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        match manager {
+            Some(manager) => self.update_installed(manager, asked).await,
+            None => self.check_release_page(asked).await,
+        }
+        self.updating.store(false, Ordering::SeqCst);
+    }
+
+    /// Check, then download in the background. It installs on the next start
+    /// (or now, with Restart to update).
+    async fn update_installed(&self, manager: velopack::UpdateManager, asked: bool) {
+        let current = manager.get_current_version_as_string();
+        let ready = self.update.lock().ok().and_then(|u| u.clone());
+        if let Some(ready) = ready {
+            self.send(Event::Update(AppUpdate::Ready(ready.asset.Version.clone())));
+            if asked {
+                self.note(format!(
+                    "DiscVault {} is ready. Restart to update.",
+                    ready.asset.Version
+                ));
+            }
+            return;
+        }
+        self.send(Event::Update(AppUpdate::Checking));
+        let check = {
+            let manager = manager.clone();
+            tokio::task::spawn_blocking(move || manager.check_for_updates()).await
+        };
+        let info = match check {
+            Ok(Ok(velopack::UpdateCheck::UpdateAvailable(info))) => info,
+            Ok(Ok(_)) => {
+                self.send(Event::Update(AppUpdate::Idle));
+                if asked {
+                    self.note(format!("DiscVault {current} is the newest version."));
+                }
+                return;
+            }
+            Ok(Err(e)) => {
+                self.send(Event::Update(AppUpdate::Idle));
+                if asked {
+                    self.problem(format!("Couldn't check for updates: {}", short_error(&e.to_string())));
+                }
+                return;
+            }
+            Err(_) => {
+                self.send(Event::Update(AppUpdate::Idle));
+                return;
+            }
+        };
+        let version = info.TargetFullRelease.Version.clone();
+        self.send(Event::Update(AppUpdate::Downloading(0)));
+        let (progress, percent) = mpsc::channel::<i16>();
+        let download = {
+            let manager = manager.clone();
+            let info = info.clone();
+            tokio::task::spawn_blocking(move || manager.download_updates(&info, Some(progress)))
+        };
+        let mut shown = 0u8;
+        while !download.is_finished() {
+            while let Ok(p) = percent.try_recv() {
+                let p = p.clamp(0, 100) as u8;
+                if p != shown {
+                    shown = p;
+                    self.send(Event::Update(AppUpdate::Downloading(p)));
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        match download.await {
+            Ok(Ok(())) => {
+                if let Ok(mut u) = self.update.lock() {
+                    *u = Some(Downloaded {
+                        manager,
+                        asset: info.TargetFullRelease.clone(),
+                    });
+                }
+                self.send(Event::Update(AppUpdate::Ready(version.clone())));
+                self.note(format!(
+                    "DiscVault {version} is ready. It installs the next time you open DiscVault, or now: Settings, Restart to update."
+                ));
+            }
+            Ok(Err(e)) => {
+                self.send(Event::Update(AppUpdate::Idle));
+                if asked {
+                    self.problem(format!("Couldn't download the update: {}", short_error(&e.to_string())));
+                }
+            }
+            Err(_) => self.send(Event::Update(AppUpdate::Idle)),
+        }
+    }
+
+    /// Not installed with Setup: say a newer version exists and where.
+    async fn check_release_page(&self, asked: bool) {
         let current = env!("CARGO_PKG_VERSION");
         match update::newer_release(update::GITHUB_API, update::REPO, current).await {
             Ok(Some(release)) => {
@@ -1075,6 +1203,38 @@ impl Hands {
             Err(_) => {}
         }
     }
+
+    /// Hands the downloaded version to the installer, which waits for this
+    /// window to close, installs it and starts DiscVault again.
+    async fn restart_to_update(&self) {
+        let Some(ready) = self.update.lock().ok().and_then(|u| u.clone()) else {
+            return;
+        };
+        let started = tokio::task::spawn_blocking(move || {
+            ready
+                .manager
+                .wait_exit_then_apply_updates(ready.asset.clone(), false, true, Vec::<String>::new())
+        })
+        .await;
+        match started {
+            Ok(Ok(())) => self.send(Event::Update(AppUpdate::Restarting)),
+            Ok(Err(e)) => self.problem(format!(
+                "Couldn't start the update ({}). It installs the next time you open DiscVault.",
+                short_error(&e.to_string())
+            )),
+            Err(_) => self.problem("Couldn't start the update. It installs the next time you open DiscVault."),
+        }
+    }
+}
+
+/// The first line of an installer error, kept short for the status bar.
+fn short_error(e: &str) -> String {
+    let line = e.lines().next().unwrap_or("unknown error").trim();
+    let mut out: String = line.chars().take(160).collect();
+    if line.chars().count() > 160 {
+        out.push('…');
+    }
+    out
 }
 
 /// Discord refused this one message for good; the queue parked its file.

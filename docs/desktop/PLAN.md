@@ -285,6 +285,8 @@ difference, and a deliberate change is re-baselined the same way.
 ### M7 Release
 - [ ] R1 GitHub Release: exe, SHA-256, user guide with the SmartScreen "More info → Run anyway" step until signing exists. *Check: link downloads, checksum matches.*
 - [ ] R2 Owner decisions in section 10 recorded here.
+- [ ] R3 Installer, Start menu and in-app updates (owner, 15 Dec 2026: "findable via search", "proper updates inside the app"). Velopack: `DiscVault-win-Setup.exe` installs per user (no admin), adds a Start menu entry and an uninstall entry; the app checks GitHub Releases once a day, downloads in the background, installs on the next start or with **Restart to update**. `release.yml` publishes on a `v*` tag. *Check: install from the release, found by Windows search; publish the next version; the installed app updates itself to it.*
+- [ ] R4 Limits (owner, 15 Dec 2026: "do limit testing too"). *Check: `limits` driver live: empty and 1-byte files, exactly one piece and one piece plus a byte, non-ASCII and long names, 25 files at once, one 1 GB file with peak memory; website 100 MB cap; every case cleaned up in Discord.*
 
 ## 8. Checker and reviewer
 

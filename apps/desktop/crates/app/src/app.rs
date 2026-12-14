@@ -10,7 +10,7 @@ use std::{
 use eframe::egui;
 
 use crate::{
-    model::{Action, Direction, Gate, Model, Page, Status, TransferState},
+    model::{Action, AppUpdate, Direction, Gate, Model, Page, Status, TransferState},
     platform,
     skin::{self, Skin},
     store::{self, Settings},
@@ -27,7 +27,12 @@ pub fn run() -> eframe::Result {
             .with_title("DiscVault")
             .with_inner_size([1040.0, 680.0])
             .with_min_inner_size([760.0, 520.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(std::sync::Arc::new(egui::IconData {
+                rgba: include_bytes!("../assets/icon/window-64.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            })),
         ..Default::default()
     };
     eframe::run_native(
@@ -118,6 +123,13 @@ impl Window {
             },
             Event::TransferGone(id) => m.transfers.retain(|t| t.id != id),
             Event::Status(s) => m.status = s,
+            Event::Update(u) => {
+                if u == AppUpdate::Restarting {
+                    // the installer waits for this window to close
+                    self.quitting = true;
+                }
+                m.update = u;
+            }
         }
     }
 
@@ -196,6 +208,7 @@ impl Window {
                 self.worker.send(Cmd::SignOut);
             }
             Action::CheckForUpdates => self.check_for_updates(true),
+            Action::RestartToUpdate => self.worker.send(Cmd::RestartToUpdate),
             Action::QuitAnyway => {
                 self.quitting = true;
                 self.model.quit_prompt = None;
@@ -265,6 +278,10 @@ impl eframe::App for Window {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.model.quit_prompt = Some(n);
             }
+        }
+
+        if self.model.update == AppUpdate::Restarting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         for action in view::draw(ui, &mut self.model) {
