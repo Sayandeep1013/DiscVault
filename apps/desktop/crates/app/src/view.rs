@@ -1220,19 +1220,18 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
             let busy = m.active_transfers() > 0;
             ui.horizontal(|ui| {
                 text(ui, format!("DiscVault {}", m.version), p.body(15.0), p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &m.update {
-                    AppUpdate::Ready(_) if !busy => {
-                        if button(ui, p, "Restart to update", Tone::Primary).clicked() {
-                            out.push(Action::RestartToUpdate);
+                let offer = match &m.update {
+                    AppUpdate::Ready(_) if !busy => Some(("Restart to update", Tone::Primary, Action::RestartToUpdate)),
+                    AppUpdate::Idle => Some(("Check for updates", Tone::Quiet, Action::CheckForUpdates)),
+                    _ => None,
+                };
+                if let Some((label, tone, action)) = offer {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, p, label, tone).clicked() {
+                            out.push(action);
                         }
-                    }
-                    AppUpdate::Idle => {
-                        if button(ui, p, "Check for updates", Tone::Quiet).clicked() {
-                            out.push(Action::CheckForUpdates);
-                        }
-                    }
-                    _ => {}
-                });
+                    });
+                }
             });
             match &m.update {
                 AppUpdate::Idle => {}
