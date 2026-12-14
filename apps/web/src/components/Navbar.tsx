@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { VaultMark } from "@/components/Blueprint";
 
 interface User {
   username: string;
@@ -32,48 +33,41 @@ export default function Navbar({ onUploadClick }: NavbarProps) {
   };
 
   return (
-    <nav className="relative z-20 border-b border-blueprint-border bg-blueprint-navy px-6 py-3 flex items-center justify-between">
-      {/* Logo */}
-      <Link href="/" className="flex items-center gap-3">
-        <div className="w-8 h-8 border border-blueprint-cyan flex items-center justify-center text-blueprint-cyan text-xs font-bold">
-          DV
-        </div>
-        <span className="text-blueprint-cyan font-bold tracking-widest text-sm uppercase">DiscVault</span>
-        <span className="text-blueprint-muted text-xs hidden sm:block">// file archive v0.1</span>
+    <nav className="relative z-20 border-b border-blueprint-border bg-blueprint-navy/80 backdrop-blur-[2px] px-5 sm:px-8 py-3 flex items-center justify-between gap-4">
+      <Link href="/" className="flex items-center gap-3 text-blueprint-cyan">
+        <VaultMark size={30} />
+        <span className="lettering text-2xl font-semibold leading-none">DiscVault</span>
       </Link>
 
-      {/* Actions */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 sm:gap-3">
         <button
           onClick={onUploadClick}
-          className="flex items-center gap-2 px-4 py-2 border border-blueprint-cyan text-blueprint-cyan text-xs uppercase tracking-widest hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors"
+          className="lettering px-4 py-2 text-sm font-semibold bg-blueprint-cyan text-blueprint-bg hover:bg-white transition-colors"
         >
-          <span>↑</span>
-          <span>Upload</span>
+          Upload files
         </button>
         <Link
           href="/settings"
-          className="flex items-center gap-2 px-3 py-2 border border-blueprint-border text-blueprint-muted text-xs uppercase tracking-widest hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
+          className="lettering px-3 py-2 text-sm border border-blueprint-border text-blueprint-cyanDim hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
         >
-          <span>⚙</span>
+          Settings
         </Link>
         {user ? (
-          <div className="flex items-center gap-2">
-            <span className="text-blueprint-cyanDim text-xs hidden sm:block">@{user.username}</span>
+          <div className="flex items-center gap-3">
+            <span className="text-blueprint-muted text-sm hidden md:block">@{user.username}</span>
             <button
-              onClick={logout}
-              className="px-3 py-2 border border-blueprint-border text-blueprint-muted text-xs hover:border-red-900 hover:text-red-400 transition-colors"
-              title="Sign out"
+              onClick={() => void logout()}
+              className="lettering px-3 py-2 text-sm text-blueprint-muted hover:text-blueprint-cyan transition-colors"
             >
-              ⏻
+              Sign out
             </button>
           </div>
         ) : (
           <Link
             href="/login"
-            className="px-3 py-2 border border-blueprint-border text-blueprint-muted text-xs uppercase tracking-widest hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
+            className="lettering px-3 py-2 text-sm border border-blueprint-border text-blueprint-cyanDim hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
           >
-            Login
+            Sign in
           </Link>
         )}
       </div>
