@@ -1,4 +1,4 @@
-const DISCORD_API = "https://discord.com/api/v10";
+import { discordFetch } from "./discord-http";
 
 export interface DiscordUser {
   id: string;
@@ -31,7 +31,7 @@ export async function exchangeCode(code: string): Promise<string> {
 }
 
 export async function exchangeCodeForGrant(code: string): Promise<{ accessToken: string; webhook: GrantedWebhook | null }> {
-  const res = await fetch(`${DISCORD_API}/oauth2/token`, {
+  const res = await discordFetch("/api/v10/oauth2/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -61,7 +61,7 @@ export async function exchangeCodeForGrant(code: string): Promise<{ accessToken:
 }
 
 export async function getDiscordUser(accessToken: string): Promise<DiscordUser> {
-  const res = await fetch(`${DISCORD_API}/users/@me`, {
+  const res = await discordFetch("/api/v10/users/@me", {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) throw new Error(`Discord user fetch failed: ${res.status}`);
