@@ -195,8 +195,9 @@ export default function LibraryPage() {
       {showUpload && (
         <UploadModal
           onClose={() => setShowUpload(false)}
-          onDone={() => {
-            setShowUpload(false);
+          onDone={(allOk) => {
+            // Keep the window open when something failed, so its message stays readable
+            if (allOk) setShowUpload(false);
             void fetchFiles(true);
           }}
         />

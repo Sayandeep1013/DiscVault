@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "@/lib/format";
+import { PIECE_SIZE, uploadSizeError } from "@/lib/upload-limits";
 
-const CHUNK_SIZE = 9 * 1024 * 1024; // 9 MB
+const CHUNK_SIZE = PIECE_SIZE; // 9 MB
 const PARALLEL_CHUNKS = 3;
 
 interface UploadedChunkInfo {
@@ -29,7 +30,8 @@ interface FileUploadJob {
 
 interface UploadModalProps {
   onClose: () => void;
-  onDone: () => void;
+  /** All uploads ended; `allOk` is false when any file failed or was refused. */
+  onDone: (allOk: boolean) => void;
 }
 
 let jobCounter = 0;
@@ -45,11 +47,22 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
   const [jobs, setJobs] = useState<FileUploadJob[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  // Uploads into a vault channel (no bot) go through our server: 100 MB per file.
+  // Unknown until /api/auth/me answers; the server refuses too-big files as well.
+  const limitRef = useRef<number | null>(null);
+  useEffect(() => {
+    fetch("/api/auth/me")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { uploadLimitBytes?: number | null } | null) => {
+        limitRef.current = typeof d?.uploadLimitBytes === "number" ? d.uploadLimitBytes : null;
+      })
+      .catch(() => {});
+  }, []);
 
   const updateJob = (id: string, patch: Partial<FileUploadJob>) =>
     setJobs((prev) => prev.map((j) => (j.id === id ? { ...j, ...patch } : j)));
 
-  const uploadOne = useCallback(async (job: FileUploadJob) => {
+  const uploadOne = useCallback(async (job: FileUploadJob): Promise<boolean> => {
     updateJob(job.id, { status: "uploading", startedAt: Date.now() });
 
     const file = job.file;
@@ -87,6 +100,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
               "Content-Type": "application/octet-stream",
               "x-file-id": fileId,
               "x-chunk-index": String(i),
+              "x-file-size": String(file.size),
               "x-filename": encodeURIComponent(file.name),
             },
             body: chunkBuf,
@@ -139,39 +153,48 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
       }
 
       updateJob(job.id, { status: "done", fileId, bytes: file.size });
+      return true;
     } catch (err) {
       updateJob(job.id, {
         status: "error",
         error: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }, []);
 
   const startAll = useCallback(
-    async (newJobs: FileUploadJob[]) => {
+    async (newJobs: FileUploadJob[], refused: number) => {
       setPhase("uploading");
       abortRef.current = new AbortController();
+      let ok = refused === 0;
       for (const job of newJobs) {
-        await uploadOne(job);
+        if (!(await uploadOne(job))) ok = false;
       }
       setPhase("allDone");
-      onDone();
+      onDone(ok);
     },
     [uploadOne, onDone]
   );
 
   const addFiles = (files: FileList | File[]) => {
     const arr = Array.from(files);
-    const newJobs: FileUploadJob[] = arr.map((f) => ({
-      id: String(++jobCounter),
-      file: f,
-      status: "queued",
-      chunk: 0,
-      total: 0,
-      bytes: 0,
-    }));
+    const newJobs: FileUploadJob[] = arr.map((f): FileUploadJob => {
+      const tooBig = uploadSizeError(f.size, limitRef.current);
+      return {
+        id: String(++jobCounter),
+        file: f,
+        status: tooBig ? "error" : "queued",
+        chunk: 0,
+        total: 0,
+        bytes: 0,
+        ...(tooBig ? { error: tooBig } : {}),
+      };
+    });
     setJobs((prev) => [...prev, ...newJobs]);
-    if (phase === "pick") void startAll(newJobs);
+    const queued = newJobs.filter((j) => j.status === "queued");
+    // Files refused for size stay listed with their message; nothing is sent for them
+    if (phase === "pick" && queued.length > 0) void startAll(queued, newJobs.length - queued.length);
   };
 
   const totalFiles = jobs.length;
