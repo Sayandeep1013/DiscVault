@@ -46,6 +46,8 @@ impl Posts {
 }
 
 struct FakeDiscord {
+    /// The server's real address (wiremock's request URLs omit the port).
+    origin: String,
     posts: Posts,
     cdn: Cdn,
     next: AtomicU64,
@@ -84,10 +86,9 @@ impl Respond for FakeDiscord {
             let Some(p) = posts.iter().find(|p| p.2 == mid) else {
                 return ResponseTemplate::new(404).set_body_json(json!({"code": 10008}));
             };
-            let origin = format!("{}://{}", req.url.scheme(), req.url.authority());
             return ResponseTemplate::new(200).set_body_json(json!({
                 "id": p.2,
-                "attachments": [{ "id": "1", "size": p.1.len(), "url": format!("{origin}/cdn/{}", p.2) }]
+                "attachments": [{ "id": "1", "size": p.1.len(), "url": format!("{}/cdn/{}", self.origin, p.2) }]
             }));
         }
         let (name, data) = file_part(req);
@@ -138,6 +139,7 @@ pub async fn fake_discord_with_cdn(delay: Duration) -> (MockServer, Posts, Cdn) 
     let cdn = Cdn::default();
     Mock::given(any())
         .respond_with(FakeDiscord {
+            origin: server.uri(),
             posts: posts.clone(),
             cdn: cdn.clone(),
             next: AtomicU64::new(0),
