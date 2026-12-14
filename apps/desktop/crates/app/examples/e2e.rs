@@ -293,6 +293,53 @@ fn run(source: PathBuf, downloads: PathBuf, keep_signed_in: bool) -> Result<(), 
         },
     )?;
 
+    // ---- cancel part way (plan 4.4): the row goes, nothing lands in the
+    // library, and the pieces already sent are removed from Discord
+    let before: Vec<String> = run.seen.files.iter().map(|f| f.id.clone()).collect();
+    run.seen.status.clear();
+    run.worker.send(Cmd::Upload(vec![source.clone()]));
+    let running = run.until(mins(5), |s| {
+        s.transfers.iter().find_map(|t| match t.state {
+            TransferState::Running { done, .. } if t.id.starts_with("up:") && done > 0 => Some(t.id.clone()),
+            _ => None,
+        })
+    });
+    let row = match running {
+        Ok(r) => r,
+        Err(e) => return step("cancel", Err(e)),
+    };
+    run.worker.send(Cmd::Cancel(row.clone()));
+    let del_row = row.replacen("up:", "del:", 1);
+    let mut cleaning = false;
+    let cancelled = run.until(mins(10), |s| {
+        if let Some(t) = s.transfers.iter().find(|t| t.id == del_row) {
+            cleaning = true;
+            return trouble(t).map(Err);
+        }
+        let up_gone = s.transfers.iter().all(|t| t.id != row);
+        let added = s.files.iter().any(|f| f.name == name && !before.contains(&f.id));
+        if added {
+            return Some(Err("the cancelled file is in the library".to_owned()));
+        }
+        (up_gone && (cleaning || s.status == "Quiet")).then_some(Ok(()))
+    });
+    step(
+        "cancel",
+        cancelled
+            .and_then(|r| r)
+            .map(|()| "row gone, not in the library".to_owned()),
+    )?;
+    let cleaned = run.until(mins(10), |s| {
+        if let Some(t) = s.transfers.iter().find(|t| t.id == del_row) {
+            return trouble(t).map(Err);
+        }
+        s.transfers.iter().all(|t| t.id != del_row).then_some(Ok(()))
+    });
+    step(
+        "cancel cleanup",
+        cleaned.and_then(|r| r).map(|()| "sent pieces removed".to_owned()),
+    )?;
+
     // ---- sign out (plan 4.8)
     if !keep_signed_in {
         run.worker.send(Cmd::SignOut);

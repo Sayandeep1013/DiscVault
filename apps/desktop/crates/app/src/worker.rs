@@ -136,6 +136,9 @@ struct State {
     /// Row id -> switches, while a transfer runs.
     running: HashMap<String, Arc<Control>>,
     deleting: bool,
+    /// Goes up each time the sign-in ends; work that started under an older
+    /// one doesn't write its results back.
+    epoch: u64,
 }
 
 struct Hands {
@@ -282,8 +285,22 @@ impl Hands {
             st.library = cache.files;
         }
         self.gate(Gate::Ready);
-        let waiting = jobs.len();
+        self.refresh().await;
+        // only this account's unfinished uploads; offline, the saved sign-in is
+        // the account that made them (sign-out and an ended sign-in forget them)
+        let me = self.state().user_id.clone();
+        let mut waiting = 0;
+        let mut finishing = Vec::new();
         for job in jobs {
+            let mine = match (&me, &job.owner) {
+                (Some(me), Some(owner)) => me == owner,
+                (None, _) => true,
+                (Some(_), None) => job.done.is_empty(),
+            };
+            if !mine {
+                upload::forget_job(&store::transfers_dir(&self.dir), &job.file_id).await;
+                continue;
+            }
             let row = format!("up:{}", job.file_id);
             let done = done_bytes(&job);
             self.row(
@@ -293,9 +310,18 @@ impl Hands {
                 Direction::Up,
                 TransferState::Paused { done },
             );
+            if job.is_posted() {
+                // plan 5: only saving to the library is left; retried by itself
+                finishing.push(job.file_id.clone());
+            } else {
+                waiting += 1;
+            }
             self.state().uploads.insert(job.file_id.clone(), job);
         }
-        self.refresh().await;
+        for id in finishing {
+            let me = self.clone();
+            tokio::spawn(async move { me.run_upload(id).await });
+        }
         match waiting {
             0 => {}
             1 => self.note("1 upload was interrupted. Resume it in Transfers."),
@@ -382,10 +408,15 @@ impl Hands {
             let files = self.api.library(&s).await?;
             Ok::<_, ApiError>((me, vault, files))
         };
-        let (me, vault, mut files) = match fresh.await {
+        let epoch = self.state().epoch;
+        let fresh = fresh.await;
+        if self.state().epoch != epoch {
+            return;
+        }
+        let (me, vault, mut files) = match fresh {
             Ok(all) => all,
             Err(ApiError::SignedOut) => {
-                self.forget_sign_in().await;
+                self.end_sign_in().await;
                 self.gate(Gate::Welcome(Step::Failed(
                     "Your sign-in on this PC ended. Sign in again.".into(),
                 )));
@@ -452,10 +483,14 @@ impl Hands {
     async fn refresh_library(self: &Arc<Self>) {
         let session = self.state().session.clone();
         let Some(s) = session else { return };
+        let epoch = self.state().epoch;
         if let Ok(mut files) = self.api.library(&s).await {
             files.sort_by(|a, b| b.added_at.cmp(&a.added_at));
             let cache = {
                 let mut st = self.state();
+                if st.epoch != epoch {
+                    return;
+                }
                 st.library = files.clone();
                 store::Cache {
                     username: st.username.clone(),
@@ -471,44 +506,49 @@ impl Hands {
     /// Plan 4.8: stop transfers, end the session on the server, remove the
     /// sign-in and the cached library from this PC.
     async fn sign_out(self: &Arc<Self>) {
-        let (session, rows_running, uploads) = {
+        let session = self.state().session.clone();
+        if let Some(s) = session {
+            // already ended counts as done; offline, the session lapses on the server
+            let _ = self.api.sign_out(&s).await;
+        }
+        self.end_sign_in().await;
+        self.gate(Gate::Welcome(Step::Idle));
+        self.status(Status::Quiet);
+    }
+
+    /// The sign-in is over (signed out, or the server ended it): every transfer
+    /// stops and is thrown away, and nothing of this account stays on the PC.
+    async fn end_sign_in(self: &Arc<Self>) {
+        let (rows_running, uploads) = {
             let st = self.state();
             for c in st.running.values() {
                 c.cancel.store(true, Ordering::SeqCst);
                 c.pause.store(true, Ordering::SeqCst);
             }
             (
-                st.session.clone(),
                 st.running.keys().cloned().collect::<Vec<_>>(),
                 st.uploads.keys().cloned().collect::<Vec<_>>(),
             )
         };
-        if let Some(s) = session {
-            // already ended counts as done; offline, the session lapses on the server
-            let _ = self.api.sign_out(&s).await;
+        platform::forget_session();
+        store::forget_cache(&self.dir);
+        {
+            let mut st = self.state();
+            // the running list stays until those tasks stop, so nothing restarts them meanwhile
+            let fresh = State {
+                pieces_at_once: st.pieces_at_once,
+                running: std::mem::take(&mut st.running),
+                epoch: st.epoch + 1,
+                ..Default::default()
+            };
+            *st = fresh;
         }
-        self.forget_sign_in().await;
         for id in uploads {
             upload::forget_job(&store::transfers_dir(&self.dir), &id).await;
             self.gone(&format!("up:{id}"));
         }
         for row in rows_running {
             self.gone(&row);
-        }
-        self.gate(Gate::Welcome(Step::Idle));
-        self.status(Status::Quiet);
-    }
-
-    async fn forget_sign_in(&self) {
-        platform::forget_session();
-        store::forget_cache(&self.dir);
-        {
-            let mut st = self.state();
-            let pieces = st.pieces_at_once;
-            *st = State {
-                pieces_at_once: pieces,
-                ..Default::default()
-            };
         }
         self.send(Event::Account(None));
         self.send(Event::Files(Vec::new()));
@@ -539,6 +579,7 @@ impl Hands {
 
     fn upload_engine(&self, vault: &VaultInfo, hook: WebhookUrl) -> UploadEngine {
         let pieces = self.state().pieces_at_once as usize;
+        let owner = self.state().user_id.clone();
         UploadEngine::new(
             self.hooks(),
             hook,
@@ -547,14 +588,21 @@ impl Hands {
             &store::transfers_dir(&self.dir),
             pieces,
         )
+        .for_owner(owner)
     }
 
     async fn run_upload(self: &Arc<Self>, id: String) {
         let row = format!("up:{id}");
+        // claimed first: a Cancel or a second Resume now sees it running
+        let Some(control) = self.begin(&row) else { return };
         let job = self.state().uploads.get(&id).cloned();
-        let Some(mut job) = job else { return };
+        let Some(mut job) = job else {
+            self.end(&row);
+            return;
+        };
         let (name, size) = (job.title.clone(), job.size);
         let Some((session, vault, hook)) = self.this_vault() else {
+            self.end(&row);
             self.row(
                 &row,
                 &name,
@@ -567,7 +615,6 @@ impl Hands {
             );
             return;
         };
-        let Some(control) = self.begin(&row) else { return };
         control.done.store(done_bytes(&job), Ordering::SeqCst);
         self.row(
             &row,
@@ -595,21 +642,39 @@ impl Hands {
             );
         };
         let result = engine.run(&mut job, &control.pause, &progress).await;
-        self.state().uploads.insert(id.clone(), job.clone());
+        {
+            // keep what got posted, unless the upload was dropped meanwhile
+            let mut st = self.state();
+            if let Some(saved) = st.uploads.get_mut(&id) {
+                *saved = job.clone();
+            }
+        }
         let done = control.done.load(Ordering::SeqCst);
+        let cancelled = || control.cancel.load(Ordering::SeqCst);
+        if cancelled() {
+            // Cancel, or the sign-in ended: whatever reached Discord is removed
+            self.end(&row);
+            self.drop_upload(&id, Some(job)).await;
+            return;
+        }
         let result = match result {
-            Ok(up) => self
+            Ok(up) => match self
                 .api
                 .save_file(&session, &up.manifest, Some(&up.manifest_message_id))
                 .await
-                .map_err(|e| format!("Uploaded, but couldn't add it to your library: {e} Try again finishes it.")),
+            {
+                Ok(()) => Ok(()),
+                Err(ApiError::Conflict(_)) => {
+                    self.state().restart.insert(id.clone());
+                    Err("Your library already has a file with this id. Try again starts it over.".to_owned())
+                }
+                Err(e) => Err(format!(
+                    "Uploaded, but couldn't add it to your library: {e} Try again finishes it."
+                )),
+            },
             Err(UploadError::Paused) => {
                 self.end(&row);
-                if control.cancel.load(Ordering::SeqCst) {
-                    self.drop_upload(&id).await;
-                } else {
-                    self.row(&row, &name, size, Direction::Up, TransferState::Paused { done });
-                }
+                self.row(&row, &name, size, Direction::Up, TransferState::Paused { done });
                 return;
             }
             Err(e @ (UploadError::FileChanged | UploadError::VaultChanged)) => {
@@ -632,6 +697,7 @@ impl Hands {
                 self.note(format!("Uploaded {name}."));
                 self.refresh_library().await;
             }
+            Err(_) if cancelled() => self.drop_upload(&id, Some(job)).await,
             Err(message) => self.row(
                 &row,
                 &name,
@@ -642,10 +708,11 @@ impl Hands {
         }
     }
 
-    /// Cancelled: the saved job goes, and any pieces already in Discord are removed.
-    async fn drop_upload(self: &Arc<Self>, id: &str) {
+    /// Cancelled: the saved job goes, and any pieces already in Discord are
+    /// removed. `known`: the job as the engine left it, when it just ran.
+    async fn drop_upload(self: &Arc<Self>, id: &str, known: Option<UploadJob>) {
         let row = format!("up:{id}");
-        let job = self.state().uploads.remove(id);
+        let job = self.state().uploads.remove(id).or(known);
         self.state().restart.remove(id);
         upload::forget_job(&store::transfers_dir(&self.dir), id).await;
         self.gone(&row);
@@ -683,6 +750,13 @@ impl Hands {
             )
         };
         let (Some(file), Some(dest), Some(session)) = (file, dest, session) else {
+            if !self.state().running.contains_key(&row) {
+                let dest = self.state().downloads.remove(&id);
+                if let Some(dest) = dest {
+                    let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
+                }
+                self.gone(&row);
+            }
             self.problem("That file is no longer in your library.");
             return;
         };
@@ -734,7 +808,8 @@ impl Hands {
                 let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                 self.note(format!("Downloaded {name} to {folder}."));
             }
-            Err(DownloadError::Paused) if control.cancel.load(Ordering::SeqCst) => {
+            // cancelled, or the sign-in ended: however it stopped, throw it away
+            Err(_) if control.cancel.load(Ordering::SeqCst) => {
                 let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
                 self.state().downloads.remove(&id);
                 self.gone(&row);
@@ -770,6 +845,8 @@ impl Hands {
             return;
         };
         let name = file.manifest.title.clone();
+        // its pieces are about to go: a download of it can't finish
+        self.cancel(format!("down:{id}")).await;
         match self.api.delete_file(&session, &id).await {
             Ok(removal) => {
                 let files = {
@@ -792,6 +869,9 @@ impl Hands {
                             self.run_deletes().await;
                         }
                     }
+                    (Removal::ByApp(message_ids), None) if !message_ids.is_empty() => self.problem(format!(
+                        "Deleted {name} from your library, but its pieces stay in Discord: this PC doesn't know your vault channel."
+                    )),
                     _ => self.note(format!("Deleted {name}.")),
                 }
             }
@@ -864,22 +944,26 @@ impl Hands {
                 Ok(None) => break,
                 Err(DeleteError::Paused) => break,
                 Err(e) => {
-                    // the item that failed is the first one of this channel still waiting
-                    if let Some(item) = queue
+                    tracing::warn!("delete stopped: {e}");
+                    // a refused message parks its file (shown, Try again), and the
+                    // rest go on; a network error stops them all until Try again
+                    let parked_now: Vec<(String, String, usize)> = queue
                         .items
                         .iter()
-                        .find(|i| i.webhook_id == hook.id() && !i.message_ids.is_empty())
-                    {
+                        .filter(|i| i.webhook_id == hook.id() && (i.parked || !is_permanent(&e)))
+                        .map(|i| (i.file_id.clone(), i.title.clone(), i.message_ids.len()))
+                        .collect();
+                    for (file_id, title, left) in parked_now {
                         self.row(
-                            &format!("del:{}", item.file_id),
-                            &item.title,
+                            &format!("del:{file_id}"),
+                            &title,
                             0,
                             Direction::Down,
-                            TransferState::RemoveFailed {
-                                left: item.message_ids.len(),
-                            },
+                            TransferState::RemoveFailed { left },
                         );
-                        tracing::warn!("delete stopped: {e}");
+                    }
+                    if is_permanent(&e) {
+                        continue;
                     }
                     break;
                 }
@@ -910,9 +994,12 @@ impl Hands {
         if let Some(id) = row.strip_prefix("up:") {
             let restart = self.state().restart.remove(id);
             if restart {
-                // start over as a new upload of the same file
+                // start over as a new upload of the same file; the row is held
+                // meanwhile so a second click or a Cancel waits its turn
+                let Some(_held) = self.begin(&row) else { return };
                 let path = self.state().uploads.get(id).map(|j| j.path.clone());
-                self.drop_upload(id).await;
+                self.drop_upload(id, None).await;
+                self.end(&row);
                 if let Some(path) = path {
                     self.upload_new(path).await;
                 }
@@ -924,6 +1011,9 @@ impl Hands {
         } else if row.starts_with("del:") {
             {
                 let mut q = self.deletes.lock().await;
+                if q.is_none() {
+                    *q = Some(DeleteQueue::load(&store::deletes_file(&self.dir)).await);
+                }
                 if let Some(queue) = q.as_mut() {
                     let _ = queue.retry_parked().await;
                 }
@@ -933,15 +1023,28 @@ impl Hands {
     }
 
     async fn cancel(self: &Arc<Self>, row: String) {
-        let running = self.state().running.get(&row).cloned();
-        if let Some(c) = running {
-            // it stops after the pieces in flight, then cleans up
-            c.cancel.store(true, Ordering::SeqCst);
-            c.pause.store(true, Ordering::SeqCst);
+        // one look under the lock: stop it if it runs, else hold it while it's cleared
+        let stopped = {
+            let mut st = self.state();
+            let existing = st.running.get(&row).cloned();
+            match existing {
+                Some(c) => {
+                    // it stops after the pieces in flight, then cleans up
+                    c.cancel.store(true, Ordering::SeqCst);
+                    c.pause.store(true, Ordering::SeqCst);
+                    true
+                }
+                None => {
+                    st.running.insert(row.clone(), Arc::new(Control::default()));
+                    false
+                }
+            }
+        };
+        if stopped {
             return;
         }
         if let Some(id) = row.strip_prefix("up:") {
-            self.drop_upload(id).await;
+            self.drop_upload(id, None).await;
         } else if let Some(id) = row.strip_prefix("down:") {
             let dest = self.state().downloads.remove(id);
             if let Some(dest) = dest {
@@ -949,6 +1052,7 @@ impl Hands {
             }
             self.gone(&row);
         }
+        self.end(&row);
     }
 
     // ------------------------------------------------------------ updates
@@ -971,6 +1075,11 @@ impl Hands {
             Err(_) => {}
         }
     }
+}
+
+/// Discord refused this one message for good; the queue parked its file.
+fn is_permanent(e: &DeleteError) -> bool {
+    matches!(e, DeleteError::Webhook(w) if !w.is_temporary())
 }
 
 /// Speed since a transfer (re)started, once it has run for a second.
