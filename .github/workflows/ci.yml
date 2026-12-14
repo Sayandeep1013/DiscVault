@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      # Same toolchain and order as render.yaml's buildCommand
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build core
+        run: pnpm --filter @discvault/core build
+
+      - name: Test core
+        run: pnpm --filter @discvault/core test
+
+      - name: Build discord-adapter
+        run: pnpm --filter @discvault/discord-adapter build
+
+      - name: Build web (type-checks)
+        run: pnpm --filter @discvault/web build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
