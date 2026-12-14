@@ -98,3 +98,7 @@ The headless driver (`apps/desktop/crates/app/examples/e2e.rs`, built by CI run 
 | Delete | **not yet**: 404, because `DELETE /api/v2/files/:id` (S7) is only on the branch and Render deploys `main` |
 
 Still to run after the server changes are live: delete (pieces removed by the app's queue), sign-out (Credential Manager entry gone), and removing the test file `vv_YnBzIOd3v-` from the vault.
+
+## After the reviews (end of 14 Dec)
+
+Both code reviews were fixed and are green in CI: desktop `6aea328` (run 49346461566) and web `e0272eb` (run 49347958190). The driver now also cancels an upload part way. Not yet run live: delete, pieces removed, cancel cleanup, sign-out. They need S7 on `main` plus the relay allowlist change deployed (see `../HANDOFF.md`).

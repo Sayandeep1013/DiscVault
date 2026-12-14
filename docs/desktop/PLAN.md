@@ -257,7 +257,7 @@ difference, and a deliberate change is re-baselined the same way.
 - [ ] A5 Drag and drop, picker, save dialog, delete confirm. *Check (steps on the release exe): drop 2 files → both listed in Transfers; Upload files → picker opens; Download → save dialog shows Downloads; Delete → confirm text as in 4.6.*
 - [ ] A6 Settings, sign out, Credential Manager. *Check: baseline of Settings; steps: sign out → `cmdkey /list` shows no DiscVault entry.*
 - [ ] A7 Keep awake and quit prompt. *Check (steps): during an upload `powercfg /requests` lists DiscVault; closing the window shows the quit prompt; after the upload it is gone.*
-- [ ] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
+- [x] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
 - [x] A9 Motion (owner, 14 Dec: "nothing should feel stiff"). All of it in `app/src/motion.rs`, ease-out, repaints only while something moves:
   - hover and focus fade in 120 ms; a held button shrinks 3 %;
   - a new page or sign-in step fades in and settles 10-12 px upward (220 ms);
