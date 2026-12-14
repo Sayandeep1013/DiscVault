@@ -551,6 +551,8 @@ export interface FileRow {
   id: string;
   ownerId: string | null;
   guildId: string | null;
+  /** The webhook that posted it, or null when a bot did. */
+  webhookId: string | null;
   manifestChannelId: string | null;
   manifestMessageId: string | null;
   deleted: boolean;
@@ -559,12 +561,12 @@ export interface FileRow {
 
 export async function getFileRow(fileId: string): Promise<FileRow | null> {
   const { rows } = await (await db()).query(
-    `SELECT id, owner_id, guild_id, manifest_channel_id, manifest_message_id, deleted_at, manifest_json
+    `SELECT id, owner_id, guild_id, webhook_id, manifest_channel_id, manifest_message_id, deleted_at, manifest_json
      FROM files WHERE id = $1`,
     [fileId]
   );
   const r = rows[0] as {
-    id: string; owner_id: string | null; guild_id: string | null; manifest_channel_id: string | null;
+    id: string; owner_id: string | null; guild_id: string | null; webhook_id: string | null; manifest_channel_id: string | null;
     manifest_message_id: string | null; deleted_at: string | null; manifest_json: string;
   } | undefined;
   if (!r) return null;
@@ -572,6 +574,7 @@ export async function getFileRow(fileId: string): Promise<FileRow | null> {
     id: r.id,
     ownerId: r.owner_id,
     guildId: r.guild_id,
+    webhookId: r.webhook_id,
     manifestChannelId: r.manifest_channel_id,
     manifestMessageId: r.manifest_message_id,
     deleted: r.deleted_at !== null,
@@ -607,6 +610,15 @@ export async function repairFile(
      WHERE id = $1`,
     [fileId, patch.ownerId ?? null, patch.manifestChannelId ?? null, patch.manifestMessageId ?? null]
   );
+}
+
+/** Whether the user has any vault (bot or webhook) in this server: the library's access rule. */
+export async function userHasGuild(userId: string, guildId: string): Promise<boolean> {
+  const { rows } = await (await db()).query(
+    `SELECT 1 FROM bot_configs WHERE user_id = $1 AND guild_id = $2 LIMIT 1`,
+    [userId, guildId]
+  );
+  return rows.length > 0;
 }
 
 export async function markFileDeleted(fileId: string): Promise<void> {

@@ -1,13 +1,18 @@
 //! The DiscVault server: sign-in, the vault channel, the library.
 //! The free server sleeps when idle; every call first makes sure it is awake.
 
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::{manifest::Manifest, redact::redact, webhook::WebhookUrl};
+use crate::{
+    download::{DownloadError, LinkFuture, Links},
+    manifest::Manifest,
+    redact::redact,
+    webhook::WebhookUrl,
+};
 
 pub const SERVER: &str = "https://discvault.onrender.com";
 
@@ -109,6 +114,48 @@ pub struct Me {
 #[derive(Deserialize)]
 struct LibraryJson {
     files: Vec<LibraryFile>,
+}
+
+/// Who removes a deleted file's messages from Discord.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    /// Posted by this vault's webhook: the app deletes these message ids itself.
+    ByApp(Vec<String>),
+    /// An older vault channel or a bot: the server does it.
+    ByServer,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteJson {
+    removed_by: String,
+    #[serde(default)]
+    message_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct LinksJson {
+    links: Vec<LinkJson>,
+}
+
+#[derive(Deserialize)]
+struct LinkJson {
+    index: u32,
+    url: String,
+}
+
+/// File ids go into URL paths; only the characters DiscVault's ids use pass.
+fn path_safe(file_id: &str) -> Result<&str, ApiError> {
+    let ok = !file_id.is_empty()
+        && file_id.len() <= 64
+        && file_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok {
+        Ok(file_id)
+    } else {
+        Err(ApiError::Refused(format!("not a DiscVault file id: {file_id:?}")))
+    }
 }
 
 #[derive(Deserialize)]
@@ -263,6 +310,36 @@ impl ApiClient {
     }
 
     /// Ends this device's session on the server. Already ended counts as done.
+    /// Deletes a file the user owns. It leaves the library at once; see [`Removal`]
+    /// for who removes its messages from Discord.
+    pub async fn delete_file(&self, s: &Session, file_id: &str) -> Result<Removal, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!("/api/v2/files/{}", path_safe(file_id)?));
+        let res = self.send(self.http.delete(url), Some(s)).await?;
+        let body: DeleteJson = json(&res)?;
+        Ok(if body.removed_by == "app" {
+            Removal::ByApp(body.message_ids)
+        } else {
+            Removal::ByServer
+        })
+    }
+
+    /// A fresh download link for one piece of a file the app's webhook didn't post.
+    pub async fn piece_link(&self, s: &Session, file_id: &str, index: u32) -> Result<String, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/files/{}/links?from={index}&count=1",
+            path_safe(file_id)?
+        ));
+        let res = self.send(self.http.get(url), Some(s)).await?;
+        let body: LinksJson = json(&res)?;
+        body.links
+            .into_iter()
+            .find(|l| l.index == index)
+            .map(|l| l.url)
+            .ok_or_else(|| ApiError::BadResponse(format!("no link for piece {index}")))
+    }
+
     pub async fn sign_out(&self, s: &Session) -> Result<(), ApiError> {
         self.wake().await?;
         match self.send(self.http.post(self.url("/api/auth/logout")), Some(s)).await {
@@ -335,6 +412,26 @@ impl Default for ApiClient {
 
 fn json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|e| ApiError::BadResponse(e.to_string()))
+}
+
+/// Links for pieces posted by an older vault channel or a bot: the server fetches them.
+pub struct ServerLinks {
+    pub api: Arc<ApiClient>,
+    pub session: Session,
+}
+
+impl Links for ServerLinks {
+    fn link(&self, file_id: String, index: u32, _message_id: String) -> LinkFuture<'_> {
+        Box::pin(async move {
+            self.api
+                .piece_link(&self.session, &file_id, index)
+                .await
+                .map_err(|e| DownloadError::NoLink {
+                    index,
+                    reason: e.to_string(),
+                })
+        })
+    }
 }
 
 #[cfg(test)]
