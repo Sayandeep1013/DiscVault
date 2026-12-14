@@ -686,7 +686,7 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
             for (i, f) in rows.iter().enumerate() {
                 let is_selected = m.selected.as_deref() == Some(f.id.as_str());
                 let delay = (i as f32 * 0.025).min(0.15);
-                let appear = motion::enter(ui, Id::unique("tiles"), &shown_for, motion::ENTER, delay);
+                let appear = motion::enter(ui, Id::unique("tiles"), shown_for, motion::ENTER, delay);
                 let response = match p.skin {
                     Skin::Blueprint => sheet(ui, p, f, is_selected, width, appear),
                     Skin::Discord => attachment_card(ui, p, f, is_selected, width, appear),
