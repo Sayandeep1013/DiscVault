@@ -2,6 +2,7 @@
 //! the same manifest JSON, the same piece names and the same 9 MiB pieces, so a
 //! file uploaded from the website, the CLI or the desktop app opens everywhere.
 
+pub mod api;
 pub mod hash;
 pub mod manifest;
 pub mod redact;
