@@ -329,3 +329,17 @@ fn pause_a_transfer() {
     let mut m = transfers();
     assert_eq!(click(&mut m, "Pause"), vec![Action::Pause("t1".into())]);
 }
+
+#[test]
+fn switching_motion_off() {
+    let mut m = Model {
+        page: Page::Settings,
+        ..library()
+    };
+    assert_eq!(click(&mut m, "Reduce motion"), vec![Action::SetReduceMotion(true)]);
+    m.prefs.keep_awake = true;
+    assert_eq!(
+        click(&mut m, "Keep this PC awake during transfers"),
+        vec![Action::SetKeepAwake(false)]
+    );
+}

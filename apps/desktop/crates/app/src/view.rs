@@ -14,7 +14,8 @@ use crate::{
     motion::{self, mix},
     skin::{Palette, Skin},
     widgets::{
-        button, button_sized, dimension_line, glyph, grid_paper, one_line, progress_line, vault_drawing, Glyph, Tone,
+        button, button_sized, dimension_line, glyph, grid_paper, one_line, progress_line, switch, vault_drawing, Glyph,
+        Tone,
     },
 };
 
@@ -1067,10 +1068,7 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
             });
             ui.add_space(4.0);
             let mut calm = m.prefs.reduce_motion;
-            if ui
-                .checkbox(&mut calm, RichText::new("Reduce motion").font(p.body(15.0)))
-                .changed()
-            {
+            if switch(ui, p, &mut calm, "Reduce motion").changed() {
                 out.push(Action::SetReduceMotion(calm));
             }
         });
@@ -1108,13 +1106,7 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
             );
             ui.add_space(4.0);
             let mut awake = m.prefs.keep_awake;
-            if ui
-                .checkbox(
-                    &mut awake,
-                    RichText::new("Keep this PC awake during transfers").font(p.body(15.0)),
-                )
-                .changed()
-            {
+            if switch(ui, p, &mut awake, "Keep this PC awake during transfers").changed() {
                 out.push(Action::SetKeepAwake(awake));
             }
         });

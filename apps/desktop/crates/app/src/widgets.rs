@@ -72,7 +72,74 @@ pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Opt
         );
     }
     let text_pos = body.center() - galley.size() / 2.0;
-    painter.galley(text_pos, galley, ink.gamma_multiply(alpha));
+    // a greyed-out label still has to be read ("Waking up DiscVault…")
+    painter.galley(text_pos, galley, ink.gamma_multiply(if enabled { 1.0 } else { 0.8 }));
+    response
+}
+
+/// An on/off switch and its label, as in Discord's settings; the whole row is
+/// clickable. The knob slides across and the track's colour fades.
+pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), p.body(15.0), Color32::PLACEHOLDER);
+    let track = vec2(40.0, 24.0);
+    let gap = 12.0;
+    let size = vec2(track.x + gap + galley.size().x, track.y.max(galley.size().y) + 6.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let now = *on;
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, now, label));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hot = response.hovered() || response.has_focus();
+    let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+    let colour = motion::fade(ui, response.id.with("on-colour"), now, motion::HOVER);
+    let slide = motion::toggle(ui, response.id.with("knob"), now, motion::MOVE);
+    let focus = motion::fade(ui, response.id.with("focus"), response.has_focus(), motion::HOVER);
+    let t = Rect::from_min_size(pos2(rect.left(), rect.center().y - track.y / 2.0), track);
+    let round = CornerRadius::same((track.y / 2.0) as u8);
+    let knob = pos2(
+        motion::lerp(t.left() + track.y / 2.0, t.right() - track.y / 2.0, slide),
+        t.center().y,
+    );
+    let painter = ui.painter();
+    match p.skin {
+        Skin::Blueprint => {
+            // drawn in ink: an outlined track, filled in when on
+            let edge = Stroke::new(1.5, motion::mix(p.line_strong, p.text, lit));
+            painter.rect(
+                t,
+                round,
+                motion::mix(Color32::TRANSPARENT, p.text, colour),
+                edge,
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(knob, 7.0, motion::mix(p.text, p.main, colour));
+        }
+        Skin::Discord => {
+            let off = motion::mix(darken(p.muted, 0.35), darken(p.muted, 0.2), lit);
+            painter.rect_filled(t, round, motion::mix(off, p.ok, colour));
+            painter.circle_filled(knob, 9.0, Color32::WHITE);
+        }
+    }
+    if focus > 0.0 {
+        painter.rect_stroke(
+            t.expand(3.0),
+            round,
+            Stroke::new(1.5, p.text.gamma_multiply(focus)),
+            StrokeKind::Outside,
+        );
+    }
+    painter.galley(
+        pos2(t.right() + gap, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
     response
 }
 
