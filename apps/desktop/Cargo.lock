@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "discvault"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -4509,7 +4509,7 @@ dependencies = [
 
 [[package]]
 name = "vault-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "getrandom 0.3.4",
