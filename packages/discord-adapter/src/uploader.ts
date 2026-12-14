@@ -5,6 +5,7 @@ import { sleep } from "./client.js";
 export interface UploadedChunk {
   messageId: string;
   channelId: string;
+  attachmentId: string;
   attachmentUrl: string;
 }
 
@@ -24,7 +25,7 @@ export async function uploadChunk(
       const response = (await rest.post(Routes.channelMessages(channelId), {
         files: [{ data, name: filename, contentType: "application/octet-stream" }],
         body: { attachments: [{ id: "0", filename }] },
-      })) as { id: string; attachments: Array<{ url: string }> };
+      })) as { id: string; attachments: Array<{ id: string; url: string }> };
 
       const attachment = response.attachments[0];
       if (!attachment) throw new Error("Discord returned no attachment");
@@ -32,6 +33,7 @@ export async function uploadChunk(
       return {
         messageId: response.id,
         channelId,
+        attachmentId: attachment.id,
         attachmentUrl: attachment.url,
       };
     } catch (err: unknown) {

@@ -36,6 +36,9 @@ jobs:
       - name: Build discord-adapter
         run: pnpm --filter @discvault/discord-adapter build
 
+      - name: Test web
+        run: pnpm --filter @discvault/web test
+
       - name: Build web (type-checks)
         run: pnpm --filter @discvault/web build
         env:

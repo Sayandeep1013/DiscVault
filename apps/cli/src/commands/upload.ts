@@ -64,7 +64,7 @@ export async function runUpload(filePath: string, opts: UploadOptions): Promise<
   bar.start(plan.totalChunks, 0);
 
   // Pre-populate already-uploaded chunks (resume support)
-  const uploadedMap = new Map<number, { messageId: string; channelId: string; sha256: string }>();
+  const uploadedMap = new Map<number, { messageId: string; channelId: string; sha256: string; attachmentId?: string }>();
   for (const row of getUploadedChunks(db, fileId)) {
     if (row.message_id && row.channel_id && row.chunk_sha256) {
       uploadedMap.set(row.chunk_index, {
@@ -99,6 +99,7 @@ export async function runUpload(filePath: string, opts: UploadOptions): Promise<
             messageId: result.messageId,
             channelId: result.channelId,
             sha256: chunkSha256,
+            attachmentId: result.attachmentId,
           });
         } catch (err) {
           markChunkFailed(db, fileId, chunkIndex);
@@ -136,6 +137,7 @@ export async function runUpload(filePath: string, opts: UploadOptions): Promise<
       discordMessageId: uploaded.messageId,
       attachmentName: chunkAttachmentName(fileId, i),
       chunkSha256: uploaded.sha256,
+      ...(uploaded.attachmentId ? { attachmentId: uploaded.attachmentId } : {}),
     });
   }
 
