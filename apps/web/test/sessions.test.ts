@@ -65,3 +65,24 @@ describe("bot paths never read webhook vaults", () => {
     for (const r of reads) expect(r.sql).toMatch(/kind = 'bot'/);
   });
 });
+
+describe("vault files", () => {
+  it("saving refuses to take over another owner's or webhook's file", async () => {
+    const db = await import("@/lib/db");
+    await db.saveVaultFile(
+      { version: 1, fileId: "vv_abcdefghij", title: "t", originalFilename: "t", size: 0, mimeType: "x", chunkSize: 1, totalChunks: 0, fileSha256: "", createdAt: "2026-12-14", chunks: [] },
+      { ownerId: "u1", guildId: "g", channelId: "c", webhookId: "w", manifestMessageId: null }
+    );
+    const insert = calls.find((c) => c.sql.includes("INSERT INTO files"))!;
+    expect(insert.sql).toMatch(/WHERE files\.owner_id = EXCLUDED\.owner_id AND files\.webhook_id = EXCLUDED\.webhook_id AND files\.deleted_at IS NULL/);
+    expect(insert.sql).toMatch(/RETURNING id/);
+  });
+
+  it("listing returns each file once", async () => {
+    const db = await import("@/lib/db");
+    await db.listVaultFiles("u1");
+    const q = calls.find((c) => c.sql.includes("FROM files f"))!;
+    expect(q.sql).toMatch(/EXISTS \(SELECT 1 FROM bot_configs/);
+    expect(q.sql).not.toMatch(/JOIN bot_configs/);
+  });
+});

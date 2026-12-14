@@ -146,6 +146,7 @@ async function db(): Promise<Pool> {
       ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS webhook_id TEXT;
       ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS webhook_token_encrypted TEXT;
       ALTER TABLE bot_configs ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS webhook_id TEXT;
       CREATE TABLE IF NOT EXISTS login_codes (
         code_hash   TEXT PRIMARY KEY,
         user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -203,7 +204,7 @@ export async function createSession(
 
 export async function getUserBySession(
   token: string
-): Promise<{ user_id: string; username: string; avatar: string | null } | null> {
+): Promise<{ user_id: string; username: string; avatar: string | null; source: string } | null> {
   const hash = hashToken(token);
   const now = Date.now();
   const { rows } = await (await db()).query(
@@ -223,7 +224,7 @@ export async function getUserBySession(
       new Date(now + 90 * 86_400_000).toISOString(),
     ]);
   }
-  return { user_id: row.user_id, username: row.username, avatar: row.avatar };
+  return { user_id: row.user_id, username: row.username, avatar: row.avatar, source: row.source };
 }
 
 // ── Desktop sign-in codes (one use, two minutes) ──────────────────────────────
@@ -437,6 +438,65 @@ export async function botConfigToDiscVaultConfig(botConfig: BotConfig): Promise<
 }
 
 // ── Files & upload state ───────────────────────────────────────────────────────
+
+// ── Files posted through a webhook vault (desktop app) ─────────────────────────
+
+/**
+ * Saves a finished desktop upload. Server, channel and webhook come from the
+ * caller's own vault, never from the request. Returns "conflict" when the file
+ * id already belongs to someone else (or was deleted), and nothing is changed.
+ */
+export async function saveVaultFile(
+  manifest: Manifest,
+  meta: { ownerId: string; guildId: string; channelId: string; webhookId: string; manifestMessageId: string | null }
+): Promise<"saved" | "conflict"> {
+  const { rows } = await (await db()).query(
+    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
+                        owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     ON CONFLICT(id) DO UPDATE SET
+       manifest_json = EXCLUDED.manifest_json,
+       manifest_message_id = COALESCE(EXCLUDED.manifest_message_id, files.manifest_message_id)
+     WHERE files.owner_id = EXCLUDED.owner_id AND files.webhook_id = EXCLUDED.webhook_id AND files.deleted_at IS NULL
+     RETURNING id`,
+    [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
+     manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
+     manifest.createdAt, JSON.stringify(manifest),
+     meta.ownerId, meta.guildId, meta.channelId, meta.manifestMessageId, meta.webhookId]
+  );
+  return rows.length > 0 ? "saved" : "conflict";
+}
+
+export interface VaultFileEntry {
+  manifest: Manifest;
+  ownerId: string | null;
+  guildId: string;
+  webhookId: string | null;
+  createdAt: string;
+}
+
+/**
+ * Every file the user may see: those in a server where they have any vault (bot
+ * or webhook), plus their own. One row per file, however many vaults match.
+ */
+export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> {
+  const { rows } = await (await db()).query(
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at
+     FROM files f
+     WHERE f.deleted_at IS NULL
+       AND (f.owner_id = $1 OR EXISTS (SELECT 1 FROM bot_configs b WHERE b.user_id = $1 AND b.guild_id = f.guild_id))
+     ORDER BY f.created_at DESC`,
+    [userId]
+  );
+  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string }>)
+    .map((r) => ({
+      manifest: JSON.parse(r.manifest_json) as Manifest,
+      ownerId: r.owner_id,
+      guildId: r.guild_id,
+      webhookId: r.webhook_id,
+      createdAt: r.created_at,
+    }));
+}
 
 export interface FileMeta {
   ownerId: string | null;
