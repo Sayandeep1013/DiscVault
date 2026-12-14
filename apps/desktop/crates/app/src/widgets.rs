@@ -26,7 +26,8 @@ pub fn button(ui: &mut Ui, p: &Palette, text: &str, tone: Tone) -> Response {
 pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Option<f32>) -> Response {
     let font = p.strong(14.5);
     let enabled = ui.is_enabled();
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
+    // PLACEHOLDER: the colour comes from the tone when painted (ink below)
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let height = 36.0;
     let w = width.unwrap_or(galley.size().x + 32.0).max(galley.size().x + 24.0);
     let (rect, response) = ui.allocate_exact_size(vec2(w, height), Sense::click());

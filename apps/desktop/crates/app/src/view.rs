@@ -61,7 +61,12 @@ fn welcome(ui: &mut Ui, p: &Palette, step: &Step, out: &mut Vec<Action>) {
     let (rect, _) = ui.allocate_exact_size(vec2(320.0, 230.0), Sense::hover());
     vault_drawing(ui.painter(), rect.center() - vec2(16.0, 14.0), 150.0, p);
     ui.add_space(14.0);
-    text(ui, "Keep big files in your own Discord server", p.title(34.0), p.text);
+    // Segoe UI runs wider than Barlow Condensed; Discord's own headings are smaller too
+    let size = match p.skin {
+        Skin::Blueprint => 34.0,
+        Skin::Discord => 28.0,
+    };
+    text(ui, "Keep big files in your own Discord server", p.title(size), p.text);
     ui.add_space(2.0);
     text(
         ui,
@@ -153,7 +158,7 @@ fn choose_channel(ui: &mut Ui, p: &Palette, step: &Step, out: &mut Vec<Action>) 
         ui,
         p,
         "2",
-        "Pick the channel",
+        "Connect the channel",
         "Your browser opens Discord's \"Add a webhook to\" page. Choose your server and the discvault channel, \
          then press Authorize.",
         |ui, out| {
@@ -583,13 +588,24 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
         return;
     }
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        // as many tiles as fit at their smallest, then shared out to fill the row
+        const GAP: f32 = 16.0;
+        let smallest = match p.skin {
+            Skin::Blueprint => 228.0,
+            Skin::Discord => 300.0,
+        };
+        let avail = ui.available_width() - 1.0;
+        let across = ((avail + GAP) / (smallest + GAP)).floor().max(1.0);
+        let width = ((avail - GAP * (across - 1.0)) / across)
+            .floor()
+            .max(smallest.min(avail));
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
             for f in &rows {
                 let is_selected = m.selected.as_deref() == Some(f.id.as_str());
                 let response = match p.skin {
-                    Skin::Blueprint => sheet(ui, p, f, is_selected),
-                    Skin::Discord => attachment_card(ui, p, f, is_selected),
+                    Skin::Blueprint => sheet(ui, p, f, is_selected, width),
+                    Skin::Discord => attachment_card(ui, p, f, is_selected, width),
                 };
                 if response.double_clicked() {
                     out.push(Action::Download(f.id.clone()));
@@ -651,8 +667,8 @@ fn empty_library(ui: &mut Ui, p: &Palette) {
 
 /// A file as a small drawing sheet: type, a dimension line for its size, and a
 /// title block with its name, date and piece count.
-fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(228.0, 156.0), Sense::click());
+fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 156.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &f.name));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -733,8 +749,8 @@ fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool) -> egui::Respons
 }
 
 /// A file as a Discord attachment card.
-fn attachment_card(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(300.0, 74.0), Sense::click());
+fn attachment_card(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 74.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &f.name));
     if !ui.is_rect_visible(rect) {
         return response;
