@@ -4,9 +4,8 @@ import { generateState } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
-  const cliPort = req.nextUrl.searchParams.get("cli_port");
-  const state = generateState(cliPort ? { cliPort: Number(cliPort) } : {});
+export async function GET(_req: NextRequest) {
+  const state = generateState();
   const authUrl = buildAuthUrl(state);
 
   const res = NextResponse.redirect(authUrl);
