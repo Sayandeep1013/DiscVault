@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use vault_core::{
-    api::{ApiClient, ApiError, PostedBy, Session},
+    api::{ApiClient, ApiError, PostedBy, Removal, Session},
     Manifest,
 };
 use wiremock::{
-    matchers::{header, method, path},
+    matchers::{header, method, path, query_param},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -224,4 +224,61 @@ async fn the_session_token_never_appears_in_errors() {
     let api = ApiClient::with_base(&format!("http://127.0.0.1:{closed}"), Duration::from_millis(300));
     let err = api.library(&session()).await.unwrap_err();
     assert!(!format!("{err} {err:?}").contains(token));
+}
+
+#[tokio::test]
+async fn deleting_says_who_removes_the_pieces() {
+    let server = awake_server().await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v2/files/mine_1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "removedBy": "app", "messageIds": ["100", "101"]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v2/files/old_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true, "removedBy": "server"})))
+        .mount(&server)
+        .await;
+    let api = ApiClient::with_base(&server.uri(), Duration::from_secs(5));
+    assert_eq!(
+        api.delete_file(&session(), "mine_1").await.unwrap(),
+        Removal::ByApp(vec!["100".into(), "101".into()])
+    );
+    assert_eq!(api.delete_file(&session(), "old_1").await.unwrap(), Removal::ByServer);
+}
+
+#[tokio::test]
+async fn asks_the_server_for_one_piece_link() {
+    let server = awake_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/files/old_1/links"))
+        .and(query_param("from", "4"))
+        .and(query_param("count", "1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"links": [{"index": 4, "url": "https://cdn.example/4"}]})),
+        )
+        .mount(&server)
+        .await;
+    let api = ApiClient::with_base(&server.uri(), Duration::from_secs(5));
+    assert_eq!(
+        api.piece_link(&session(), "old_1", 4).await.unwrap(),
+        "https://cdn.example/4"
+    );
+}
+
+#[tokio::test]
+async fn a_file_id_that_isnt_one_never_reaches_a_url() {
+    let server = awake_server().await;
+    let api = ApiClient::with_base(&server.uri(), Duration::from_secs(5));
+    for bad in ["../vault", "a/b", "", "x?y"] {
+        assert!(
+            matches!(api.delete_file(&session(), bad).await, Err(ApiError::Refused(_))),
+            "{bad}"
+        );
+    }
+    let asked = server.received_requests().await.unwrap();
+    assert!(asked.iter().all(|r| r.url.path() == "/api/health"));
 }

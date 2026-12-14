@@ -71,6 +71,9 @@ pub struct UploadJob {
     /// Set once the manifest is in the channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted: Option<PostedManifest>,
+    /// The DiscVault account that started it, so it never resumes for another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 impl UploadJob {
@@ -145,6 +148,7 @@ pub struct UploadEngine {
     state_dir: PathBuf,
     pieces_at_once: usize,
     piece_size: u64,
+    owner: Option<String>,
     pub buffers: Arc<BufferStats>,
 }
 
@@ -165,8 +169,15 @@ impl UploadEngine {
             state_dir: state_dir.to_owned(),
             pieces_at_once: pieces_at_once.clamp(1, 3),
             piece_size: PIECE_SIZE,
+            owner: None,
             buffers: Default::default(),
         }
+    }
+
+    /// Jobs this engine prepares belong to this account.
+    pub fn for_owner(mut self, user_id: Option<String>) -> Self {
+        self.owner = user_id;
+        self
     }
 
     /// For tests: small pieces.
@@ -197,6 +208,7 @@ impl UploadEngine {
             created_at: now_rfc3339(),
             done: BTreeMap::new(),
             posted: None,
+            owner: self.owner.clone(),
         };
         save_job(&self.state_dir, &job).await?;
         Ok(job)
@@ -487,6 +499,7 @@ mod tests {
             created_at: "t".into(),
             done: BTreeMap::new(),
             posted: None,
+            owner: None,
         };
         assert_eq!(
             [piece_len(&job, 0), piece_len(&job, 1), piece_len(&job, 2)],

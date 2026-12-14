@@ -10,6 +10,7 @@ pub mod hash;
 pub mod manifest;
 pub mod redact;
 pub mod time;
+pub mod update;
 pub mod upload;
 pub mod webhook;
 

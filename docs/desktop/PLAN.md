@@ -229,35 +229,49 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [x] S1 Hash session tokens in place (one SQL update), look up by hash. *Check: vitest for lookup; live: existing web sign-in still works after deploy.*
 - [x] S2 `ChunkMeta.attachmentId` (optional) in `packages/core`; written by web finalize and CLI; parse stays compatible. *Check: core tests for old and new manifests.*
 - [x] S3 Desktop sign-in (start with cookie, callback branch, token with PKCE, code expiry, port validation, cleanup). *Check: vitest for PKCE, expiry, port range; live: curl drives start → Discord → loopback stub receives a code → token works on `/api/auth/me`.*
-- [ ] S4 Vault connect (`webhook.incoming`), `bot_configs.kind='webhook'`, old webhooks kept inactive. This is V1: first live run on the spare account, owner presses Authorize once. *Check: row stored, webhook link decrypts, a test message posts through it; response shape recorded in evidence (no secrets).*
-- [ ] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
+- [x] S4 Vault connect (`webhook.incoming`), `bot_configs.kind='webhook'`, old webhooks kept inactive. This is V1: first live run on the spare account, owner presses Authorize once. *Check: row stored, webhook link decrypts, a test message posts through it; response shape recorded in evidence (no secrets).*
+- [x] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
 - [ ] S6 Webhook vaults in existing paths: listing join, `auth/me`, callback routing (no bot no longer means /setup when a webhook vault exists), web delete, web download, `/api/debug` redaction. *Check: live on the spare account: web library lists a webhook file, downloads it identical, deletes it.*
 - [ ] S7 `DELETE /api/v2/files/:id` and `GET .../links` per section 3. *Check: live: links for a bot file and a webhook file both download; delete of an old-webhook file empties it from the channel.*
 - [ ] S8 Remove the spike routes `/api/upload/slot` and `/api/upload/commit`. *Check: both 404 live.*
 
 ### M3 Desktop core (`vault-core`)
-- [ ] C1 Workspace and `desktop.yml`: fmt, clippy -D warnings, tests, Windows release build, exe artifact with size in the job summary. *Check: CI green, artifact present.*
-- [ ] C2 Manifest types; piece naming; SHA-256; `attachmentId`. *Check: golden tests on fixtures from `packages/core`: CLI-made, web-made (empty file hash), new with attachment ids.*
-- [ ] C3 Redacting webhook client: post (multipart, `wait=true`, `flags: 4096`), get, delete; `X-RateLimit-*` and 429; at most N in flight. *Check: wiremock tests for 429, 5xx, 404/10015, flag present; a test that no token appears in logs or errors after each.*
-- [ ] C4 API client with 90 s wake-up. *Check: wiremock tests for 503-then-200 and timeout.*
-- [ ] C5 Upload engine: streamed pieces, state file, resume with change check, finalize queue. *Check: test kills the engine at piece 3 of 6 and resumes to identical results; test with a changed file asks to start over; test asserts at most N+1 piece buffers alive (counted allocator wrapper).*
-- [ ] C6 Download engine: fresh link per piece, verify, `.part` + rename, resume, disk-full, empty file hash. *Check: tests incl. a corrupted piece rejected and a web-made manifest downloaded.*
-- [ ] C7 Browser flows: sign-in and Pick the channel through the loopback, PKCE, 5-minute timeout, cancel. *Check: tests with a fake server.*
-- [ ] C8 Delete engine with saved queue. *Check: test kills it midway, resumes, all pieces deleted once.*
+- [x] C1 Workspace and `desktop.yml`: fmt, clippy -D warnings, tests, Windows release build, exe artifact with size in the job summary. *Check: CI green, artifact present.*
+- [x] C2 Manifest types; piece naming; SHA-256; `attachmentId`. *Check: golden tests on fixtures from `packages/core`: CLI-made, web-made (empty file hash), new with attachment ids.*
+- [x] C3 Redacting webhook client: post (multipart, `wait=true`, `flags: 4096`), get, delete; `X-RateLimit-*` and 429; at most N in flight. *Check: wiremock tests for 429, 5xx, 404/10015, flag present; a test that no token appears in logs or errors after each.*
+- [x] C4 API client with 90 s wake-up. *Check: wiremock tests for 503-then-200 and timeout.*
+- [x] C5 Upload engine: streamed pieces, state file, resume with change check, finalize queue. *Check: test kills the engine at piece 3 of 6 and resumes to identical results; test with a changed file asks to start over; test asserts at most N+1 piece buffers alive (counted allocator wrapper).*
+- [x] C6 Download engine: fresh link per piece, verify, `.part` + rename, resume, disk-full, empty file hash. *Check: tests incl. a corrupted piece rejected and a web-made manifest downloaded.*
+- [x] C7 Browser flows: sign-in and Pick the channel through the loopback, PKCE, 5-minute timeout, cancel. *Check: tests with a fake server.*
+- [x] C8 Delete engine with saved queue. *Check: test kills it midway, resumes, all pieces deleted once.*
 
 ### M4 Desktop app (`app`)
 Screenshots: egui_kittest with wgpu on `windows-latest` (WARP, Windows' software
 renderer), so the pictures use the same Windows fonts users see. The first CI run writes them with `UPDATE_SNAPSHOTS=force` and uploads them.
 Claude reviews them and commits them as baselines. After that, CI fails on any
 difference, and a deliberate change is re-baselined the same way.
-- [ ] A1 Shell: two skins, fonts with fallbacks, rail + sidebar + main layout, repaint on demand. *Check: baselines of the empty library in both skins, compared against A0.*
-- [ ] A2 Welcome, waking up, waiting for browser, choose vault channel. *Check: baselines per state.*
-- [ ] A3 Library: sheets (Blueprint), cards (Discord), search, kind filter. *Check: baselines with 0, 1 and 12 files, incl. names in Japanese, Hindi and with emoji.*
-- [ ] A4 Transfers: running, paused, failed, deleting. *Check: baselines per state.*
+- [x] A1 Shell: two skins, fonts with fallbacks, rail + sidebar + main layout, repaint on demand. *Check: baselines of the empty library in both skins, compared against A0.*
+- [x] A2 Welcome, waking up, waiting for browser, choose vault channel. *Check: baselines per state.*
+- [x] A3 Library: sheets (Blueprint), cards (Discord), search, kind filter. *Check: baselines with 0, 1 and 12 files, incl. names in Japanese, Hindi and with emoji.*
+- [x] A4 Transfers: running, paused, failed, deleting. *Check: baselines per state.*
 - [ ] A5 Drag and drop, picker, save dialog, delete confirm. *Check (steps on the release exe): drop 2 files → both listed in Transfers; Upload files → picker opens; Download → save dialog shows Downloads; Delete → confirm text as in 4.6.*
 - [ ] A6 Settings, sign out, Credential Manager. *Check: baseline of Settings; steps: sign out → `cmdkey /list` shows no DiscVault entry.*
 - [ ] A7 Keep awake and quit prompt. *Check (steps): during an upload `powercfg /requests` lists DiscVault; closing the window shows the quit prompt; after the upload it is gone.*
-- [ ] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
+- [x] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
+- [x] A9 Motion (owner, 14 Dec: "nothing should feel stiff"). All of it in `app/src/motion.rs`, ease-out, repaints only while something moves:
+  - hover and focus fade in 120 ms; a held button shrinks 3 %;
+  - a new page or sign-in step fades in and settles 10-12 px upward (220 ms);
+  - the kind filter's highlight slides between rows (240 ms);
+  - tiles come in 25 ms apart after a kind change (at most 150 ms);
+  - the Discord rail icon rounds into a squircle and its pill grows;
+  - the transfers badge grows in;
+  - progress lines glide between engine updates;
+  - a moving dash while waking or waiting for the browser;
+  - switching looks rises out of the new look's background (280 ms).
+
+  "Reduce motion" in Settings starts from Windows' Animation effects: positions jump, colours fade in 60 ms and the dash stands still. Snapshots freeze all motion.
+
+  *Check: screen tests green with the new waking, waiting and settings baselines; on the release exe, Task Manager shows 0 % CPU when idle and the owner judges the feel.*
 
 ### M5 End to end (spare account, Experimental, `dv-webhook-test`)
 - [ ] E1 Fresh install: sign in, connect, upload 30 MB, download, delete. *Check: SHA-256 equal; channel has no DiscVault messages afterwards.*
@@ -348,8 +362,9 @@ Draft 1 blind review (critical-reviewer, 5/10, accept with fixes). Answers:
 - **Discord blocks Render's shared IP.** S4/S5's live run failed with Discord's "You are being blocked from
   accessing our API temporarily due to exceeding global rate limits": Render's outgoing IP is shared with other
   apps, and Discord blocks it for about an hour at a time. An earlier note blamed DiscVault's bot; that was
-  wrong. Options: retry when the block lifts, or route the server's Discord calls through a small Cloudflare
-  Worker relay (`apps/discord-relay`, built and tested, not deployed: owner decision).
+  wrong. The owner approved the relay: `apps/discord-relay` is deployed on their
+  Cloudflare account and Render uses it, and S4/S5 passed through it (evidence file). A 429 now reads "Discord
+  is turning away DiscVault's server ... try again in about N minutes" on the website and in the app (#16).
 - **Snapshot renderer.** Windows WARP instead of Ubuntu lavapipe (M4 header).
 
 ### M3 quick review (critical-reviewer, blind, 4/10, reject). Answers:

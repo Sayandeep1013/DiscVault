@@ -164,6 +164,8 @@ async fn pick_the_channel_outcomes() {
         ("error=wrong_account", Err(FlowError::WrongAccount)),
         ("error=no_channel", Err(FlowError::NoChannel)),
         ("error=access_denied", Err(FlowError::Denied)),
+        ("error=discord_busy&wait=34", Err(FlowError::DiscordBusy(Some(34)))),
+        ("error=discord_busy", Err(FlowError::DiscordBusy(None))),
     ];
     for (answer, expected) in cases {
         let opened = Arc::new(Mutex::new(String::new()));
@@ -183,4 +185,16 @@ async fn pick_the_channel_outcomes() {
             "{url}"
         );
     }
+}
+
+#[test]
+fn the_busy_message_names_the_wait_and_says_the_account_is_fine() {
+    assert_eq!(
+        FlowError::DiscordBusy(Some(34)).to_string(),
+        "Discord is turning away DiscVault's server for a short while. Your account is fine. Try again in about 34 minutes."
+    );
+    assert!(FlowError::DiscordBusy(Some(1))
+        .to_string()
+        .ends_with("in about 1 minute."));
+    assert!(FlowError::DiscordBusy(None).to_string().ends_with("in a few minutes."));
 }

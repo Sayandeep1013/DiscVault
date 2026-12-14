@@ -51,6 +51,15 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # New or changed screen pictures (name.new.png, name.diff.png) for review
+      - name: Upload screen snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-snapshots
+          path: apps/desktop/crates/app/tests/snapshots/
+          if-no-files-found: ignore
+
       - name: Release build
         run: cargo build --release --locked -p discvault
 
@@ -66,4 +75,14 @@ jobs:
         with:
           name: DiscVault-windows-x64
           path: apps/desktop/target/release/DiscVault.exe
+          if-no-files-found: error
+
+      # The headless live-test driver (plan E1); never shipped
+      - name: Build the live-test driver
+        run: cargo build --release --locked -p discvault --example e2e
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-driver
+          path: apps/desktop/target/release/examples/e2e.exe
           if-no-files-found: error
