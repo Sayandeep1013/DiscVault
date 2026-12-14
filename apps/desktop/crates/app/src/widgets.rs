@@ -1,0 +1,310 @@
+//! Painted pieces both looks share: buttons, grid paper, dimension lines,
+//! progress lines, the vault drawing and the rail icons.
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, pos2, text::LayoutJob, vec2, Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Response,
+    Role, Sense, Stroke, StrokeKind, TextFormat, Ui, WidgetInfo,
+};
+
+use crate::skin::{Palette, Skin};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// The one main action on a screen.
+    Primary,
+    Quiet,
+    Danger,
+}
+
+/// A button drawn the same way in every state of every screen.
+pub fn button(ui: &mut Ui, p: &Palette, text: &str, tone: Tone) -> Response {
+    button_sized(ui, p, text, tone, None)
+}
+
+pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Option<f32>) -> Response {
+    let font = p.strong(14.5);
+    let enabled = ui.is_enabled();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
+    let height = 36.0;
+    let w = width.unwrap_or(galley.size().x + 32.0).max(galley.size().x + 24.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(w, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hot = enabled && (response.hovered() || response.has_focus());
+    let (fill, stroke, ink) = match (p.skin, tone) {
+        (Skin::Blueprint, Tone::Primary) => (if hot { p.muted } else { p.accent }, Stroke::NONE, p.on_accent),
+        (Skin::Blueprint, Tone::Quiet) => (
+            if hot { p.hover } else { Color32::TRANSPARENT },
+            Stroke::new(1.5, p.line_strong),
+            p.text,
+        ),
+        (Skin::Blueprint, Tone::Danger) => (
+            if hot { p.hover } else { Color32::TRANSPARENT },
+            Stroke::new(1.5, p.danger),
+            p.danger,
+        ),
+        (Skin::Discord, Tone::Primary) => (
+            if hot { darken(p.accent, 0.12) } else { p.accent },
+            Stroke::NONE,
+            p.on_accent,
+        ),
+        (Skin::Discord, Tone::Quiet) => (if hot { p.line_strong } else { p.hover }, Stroke::NONE, p.text),
+        (Skin::Discord, Tone::Danger) => (
+            if hot { darken(p.danger, 0.12) } else { p.danger },
+            Stroke::NONE,
+            Color32::WHITE,
+        ),
+    };
+    let alpha = if enabled { 1.0 } else { 0.45 };
+    let painter = ui.painter();
+    painter.rect(rect, p.r(), fill.gamma_multiply(alpha), stroke, StrokeKind::Inside);
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(3.0), p.r(), Stroke::new(1.5, p.text), StrokeKind::Outside);
+    }
+    let text_pos = rect.center() - galley.size() / 2.0;
+    painter.galley(text_pos, galley, ink.gamma_multiply(alpha));
+    response
+}
+
+fn darken(c: Color32, by: f32) -> Color32 {
+    let f = 1.0 - by;
+    Color32::from_rgb(
+        (c.r() as f32 * f) as u8,
+        (c.g() as f32 * f) as u8,
+        (c.b() as f32 * f) as u8,
+    )
+}
+
+/// Blueprint grid paper: a fine grid with a stronger line every fifth.
+pub fn grid_paper(painter: &Painter, rect: Rect, p: &Palette) {
+    if !p.grid {
+        return;
+    }
+    let fine = Stroke::new(1.0, p.line_strong.gamma_multiply(0.06));
+    let major = Stroke::new(1.0, p.line_strong.gamma_multiply(0.13));
+    let step = 16.0;
+    let mut i: u32 = 0;
+    let mut x = rect.left();
+    while x <= rect.right() {
+        painter.vline(x, rect.y_range(), if i.is_multiple_of(5) { major } else { fine });
+        x += step;
+        i += 1;
+    }
+    i = 0;
+    let mut y = rect.top();
+    while y <= rect.bottom() {
+        painter.hline(rect.x_range(), y, if i.is_multiple_of(5) { major } else { fine });
+        y += step;
+        i += 1;
+    }
+}
+
+/// Text cut to one line with an ellipsis.
+pub fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
+    ui.painter().layout_job(job)
+}
+
+/// A drafting dimension line from `x0` to `x1` with end ticks and the label in a gap.
+pub fn dimension_line(painter: &Painter, x0: f32, x1: f32, y: f32, label: &str, font: FontId, p: &Palette) {
+    let stroke = Stroke::new(1.0, p.line_strong.gamma_multiply(0.85));
+    let galley = painter.layout_no_wrap(label.to_owned(), font, p.text);
+    let mid = (x0 + x1) / 2.0;
+    let gap = galley.size().x / 2.0 + 8.0;
+    painter.hline(x0..=(mid - gap), y, stroke);
+    painter.hline((mid + gap)..=x1, y, stroke);
+    for x in [x0, x1] {
+        painter.vline(x, (y - 6.0)..=(y + 6.0), stroke);
+    }
+    // arrowheads, drafting style: two short strokes
+    for (x, dir) in [(x0, 1.0), (x1, -1.0)] {
+        painter.line_segment([pos2(x, y), pos2(x + 7.0 * dir, y - 3.0)], stroke);
+        painter.line_segment([pos2(x, y), pos2(x + 7.0 * dir, y + 3.0)], stroke);
+    }
+    painter.galley(
+        pos2(mid - galley.size().x / 2.0, y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+}
+
+/// A thin progress line.
+pub fn progress_line(painter: &Painter, rect: Rect, fraction: f32, color: Color32, p: &Palette) {
+    let track = if p.grid {
+        p.line_strong.gamma_multiply(0.2)
+    } else {
+        p.line_strong
+    };
+    let r = CornerRadius::same((rect.height() / 2.0) as u8);
+    painter.rect_filled(rect, r, track);
+    let mut done = rect;
+    done.set_width(rect.width() * fraction.clamp(0.0, 1.0));
+    if done.width() > 0.5 {
+        painter.rect_filled(done, r, color);
+    }
+}
+
+/// The vault drawing on the welcome screen: a safe door in elevation, drawn
+/// with outlines, centre marks and two dimension lines in Blueprint; a flat
+/// rounded vault with a dial in Discord.
+pub fn vault_drawing(painter: &Painter, center: Pos2, size: f32, p: &Palette) {
+    let half = size / 2.0;
+    let body = Rect::from_center_size(center, vec2(size, size * 0.86));
+    let ink = p.line_strong;
+    match p.skin {
+        Skin::Blueprint => {
+            let thick = Stroke::new(2.0, ink);
+            let thin = Stroke::new(1.0, ink.gamma_multiply(0.7));
+            painter.rect_stroke(body, CornerRadius::same(3), thick, StrokeKind::Middle);
+            painter.rect_stroke(body.shrink(10.0), CornerRadius::same(2), thin, StrokeKind::Middle);
+            let dial = body.center();
+            let r = size * 0.2;
+            painter.circle_stroke(dial, r, thick);
+            painter.circle_stroke(dial, r * 0.55, thin);
+            for k in 0..12u32 {
+                let a = k as f32 * std::f32::consts::TAU / 12.0;
+                let dir = vec2(a.cos(), a.sin());
+                painter.line_segment(
+                    [
+                        dial + dir * r,
+                        dial + dir * (r + if k.is_multiple_of(3) { 9.0 } else { 5.0 }),
+                    ],
+                    thin,
+                );
+            }
+            // centre mark
+            let dash = Stroke::new(1.0, ink.gamma_multiply(0.45));
+            painter.hline((body.left() - 14.0)..=(body.right() + 14.0), dial.y, dash);
+            painter.vline(dial.x, (body.top() - 14.0)..=(body.bottom() + 14.0), dash);
+            // hinges and handle
+            for y in [body.top() + body.height() * 0.22, body.bottom() - body.height() * 0.22] {
+                let hinge = Rect::from_center_size(pos2(body.left() - 3.0, y), vec2(6.0, 18.0));
+                painter.rect_stroke(hinge, CornerRadius::ZERO, thin, StrokeKind::Middle);
+            }
+            let handle = Rect::from_center_size(pos2(body.right() - 22.0, dial.y), vec2(8.0, 34.0));
+            painter.rect_stroke(handle, CornerRadius::same(4), thin, StrokeKind::Middle);
+            // dimension lines: width under, height to the right
+            let font = p.mono(11.0);
+            dimension_line(
+                painter,
+                body.left(),
+                body.right(),
+                body.bottom() + 26.0,
+                "9 MiB per piece",
+                font.clone(),
+                p,
+            );
+            let x = body.right() + 30.0;
+            let stroke = Stroke::new(1.0, ink.gamma_multiply(0.85));
+            painter.vline(x, body.y_range(), stroke);
+            for y in [body.top(), body.bottom()] {
+                painter.hline((x - 6.0)..=(x + 6.0), y, stroke);
+            }
+            painter.text(pos2(x + 8.0, dial.y), Align2::LEFT_CENTER, "any size", font, p.text);
+        }
+        Skin::Discord => {
+            painter.rect_filled(body, CornerRadius::same(18), p.raised);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(18),
+                Stroke::new(1.0, p.line_strong),
+                StrokeKind::Inside,
+            );
+            let dial = body.center();
+            painter.circle_filled(dial, half * 0.42, p.accent);
+            painter.circle_filled(dial, half * 0.16, p.raised);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let dir = vec2(a.cos(), a.sin());
+                painter.circle_filled(dial + dir * half * 0.29, 3.0, p.on_accent.gamma_multiply(0.8));
+            }
+            let handle = Rect::from_center_size(pos2(body.right() - 20.0, dial.y), vec2(8.0, 30.0));
+            painter.rect_filled(handle, CornerRadius::same(4), p.line_strong);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Library,
+    Transfers,
+    Settings,
+    Up,
+    Down,
+    Remove,
+    File,
+}
+
+/// Simple line icons, so no icon font is needed.
+pub fn glyph(painter: &Painter, g: Glyph, center: Pos2, size: f32, color: Color32) {
+    let s = Stroke::new(1.6, color);
+    let h = size / 2.0;
+    match g {
+        Glyph::Library => {
+            let cell = size * 0.42;
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let c = center + vec2(dx, dy) * (cell / 2.0 + 1.5);
+                painter.rect_stroke(
+                    Rect::from_center_size(c, vec2(cell, cell)),
+                    CornerRadius::same(2),
+                    s,
+                    StrokeKind::Middle,
+                );
+            }
+        }
+        Glyph::Transfers => {
+            arrow(painter, center + vec2(-h * 0.4, 0.0), size, true, s);
+            arrow(painter, center + vec2(h * 0.4, 0.0), size, false, s);
+        }
+        Glyph::Up => arrow(painter, center, size, true, s),
+        Glyph::Down => arrow(painter, center, size, false, s),
+        Glyph::Settings => {
+            painter.circle_stroke(center, h * 0.36, s);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let dir = vec2(a.cos(), a.sin());
+                painter.line_segment([center + dir * h * 0.58, center + dir * h * 0.92], s);
+            }
+        }
+        Glyph::Remove => {
+            let r = Rect::from_center_size(center + vec2(0.0, h * 0.12), vec2(size * 0.56, size * 0.66));
+            painter.rect_stroke(r, CornerRadius::same(2), s, StrokeKind::Middle);
+            painter.hline((center.x - h * 0.45)..=(center.x + h * 0.45), r.top() - 3.0, s);
+        }
+        Glyph::File => {
+            let r = Rect::from_center_size(center, vec2(size * 0.72, size * 0.92));
+            let fold = size * 0.22;
+            let pts = vec![
+                r.left_top(),
+                pos2(r.right() - fold, r.top()),
+                pos2(r.right(), r.top() + fold),
+                r.right_bottom(),
+                r.left_bottom(),
+                r.left_top(),
+            ];
+            painter.add(egui::Shape::line(pts, s));
+            painter.line_segment(
+                [pos2(r.right() - fold, r.top()), pos2(r.right() - fold, r.top() + fold)],
+                s,
+            );
+            painter.line_segment(
+                [pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)],
+                s,
+            );
+        }
+    }
+}
+
+fn arrow(painter: &Painter, center: Pos2, size: f32, up: bool, s: Stroke) {
+    let h = size * 0.42;
+    let dir = if up { -1.0 } else { 1.0 };
+    let tip = center + vec2(0.0, h * dir);
+    painter.line_segment([center - vec2(0.0, h * dir), tip], s);
+    painter.line_segment([tip, tip + vec2(-h * 0.5, -h * 0.5 * dir)], s);
+    painter.line_segment([tip, tip + vec2(h * 0.5, -h * 0.5 * dir)], s);
+}

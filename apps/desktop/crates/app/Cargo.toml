@@ -5,10 +5,25 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "discvault"
+path = "src/lib.rs"
+
 [[bin]]
 name = "DiscVault"
 path = "src/main.rs"
 
 [dependencies]
 vault-core = { path = "../vault-core" }
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "system_fonts",
+    "accesskit",
+    "clipboard",
+] }
+serde.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
+egui_system_font_provider = "0.38"

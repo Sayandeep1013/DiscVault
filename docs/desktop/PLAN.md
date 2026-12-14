@@ -229,8 +229,8 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [x] S1 Hash session tokens in place (one SQL update), look up by hash. *Check: vitest for lookup; live: existing web sign-in still works after deploy.*
 - [x] S2 `ChunkMeta.attachmentId` (optional) in `packages/core`; written by web finalize and CLI; parse stays compatible. *Check: core tests for old and new manifests.*
 - [x] S3 Desktop sign-in (start with cookie, callback branch, token with PKCE, code expiry, port validation, cleanup). *Check: vitest for PKCE, expiry, port range; live: curl drives start → Discord → loopback stub receives a code → token works on `/api/auth/me`.*
-- [ ] S4 Vault connect (`webhook.incoming`), `bot_configs.kind='webhook'`, old webhooks kept inactive. This is V1: first live run on the spare account, owner presses Authorize once. *Check: row stored, webhook link decrypts, a test message posts through it; response shape recorded in evidence (no secrets).*
-- [ ] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
+- [x] S4 Vault connect (`webhook.incoming`), `bot_configs.kind='webhook'`, old webhooks kept inactive. This is V1: first live run on the spare account, owner presses Authorize once. *Check: row stored, webhook link decrypts, a test message posts through it; response shape recorded in evidence (no secrets).*
+- [x] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
 - [ ] S6 Webhook vaults in existing paths: listing join, `auth/me`, callback routing (no bot no longer means /setup when a webhook vault exists), web delete, web download, `/api/debug` redaction. *Check: live on the spare account: web library lists a webhook file, downloads it identical, deletes it.*
 - [ ] S7 `DELETE /api/v2/files/:id` and `GET .../links` per section 3. *Check: live: links for a bot file and a webhook file both download; delete of an old-webhook file empties it from the channel.*
 - [ ] S8 Remove the spike routes `/api/upload/slot` and `/api/upload/commit`. *Check: both 404 live.*
@@ -348,8 +348,9 @@ Draft 1 blind review (critical-reviewer, 5/10, accept with fixes). Answers:
 - **Discord blocks Render's shared IP.** S4/S5's live run failed with Discord's "You are being blocked from
   accessing our API temporarily due to exceeding global rate limits": Render's outgoing IP is shared with other
   apps, and Discord blocks it for about an hour at a time. An earlier note blamed DiscVault's bot; that was
-  wrong. Options: retry when the block lifts, or route the server's Discord calls through a small Cloudflare
-  Worker relay (`apps/discord-relay`, built and tested, not deployed: owner decision).
+  wrong. The owner approved the relay: `apps/discord-relay` is deployed on their
+  Cloudflare account and Render uses it, and S4/S5 passed through it (evidence file). A 429 now reads "Discord
+  is turning away DiscVault's server ... try again in about N minutes" on the website and in the app (#16).
 - **Snapshot renderer.** Windows WARP instead of Ubuntu lavapipe (M4 header).
 
 ### M3 quick review (critical-reviewer, blind, 4/10, reject). Answers:

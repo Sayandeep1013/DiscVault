@@ -51,6 +51,15 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # New or changed screen pictures (name.new.png, name.diff.png) for review
+      - name: Upload screen snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-snapshots
+          path: apps/desktop/crates/app/tests/snapshots/
+          if-no-files-found: ignore
+
       - name: Release build
         run: cargo build --release --locked -p discvault
 
