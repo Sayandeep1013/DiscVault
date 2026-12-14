@@ -4,6 +4,7 @@ import { generateSessionToken, parseState } from "@/lib/auth";
 import { upsertUser, createSession, getBotConfig, createLoginCode } from "@/lib/db";
 import { LOGIN_CODE_TTL_MS, loopbackRedirect, newLoginCode, parsePort } from "@/lib/desktop-auth";
 import { completeConnect } from "@/lib/vault-connect";
+import { DiscordBusyError } from "@/lib/discord-http";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
       return done({ code: loginCode });
     } catch (err) {
       console.error("Desktop auth callback error:", err instanceof Error ? err.message : err);
-      return done({ error: "auth_failed" });
+      return done(err instanceof DiscordBusyError ? busyParams(err.waitMinutes) : { error: "auth_failed" });
     }
   }
 
@@ -43,14 +44,15 @@ export async function GET(req: NextRequest) {
     const result = code ? await completeConnect(code, connect.uid) : { ok: false as const, error: cancelled ? "access_denied" as const : "connect_failed" as const };
     if (connect.ret === "desktop") {
       const res = NextResponse.redirect(loopbackRedirect(connect.port, {
-        ...(result.ok ? { connected: "1" } : { error: result.error }),
+        ...(result.ok ? { connected: "1" } : result.error === "discord_busy" ? busyParams(result.waitMinutes) : { error: result.error }),
         state: connect.appState,
       }));
       res.cookies.delete("dv_oauth_state");
       return res;
     }
     if (!result.ok) {
-      const res = NextResponse.redirect(`${appUrl}/settings?connect_error=${result.error}`);
+      const wait = result.error === "discord_busy" && result.waitMinutes ? `&wait=${result.waitMinutes}` : "";
+      const res = NextResponse.redirect(`${appUrl}/settings?connect_error=${result.error}${wait}`);
       res.cookies.delete("dv_oauth_state");
       return res;
     }
@@ -72,8 +74,17 @@ export async function GET(req: NextRequest) {
     return await webSignIn(discordUser.id, isFirstLogin ? `${appUrl}/setup` : `${appUrl}/`);
   } catch (err) {
     console.error("Auth callback error:", err);
+    if (err instanceof DiscordBusyError) {
+      const q = new URLSearchParams(busyParams(err.waitMinutes));
+      return NextResponse.redirect(`${appUrl}/login?${q}`);
+    }
     return NextResponse.redirect(`${appUrl}/login?error=auth_failed`);
   }
+}
+
+/** `error=discord_busy`, plus `wait` in minutes when Discord said how long. */
+function busyParams(waitMinutes: number | null | undefined): Record<string, string> {
+  return { error: "discord_busy", ...(waitMinutes ? { wait: String(waitMinutes) } : {}) };
 }
 
 // Web sign-in: 200 + JS redirect so the cookie is stored before navigation

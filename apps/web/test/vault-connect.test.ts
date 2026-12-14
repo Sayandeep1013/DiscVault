@@ -26,14 +26,21 @@ let calls: Call[] = [];
 let tokenWebhook: Record<string, unknown> | undefined;
 let discordUserId = "u1";
 let webhookStatus = 200;
+let tokenBusy: { header?: string; body?: unknown } | null = null;
+let userBusy = false;
 
 function fakeDiscord() {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, method: init?.method ?? "GET", body: String(init?.body ?? "") });
     if (url.endsWith("/oauth2/token")) {
+      if (tokenBusy) {
+        const headers = tokenBusy.header ? { "retry-after": tokenBusy.header } : undefined;
+        return Response.json(tokenBusy.body ?? { message: "You are being rate limited." }, { status: 429, headers });
+      }
       return Response.json({ access_token: "access", ...(tokenWebhook ? { webhook: tokenWebhook } : {}) });
     }
+    if (url.endsWith("/users/@me") && userBusy) return Response.json({ retry_after: 61.5 }, { status: 429 });
     if (url.endsWith("/users/@me")) return Response.json({ id: discordUserId, username: "tester", avatar: null });
     if (url.includes("/webhooks/")) {
       if (webhookStatus !== 200) return Response.json({ code: 0, message: "boom" }, { status: webhookStatus });
@@ -51,6 +58,8 @@ beforeEach(() => {
   logs.length = 0;
   discordUserId = "u1";
   webhookStatus = 200;
+  tokenBusy = null;
+  userBusy = false;
   tokenWebhook = { id: "555", token: SECRET, channel_id: "777", guild_id: "888", url: `https://discord.com/api/webhooks/555/${SECRET}` };
   vi.stubGlobal("fetch", fakeDiscord());
   for (const level of ["log", "warn", "error"] as const) {
@@ -64,6 +73,7 @@ afterEach(() => {
 
 const { GET: connectStart } = await import("@/app/api/vault/connect/route");
 const { GET: callback } = await import("@/app/api/auth/callback/route");
+const { busyMessage, connectMessage } = await import("@/lib/messages");
 
 async function pickChannel(query: string, discordQuery = "code=discord-code") {
   const res = await connectStart(new NextRequest(`https://discvault.example/api/vault/connect?${query}`));
@@ -151,5 +161,63 @@ describe("pick the channel", () => {
   it("refuses a bad desktop link", async () => {
     const res = await connectStart(new NextRequest("https://discvault.example/api/vault/connect?return=desktop&port=22&state=app-state-0123456789"));
     expect(res.status).toBe(400);
+  });
+});
+
+describe("Discord turning the server away (429)", () => {
+  it("desktop sign-in is told to wait, with the minutes Discord gave", async () => {
+    tokenBusy = { header: "2008" };
+    const start = await import("@/app/api/auth/desktop/start/route");
+    const res = await start.GET(new NextRequest(
+      "https://discvault.example/api/auth/desktop/start?port=50111&state=app-state-0123456789&challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&method=S256",
+    ));
+    const state = new URL(res.headers.get("location")!).searchParams.get("state")!;
+    const req = new NextRequest(`https://discvault.example/api/auth/callback?code=c&state=${state}`);
+    req.cookies.set("dv_oauth_state", res.cookies.get("dv_oauth_state")!.value);
+    const loc = new URL((await callback(req)).headers.get("location")!);
+    expect(loc.origin).toBe("http://127.0.0.1:50111");
+    expect(loc.searchParams.get("error")).toBe("discord_busy");
+    expect(loc.searchParams.get("wait")).toBe("34");
+  });
+
+  it("web sign-in lands on the login page with the wait", async () => {
+    userBusy = true; // the code exchange works, "who signed in" is refused
+    const login = await import("@/app/api/auth/login/route");
+    const res = await login.GET(new NextRequest("https://discvault.example/api/auth/login"));
+    const state = new URL(res.headers.get("location")!).searchParams.get("state")!;
+    const req = new NextRequest(`https://discvault.example/api/auth/callback?code=c&state=${state}`);
+    req.cookies.set("dv_oauth_state", res.cookies.get("dv_oauth_state")!.value);
+    const loc = new URL((await callback(req)).headers.get("location")!);
+    expect(loc.pathname).toBe("/login");
+    expect(loc.searchParams.get("error")).toBe("discord_busy");
+    expect(loc.searchParams.get("wait")).toBe("2");
+  });
+
+  it("Pick the channel tells the desktop app, and removes the webhook it couldn't save", async () => {
+    userBusy = true;
+    const res = await pickChannel(DESKTOP);
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.searchParams.get("error")).toBe("discord_busy");
+    expect(saved).toHaveLength(0);
+    expect(calls.some((c) => c.method === "DELETE" && c.url.includes("/webhooks/555/"))).toBe(true);
+    expect(logs.join("\n")).not.toContain(SECRET);
+  });
+
+  it("no wait given: still a clear message", async () => {
+    tokenBusy = { body: { message: "blocked" } };
+    const loc = new URL((await pickChannel("return=web")).headers.get("location")!);
+    expect(loc.searchParams.get("connect_error")).toBe("discord_busy");
+    expect(loc.searchParams.has("wait")).toBe(false);
+    expect(connectMessage("discord_busy", null)).toContain("in a few minutes");
+  });
+
+  it("the words", () => {
+    expect(busyMessage("34")).toBe(
+      "Discord is turning away DiscVault's server for a short while. Your account is fine. Try again in about 34 minutes.",
+    );
+    expect(busyMessage("1")).toContain("about 1 minute.");
+    expect(busyMessage("x")).toContain("in a few minutes");
+    expect(connectMessage("wrong_account", null)).toContain("different Discord account");
+    expect(connectMessage("anything-else", null)).toBe("Connecting the channel didn't work. Try again.");
   });
 });

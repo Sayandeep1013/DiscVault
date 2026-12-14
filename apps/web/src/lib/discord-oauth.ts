@@ -1,4 +1,4 @@
-import { discordFetch } from "./discord-http";
+import { discordFetch, throwIfBusy } from "./discord-http";
 
 export interface DiscordUser {
   id: string;
@@ -42,6 +42,7 @@ export async function exchangeCodeForGrant(code: string): Promise<{ accessToken:
       redirect_uri: process.env.DISCORD_REDIRECT_URI!,
     }),
   });
+  await throwIfBusy(res);
   if (!res.ok) {
     // Discord's error body names the problem (invalid_grant…) and holds no secret
     const text = (await res.text()).slice(0, 300);
@@ -64,6 +65,7 @@ export async function getDiscordUser(accessToken: string): Promise<DiscordUser> 
   const res = await discordFetch("/api/v10/users/@me", {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+  await throwIfBusy(res);
   if (!res.ok) throw new Error(`Discord user fetch failed: ${res.status}`);
   return res.json() as Promise<DiscordUser>;
 }

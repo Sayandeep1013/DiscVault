@@ -13,3 +13,32 @@ export function discordFetch(path: string, init: RequestInit = {}): Promise<Resp
   }
   return fetch(`https://discord.com${path}`, init);
 }
+
+/**
+ * Discord answered 429: it is turning away this server's address for a while
+ * (Render's shared IPs get blocked when other apps on them flood Discord).
+ * Nothing is wrong with the user's account; they only need to wait.
+ */
+export class DiscordBusyError extends Error {
+  constructor(public readonly retryAfterSec: number | null) {
+    super(`Discord is not taking requests from this server for now${retryAfterSec ? ` (retry in ${retryAfterSec}s)` : ""}`);
+    this.name = "DiscordBusyError";
+  }
+
+  /** Whole minutes to tell the user, at least 1; null when Discord didn't say. */
+  get waitMinutes(): number | null {
+    return this.retryAfterSec === null ? null : Math.max(1, Math.ceil(this.retryAfterSec / 60));
+  }
+}
+
+/** Throws DiscordBusyError for a 429, reading the wait from the header or the JSON body. */
+export async function throwIfBusy(res: Response): Promise<void> {
+  if (res.status !== 429) return;
+  const header = Number(res.headers.get("retry-after"));
+  let wait: number | null = Number.isFinite(header) && header > 0 ? header : null;
+  if (wait === null) {
+    const body = (await res.clone().json().catch(() => null)) as { retry_after?: unknown } | null;
+    if (typeof body?.retry_after === "number" && body.retry_after > 0) wait = body.retry_after;
+  }
+  throw new DiscordBusyError(wait === null ? null : Math.ceil(wait));
+}
