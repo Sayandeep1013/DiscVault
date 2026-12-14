@@ -233,7 +233,7 @@ Done only when the Check passes. `[ ]` open, `[x]` done.
 - [x] S5 `GET /api/v2/vault`, `GET/POST /api/v2/files` with trust rules, redaction of webhook links in errors. *Check: vitest: foreign guild refused, foreign file ID 409, no token in error text; live calls with a device session.*
 - [ ] S6 Webhook vaults in existing paths: listing join, `auth/me`, callback routing (no bot no longer means /setup when a webhook vault exists), web delete, web download, `/api/debug` redaction. *Check: live on the spare account: web library lists a webhook file, downloads it identical, deletes it.*
 - [ ] S7 `DELETE /api/v2/files/:id` and `GET .../links` per section 3. *Check: live: links for a bot file and a webhook file both download; delete of an old-webhook file empties it from the channel.*
-- [ ] S8 Remove the spike routes `/api/upload/slot` and `/api/upload/commit`. *Check: both 404 live.*
+- [x] S8 Remove the spike routes `/api/upload/slot` and `/api/upload/commit`. *Check: both 404 live.* Done 15 Dec: both 404 (`evidence/2026-12-15-live-checks.md`).
 
 ### M3 Desktop core (`vault-core`)
 - [x] C1 Workspace and `desktop.yml`: fmt, clippy -D warnings, tests, Windows release build, exe artifact with size in the job summary. *Check: CI green, artifact present.*
@@ -255,7 +255,7 @@ difference, and a deliberate change is re-baselined the same way.
 - [x] A3 Library: sheets (Blueprint), cards (Discord), search, kind filter. *Check: baselines with 0, 1 and 12 files, incl. names in Japanese, Hindi and with emoji.*
 - [x] A4 Transfers: running, paused, failed, deleting. *Check: baselines per state.*
 - [ ] A5 Drag and drop, picker, save dialog, delete confirm. *Check (steps on the release exe): drop 2 files → both listed in Transfers; Upload files → picker opens; Download → save dialog shows Downloads; Delete → confirm text as in 4.6.*
-- [ ] A6 Settings, sign out, Credential Manager. *Check: baseline of Settings; steps: sign out → `cmdkey /list` shows no DiscVault entry.*
+- [x] A6 Settings, sign out, Credential Manager. *Check: baseline of Settings; steps: sign out → `cmdkey /list` shows no DiscVault entry.* Done 15 Dec: baselines `blueprint_settings`, `discord_settings`; live sign-out left no entry (`evidence/2026-12-15-live-checks.md`).
 - [ ] A7 Keep awake and quit prompt. *Check (steps): during an upload `powercfg /requests` lists DiscVault; closing the window shows the quit prompt; after the upload it is gone.*
 - [x] A8 Update check (GitHub Releases, once a day, no auto-install). *Check: wiremock test.*
 - [x] A9 Motion (owner, 14 Dec: "nothing should feel stiff"). All of it in `app/src/motion.rs`, ease-out, repaints only while something moves:

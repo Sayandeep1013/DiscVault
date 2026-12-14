@@ -1,8 +1,27 @@
 # Handoff: where the desktop app and the webhook-vault website stand
 
-Last updated 14 Dec 2026 (end of session). Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
+Last updated 15 Dec 2026. Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
 
-## In one paragraph
+## Update, 15 Dec 2026: merged and live
+
+- The owner approved the relay deploy. `discvault-discord-relay` version `13d4dff0` is live with the webhook-check line.
+- **#17 is merged** (`b4eecba`). **#18 was rebased onto main and merged** (`3c65dc4`). Both were squashed, and CI was green on the rebased head. Render has deployed `3c65dc4`.
+- **The live driver run passed: ALL ok.** Upload, download with identical SHA-256, delete (pieces removed), cancel with cleanup, sign-out, and the Credential Manager entry removed. Details in `evidence/2026-12-15-live-checks.md`.
+- Ticked: **S8** (both spike routes 404) and **A6**.
+- The driver signed out, so the `e2e` profile now has no saved sign-in. The next run will need the browser sign-in (step 4 below).
+
+### Next steps now
+
+1. Open `dv-webhook-test` in the spare account's browser (chrome-devtools). Confirm no messages are left from the 15 Dec run, then tick **E1**.
+2. Delete yesterday's leftover `vv_YnBzIOd3v-` from the spare account's library.
+3. Live checks in the signed-in browser: **S6**, **S7** (links for a bot file and a webhook file), **W1** and **W2** (20 MB round trip, 150 MB refused). Then tick them.
+4. **A5** and **A7**: steps on the release exe (drop, picker, save dialog, delete confirm; `powercfg /requests` and the quit prompt during an upload).
+5. **E2** and **E3**, then **R1/R2** (GitHub Release).
+
+The rest of this file is the 14 Dec state, kept for its details. Its "Branches" and "Next steps" sections are done up to the driver run.
+
+## In one paragraph (14 Dec)
+
 
 The Rust desktop app (`apps/desktop`) is built, wired to the engine, and green in CI. Its own worker code passed a live test against the real server and Discord: sign-in, a 30 MB upload, and a download with identical SHA-256. Two independent code reviews found real bugs in the desktop worker and in the website. All of them are fixed and green in CI. **Nothing from this session is merged yet.** The owner paused before the last step. Before the merge, the Discord relay (Cloudflare Worker) needs a one-line allowlist change deployed. The owner said "not now", so that waits for their go-ahead. After the relay change and the merge, the live delete, cancel and sign-out checks run. Then the plan's E1 is done.
 
