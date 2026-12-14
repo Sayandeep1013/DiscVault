@@ -1,5 +1,9 @@
-//! Update check against GitHub Releases (plan A8). It only tells: installing a
+//! Update check against GitHub Releases (plan A8), for copies not installed
+//! with Setup (those update themselves, plan R3). It only tells: installing a
 //! newer version stays a download the user starts from the release page.
+//!
+//! The repository also publishes the CLI (tags `vX.Y.Z`), so only releases
+//! tagged `desktop-vX.Y.Z` count.
 
 use std::time::Duration;
 
@@ -8,6 +12,8 @@ use serde::Deserialize;
 
 pub const GITHUB_API: &str = "https://api.github.com";
 pub const REPO: &str = "Sayandeep1013/DiscVault";
+/// Tags of desktop releases start with this.
+pub const TAG_PREFIX: &str = "desktop-v";
 
 /// A published release newer than the running app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,15 +44,16 @@ struct Latest {
     prerelease: bool,
 }
 
-/// The latest release of `repo`, if it is newer than `current`. No releases yet,
-/// drafts, pre-releases and tags that aren't `major.minor.patch` all mean `None`.
+/// The newest desktop release of `repo`, if it is newer than `current`. No
+/// desktop release yet, drafts, pre-releases and tags that aren't
+/// `desktop-vmajor.minor.patch` all mean `None`.
 pub async fn newer_release(api_base: &str, repo: &str, current: &str) -> Result<Option<Release>, UpdateError> {
     let http = reqwest::Client::builder()
         .user_agent(concat!("DiscVault-desktop/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| UpdateError::Network(e.to_string()))?;
-    let url = format!("{}/repos/{repo}/releases/latest", api_base.trim_end_matches('/'));
+    let url = format!("{}/repos/{repo}/releases?per_page=30", api_base.trim_end_matches('/'));
     let response = http
         .get(url)
         .header(ACCEPT, "application/vnd.github+json")
@@ -64,8 +71,15 @@ pub async fn newer_release(api_base: &str, repo: &str, current: &str) -> Result<
         .bytes()
         .await
         .map_err(|e| UpdateError::Network(e.without_url().to_string()))?;
-    let latest: Latest = serde_json::from_slice(&body).map_err(|e| UpdateError::BadResponse(e.to_string()))?;
-    if latest.draft || latest.prerelease || !is_newer(&latest.tag_name, current) {
+    let releases: Vec<Latest> = serde_json::from_slice(&body).map_err(|e| UpdateError::BadResponse(e.to_string()))?;
+    // newest first, as GitHub lists them
+    let Some(latest) = releases
+        .into_iter()
+        .find(|r| !r.draft && !r.prerelease && r.tag_name.trim().starts_with(TAG_PREFIX))
+    else {
+        return Ok(None);
+    };
+    if !is_newer(&latest.tag_name, current) {
         return Ok(None);
     }
     Ok(Some(Release {
@@ -74,9 +88,10 @@ pub async fn newer_release(api_base: &str, repo: &str, current: &str) -> Result<
     }))
 }
 
-/// The tag without spaces or one leading `v`.
+/// The tag without spaces, `desktop-` and one leading `v`.
 fn bare(tag: &str) -> &str {
     let tag = tag.trim();
+    let tag = tag.strip_prefix("desktop-").unwrap_or(tag);
     tag.strip_prefix(['v', 'V']).unwrap_or(tag)
 }
 

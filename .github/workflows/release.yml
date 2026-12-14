@@ -1,12 +1,13 @@
 name: Release
 
-# Push a tag vX.Y.Z (same as the workspace version in apps/desktop/Cargo.toml)
+# Push a tag desktop-vX.Y.Z (X.Y.Z = the workspace version in apps/desktop/Cargo.toml)
 # to publish DiscVault-win-Setup.exe and the update packages on GitHub Releases.
 # Installed copies find the new version there and update themselves (plan R3).
+# Plain vX.Y.Z tags belong to the CLI on npm.
 
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["desktop-v*.*.*"]
 
 permissions:
   contents: write
@@ -33,10 +34,10 @@ jobs:
 
       - name: Tag matches the app version, release notes exist
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $tag = "${{ github.ref_name }}" -replace '^desktop-v', ''
           $line = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
           $version = $line.Matches[0].Groups[1].Value
-          if ($tag -ne $version) { throw "Tag v$tag doesn't match the app version $version in apps/desktop/Cargo.toml" }
+          if ($tag -ne $version) { throw "Tag desktop-v$tag doesn't match the app version $version in apps/desktop/Cargo.toml" }
           $notes = "../../docs/desktop/release-notes/v$version.md"
           if (-not (Test-Path $notes)) { throw "Missing $notes" }
           "VERSION=$version" >> $env:GITHUB_ENV
@@ -95,8 +96,8 @@ jobs:
             --token ${{ secrets.GITHUB_TOKEN }} `
             --outputDir Releases `
             --publish `
-            --releaseName "DiscVault $env:VERSION" `
-            --tag v$env:VERSION
+            --releaseName "DiscVault for Windows $env:VERSION" `
+            --tag desktop-v$env:VERSION
           if ($LASTEXITCODE -ne 0) { throw "vpk upload failed" }
 
       - name: Checksums and install guide
@@ -109,5 +110,5 @@ jobs:
           $sums | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           $body = (Get-Content -Raw $env:NOTES) + "`n## SHA-256`n`n``````text`n" + ($sums -join "`n") + "`n```````n"
           $body | Set-Content -Encoding utf8NoBOM notes-with-sums.md
-          gh release upload "v$env:VERSION" SHA256SUMS.txt --clobber --repo ${{ github.repository }}
-          gh release edit "v$env:VERSION" --notes-file notes-with-sums.md --repo ${{ github.repository }}
+          gh release upload "desktop-v$env:VERSION" SHA256SUMS.txt --clobber --repo ${{ github.repository }}
+          gh release edit "desktop-v$env:VERSION" --notes-file notes-with-sums.md --repo ${{ github.repository }}
