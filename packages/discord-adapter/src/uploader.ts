@@ -39,6 +39,10 @@ export async function uploadChunk(
     } catch (err: unknown) {
       lastError = err;
 
+      // The client already gave up on a wait longer than its limit
+      // (createDiscordClient's rejectOnRateLimit): trying again can't help.
+      if (isRejectedWait(err)) throw err;
+
       if (isRateLimitError(err)) {
         const retryAfter = getRetryAfterMs(err) ?? BASE_RETRY_DELAY_MS * 2 ** attempt;
         console.error(`  [rate limit] waiting ${retryAfter}ms before retry...`);
@@ -88,6 +92,13 @@ function getPermissionHint(code: number | null): string | null {
     default:
       return null;
   }
+}
+
+/** @discordjs/rest's RateLimitError: thrown when rejectOnRateLimit says don't wait. */
+function isRejectedWait(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as Record<string, unknown>;
+  return typeof e["retryAfter"] === "number" && String(e["name"]).startsWith("RateLimitError");
 }
 
 function isRateLimitError(err: unknown): boolean {

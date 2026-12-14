@@ -23,6 +23,7 @@ const pending: Array<Promise<unknown>> = [];
 const botCalls: string[] = [];
 const webCalls: Array<{ method: string; url: string }> = [];
 const logs: string[] = [];
+let botFail: unknown = null; // what the bot client throws, when set
 
 vi.mock("next/server", async (orig) => ({
   ...(await orig<typeof import("next/server")>()),
@@ -42,13 +43,18 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@discvault/discord-adapter", () => ({
   createDiscordClient: () => ({
-    get: async (route: string) => { botCalls.push(`GET ${route}`); return { attachments: [{ url: `https://cdn.example${route}`, filename: "x" }] }; },
+    get: async (route: string) => {
+      botCalls.push(`GET ${route}`);
+      if (botFail) throw botFail;
+      return { attachments: [{ url: `https://cdn.example${route}`, filename: "x" }] };
+    },
     delete: async (route: string) => { botCalls.push(`DELETE ${route}`); },
   }),
 }));
 
 const fileRoute = await import("@/app/api/v2/files/[fileId]/route");
 const linksRoute = await import("@/app/api/v2/files/[fileId]/links/route");
+const downloadRoute = await import("@/app/api/download/[fileId]/route");
 const params = { params: Promise.resolve({ fileId: "f1" }) };
 const req = (path: string, method = "GET") =>
   new NextRequest(`https://discvault.example${path}`, { method, headers: { authorization: "Bearer t" } });
@@ -59,6 +65,7 @@ beforeEach(() => {
   hasGuild = false;
   botGuilds = ["g1"];
   webhookAnswer = null;
+  botFail = null;
   row = { id: "f1", ownerId: "u1", guildId: "g1", webhookId: "555", manifestChannelId: "c1", manifestMessageId: "199",
     deleted: false, manifest };
   for (const a of [deleted, pending, botCalls, webCalls, logs]) a.length = 0;
@@ -194,5 +201,51 @@ describe("GET /api/v2/files/:id/links", () => {
     expect(res.status).toBe(502);
     expect(JSON.stringify(await res.json())).not.toContain(SECRET);
     expect(logs.join("\n")).not.toContain(SECRET);
+  });
+});
+
+// @discordjs/rest's RateLimitError, as thrown when rejectOnRateLimit says give up
+const rateLimited = () =>
+  Object.assign(new Error("Too Many Requests"), { name: "RateLimitError", retryAfter: 1_830_000, scope: "user", global: false });
+
+describe("Discord tells the bot to wait", () => {
+  it("links: 503 with how long, not a bare 502", async () => {
+    row = { ...row!, webhookId: null };
+    botFail = rateLimited();
+    const res = await linksRoute.GET(req("/api/v2/files/f1/links"), params);
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toContain("Try again in about 31 minutes");
+  });
+
+  it("download check: says so before any download starts", async () => {
+    row = { ...row!, webhookId: null };
+    botFail = rateLimited();
+    const res = await downloadRoute.GET(req("/api/download/f1?check=1"), params);
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toContain("Try again in about 31 minutes");
+  });
+
+  it("download without check: the same message, as JSON, instead of a stream that breaks off", async () => {
+    row = { ...row!, webhookId: null };
+    botFail = rateLimited();
+    const res = await downloadRoute.GET(req("/api/download/f1"), params);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("content-type")).toContain("application/json");
+  });
+
+  it("download check: ok when the first piece can be reached, without fetching the bytes", async () => {
+    row = { ...row!, webhookId: null };
+    const res = await downloadRoute.GET(req("/api/download/f1?check=1"), params);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(botCalls).toEqual(["GET /channels/c1/messages/100"]);
+    expect(webCalls.filter((c) => c.url.startsWith("https://cdn.example"))).toEqual([]);
+  });
+
+  it("any other error is not mistaken for a wait", async () => {
+    row = { ...row!, webhookId: null };
+    botFail = Object.assign(new Error("Missing Access"), { code: 50001, status: 403 });
+    const res = await linksRoute.GET(req("/api/v2/files/f1/links"), params);
+    expect(res.status).toBe(502);
   });
 });

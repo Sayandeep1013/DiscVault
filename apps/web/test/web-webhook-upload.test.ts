@@ -19,6 +19,7 @@ let existing: Record<string, unknown> | null;
 const botSaves: Array<{ manifest: Record<string, unknown>; meta: Record<string, unknown> }> = [];
 const saves: Array<{ manifest: Record<string, unknown>; meta: Record<string, unknown> }> = [];
 const botUploads: string[] = [];
+let botUploadFail: unknown = null; // what the bot's uploadChunk throws, when set
 type Call = { method: string; url: string; init?: RequestInit };
 let calls: Call[];
 let answers: Array<() => Response>;
@@ -45,6 +46,7 @@ vi.mock("@discvault/discord-adapter", () => ({
   createDiscordClient: () => ({}),
   uploadChunk: vi.fn(async (_rest: unknown, channelId: string, name: string) => {
     botUploads.push(`${channelId} ${name}`);
+    if (botUploadFail) throw botUploadFail;
     return { messageId: "bm1", channelId, attachmentId: "ba1", attachmentUrl: "x" };
   }),
 }));
@@ -90,6 +92,7 @@ beforeEach(() => {
   calls = [];
   answers = [];
   for (const a of [saves, botSaves, botUploads, logs]) a.length = 0;
+  botUploadFail = null;
   delete process.env.DISCORD_RELAY_URL;
   delete process.env.DISCORD_RELAY_KEY;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -210,6 +213,14 @@ describe("POST /api/upload/chunk, webhook vault", () => {
     expect(res.status).toBe(200);
     expect(botUploads).toEqual([`b1 ${FILE_ID}.part000000.bin`]);
     expect(calls).toHaveLength(0);
+  });
+
+  it("the bot told to wait half an hour: 503 that says how long, not an empty failure", async () => {
+    botConfig = { guildId: "g9" };
+    botUploadFail = Object.assign(new Error(""), { name: "RateLimitError[/channels/:id/messages]", retryAfter: 1_435_050, scope: "user" });
+    const res = await chunkRoute.POST(pieceReq(new Uint8Array(6), { "x-file-size": "6" }));
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toContain("Try again in about 24 minutes");
   });
 
   it("no vault at all, or not signed in: 401", async () => {
