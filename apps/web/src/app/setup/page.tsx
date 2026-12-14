@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { VaultMark } from "@/components/Blueprint";
+import { PickChannelPanel } from "@/components/VaultChannel";
 
 // Discord bot tokens encode the bot's client ID in their first segment (base64).
 // This lets us build the invite URL without asking the user to find it separately.
@@ -35,6 +36,11 @@ function SetupContent() {
     vaultChannelIds: "",
     manifestChannelId: "",
   });
+
+  // Bot setup is the advanced way; it opens by itself when asked for
+  // (Settings, "Add bot server") or when arriving from a friend's invite code.
+  const prefilled = Boolean(searchParams.get("guildId") || searchParams.get("vaultChannelIds") || searchParams.get("manifestChannelId"));
+  const [advanced, setAdvanced] = useState(prefilled || searchParams.get("advanced") === "1");
 
   // Pre-fill channel fields when arriving from an invite code
   useEffect(() => {
@@ -91,10 +97,26 @@ function SetupContent() {
       <nav className="border-b border-blueprint-border bg-blueprint-navy px-6 py-3 flex items-center gap-3">
         <span className="text-blueprint-cyan"><VaultMark size={28} /></span>
         <h1 className="lettering text-2xl font-semibold leading-none text-blueprint-cyan">Set up your vault</h1>
-        <span className="text-blueprint-muted text-xs ml-auto">Step {step} of 3</span>
       </nav>
 
       <main className="px-6 py-8 max-w-xl mx-auto flex flex-col gap-5">
+
+        <PickChannelPanel />
+
+        <details
+          id="advanced"
+          open={advanced}
+          onToggle={(e) => setAdvanced((e.currentTarget as HTMLDetailsElement).open)}
+          className="border border-blueprint-border"
+        >
+          <summary className="px-4 py-3 cursor-pointer text-sm text-blueprint-cyanDim hover:text-blueprint-cyan">
+            Advanced: use your own bot
+          </summary>
+          <div className="px-4 pb-4 flex flex-col gap-5">
+          <p className="text-blueprint-muted text-xs leading-relaxed">
+            Only needed for the command-line tool, or to share a vault with friends. You make a bot in
+            Discord&apos;s developer portal and paste its token here. Step {step} of 3.
+          </p>
 
         {/* ── Step 1: Create the bot ── */}
         <StepPanel index={1} current={step} title="Create a Discord Bot">
@@ -324,6 +346,8 @@ function SetupContent() {
             </div>
           )}
         </StepPanel>
+          </div>
+        </details>
 
       </main>
     </div>
