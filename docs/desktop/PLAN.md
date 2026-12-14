@@ -283,9 +283,9 @@ difference, and a deliberate change is re-baselined the same way.
 - [ ] W2 Web upload for webhook vaults through the server, refused over 100 MB per file with "Use the desktop app for files over 100 MB". *Check: live: 20 MB round trip works, 150 MB refused.*
 
 ### M7 Release
-- [ ] R1 GitHub Release: exe, SHA-256, user guide with the SmartScreen "More info → Run anyway" step until signing exists. *Check: link downloads, checksum matches.*
+- [x] R1 GitHub Release: exe, SHA-256, user guide with the SmartScreen "More info → Run anyway" step until signing exists. *Check: link downloads, checksum matches.* Done 15 Dec (`evidence/2026-12-15-live-checks.md`).
 - [ ] R2 Owner decisions in section 10 recorded here.
-- [ ] R3 Installer, Start menu and in-app updates (owner, 15 Dec 2026: "findable via search", "proper updates inside the app"). Velopack: `DiscVault-win-Setup.exe` installs per user (no admin), adds a Start menu entry and an uninstall entry; the app checks GitHub Releases once a day, downloads in the background, installs on the next start or with **Restart to update**. `release.yml` publishes on a `v*` tag. *Check: install from the release, found by Windows search; publish the next version; the installed app updates itself to it.*
+- [x] R3 Installer, Start menu and in-app updates (owner, 15 Dec 2026: "findable via search", "proper updates inside the app"). Velopack: `DiscVault-win-Setup.exe` installs per user (no admin), adds a Start menu entry and an uninstall entry; the app checks GitHub Releases once a day, downloads in the background, installs on the next start or with **Restart to update**. `release.yml` publishes on a `desktop-v*` tag (plain `v*` is the CLI). *Check: install from the release, found by Windows search; publish the next version; the installed app updates itself to it.* Done 15 Dec (`evidence/2026-12-15-live-checks.md`).
 - [ ] R4 Limits (owner, 15 Dec 2026: "do limit testing too"). *Check: `limits` driver live: empty and 1-byte files, exactly one piece and one piece plus a byte, non-ASCII and long names, 25 files at once, one 1 GB file with peak memory; website 100 MB cap; every case cleaned up in Discord.* 15 Dec: all 8 desktop cases pass; the website cap is still to see on a webhook-only account (`evidence/2026-12-15-live-checks.md`).
 
 ## 8. Checker and reviewer

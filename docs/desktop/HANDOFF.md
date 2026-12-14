@@ -2,6 +2,15 @@
 
 Last updated 15 Dec 2026. Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
 
+## Update, 15 Dec 2026 (night): released, installed, updates itself
+
+- **Merged:** #20 (website says "Discord is busy" when the bot is told to wait), #21 (limits driver), #22 (installer, Start menu, in-app updates), #23 (desktop tags `desktop-vX.Y.Z`; `vX.Y.Z` is the CLI's), #24 (evidence), #25 (0.1.1).
+- **Released:** `desktop-v0.1.0` and `desktop-v0.1.1` on GitHub Releases. Push a `desktop-vX.Y.Z` tag matching `apps/desktop/Cargo.toml` (and add `docs/desktop/release-notes/vX.Y.Z.md`) to release; `release.yml` does the rest.
+- **On the owner's PC:** installed in `D:\Apps\DiscVault`, data in `G:\CDriveOffload\DiscVault` (junction from `%APPDATA%\DiscVault`), Start menu entry, found by Windows search. It updated itself 0.1.0 → 0.1.1. Not signed in (the owner signs in on first use).
+- **Ticked:** E1, S6, W1, R1, R3. W2's 20 MB round trip passed on the bot path. Limits (R4) 8/8 on the desktop; the website's 100 MB cap still needs a webhook-only account.
+- **Open:** A5, A7 (need a person at the window), E2, E3 (idle memory 163 MiB against 80 MB, almost all the AMD graphics driver: owner decision), R2, W2's 150 MB refusal.
+- Details and numbers: `evidence/2026-12-15-live-checks.md`.
+
 ## Update, 15 Dec 2026: merged and live
 
 - The owner approved the relay deploy. `discvault-discord-relay` version `13d4dff0` is live with the webhook-check line.
