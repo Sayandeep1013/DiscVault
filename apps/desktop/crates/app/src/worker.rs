@@ -1081,12 +1081,13 @@ impl Hands {
     // ------------------------------------------------------------ deletes
 
     async fn delete(self: &Arc<Self>, id: String) {
-        let (file, session, newest, me) = {
+        let (file, session, newest, mine, me) = {
             let st = self.state();
             (
                 st.library.iter().find(|f| f.manifest.file_id == id).cloned(),
                 st.session.clone(),
                 st.vault.as_ref().map(|v| v.webhook_id.clone()),
+                st.vaults.iter().map(|v| v.webhook_id.clone()).collect::<Vec<_>>(),
                 st.user_id.clone(),
             )
         };
@@ -1094,10 +1095,13 @@ impl Hands {
             return;
         };
         let name = file.manifest.title.clone();
-        // the server leaves the pieces to the app only for files from the
-        // newest vault (an older server knows no other); a file another
-        // webhook posted is never deleted through this one
-        let hook_id = newest.filter(|n| file.webhook_id.as_ref().is_none_or(|w| w == n));
+        // when the server leaves the pieces to the app, they go through the
+        // webhook that posted them if it is one of this account's vaults; an
+        // older server sends no webhookId and means the newest vault
+        let hook_id = match &file.webhook_id {
+            Some(w) => mine.contains(w).then(|| w.clone()),
+            None => newest,
+        };
         // its pieces are about to go: a download of it can't finish
         self.cancel(format!("down:{id}")).await;
         match self.api.delete_file(&session, &id).await {

@@ -12,8 +12,9 @@ use common::{fake_discord, TOKEN};
 use serde_json::{json, Value};
 use vault_core::{
     api::{direct_webhook, vault_for_guild, ApiClient, ApiError, PostedBy, Role, Session},
+    download::{DownloadEngine, WebhookLinks},
     upload::UploadEngine,
-    webhook::WebhookClient,
+    webhook::{WebhookClient, WebhookUrl},
 };
 use wiremock::{
     matchers::{body_json, header, method, path},
@@ -514,4 +515,101 @@ async fn a_plain_save_sends_no_guild_or_folder() {
     assert!(bodies[0].get("guildId").is_none() && bodies[0].get("folder").is_none());
     assert_eq!(bodies[1]["guildId"], "701");
     assert!(bodies[1].get("folder").is_none(), "the top level is left out");
+}
+
+// ------------------------------------------------------------ A4: fetch through the vault that posted it
+
+/// Two vaults in two Discord servers: a file the older vault posted is
+/// fetched through that vault's own webhook, never the newest one. A file
+/// some other webhook posted goes through the server's links; on an older
+/// server (no webhookId) "this-vault" still means the newest vault.
+#[tokio::test]
+async fn a_file_is_fetched_through_the_webhook_that_posted_it() {
+    let (discord, _posts, _cdn) = common::fake_discord_with_cdn(Duration::ZERO).await;
+    let client = Arc::new(WebhookClient::with_api(&discord.uri(), 2).with_backoff_base(Duration::from_millis(1)));
+    let older = WebhookUrl::parse(&format!("https://discord.com/api/webhooks/501/{TOKEN}")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Trip.zip");
+    let data: Vec<u8> = (0..2_500u32).map(|i| (i * 7 % 253) as u8).collect();
+    std::fs::write(&source, &data).unwrap();
+    let engine =
+        UploadEngine::new(client.clone(), older, "701", "2", &dir.path().join("transfers"), 2).with_piece_size(1000);
+    let mut job = engine.prepare(&source).await.unwrap();
+    let manifest = engine
+        .run(&mut job, &AtomicBool::new(false), &no_progress)
+        .await
+        .unwrap()
+        .manifest;
+    let manifest = serde_json::to_value(&manifest).unwrap();
+    let before = discord.received_requests().await.unwrap().len();
+
+    let site = awake_server().await;
+    Mock::given(path("/api/v2/vault"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "vault": {"guildId": "702", "channelId": "4", "webhookId": "502", "connectedAt": "2026-12-15",
+                      "webhookUrl": format!("https://discord.com/api/webhooks/502/{TOKEN}")},
+            "hasBotVault": false, "username": "river",
+            "vaults": [
+                {"guildId": "702", "channelId": "4", "webhookId": "502", "connectedAt": "2026-12-15",
+                 "serverId": "sp_bbbbbbbbbbbb", "webhookUrl": format!("https://discord.com/api/webhooks/502/{TOKEN}")},
+                {"guildId": "701", "channelId": "2", "webhookId": "501", "connectedAt": "2026-12-01",
+                 "serverId": "sp_aaaaaaaaaaaa", "webhookUrl": format!("https://discord.com/api/webhooks/501/{TOKEN}")}
+            ]
+        })))
+        .mount(&site)
+        .await;
+    Mock::given(path("/api/v2/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"files": [
+            {"manifest": manifest, "postedBy": "old-vault", "canDelete": true, "addedAt": "2026-12-01",
+             "serverId": "sp_aaaaaaaaaaaa", "folder": "", "uploader": {"id": "1", "name": "river"},
+             "webhookId": "501", "canEdit": true},
+            {"manifest": manifest, "postedBy": "old-vault", "canDelete": false, "addedAt": "2026-12-02",
+             "serverId": "sp_aaaaaaaaaaaa", "folder": "", "uploader": {"id": "2", "name": "Mira"},
+             "webhookId": "999", "canEdit": false},
+            {"manifest": manifest, "postedBy": "this-vault", "canDelete": true, "addedAt": "2026-12-03"}
+        ]})))
+        .mount(&site)
+        .await;
+    let api = api(&site);
+    let vaults = api.vault(&session()).await.unwrap().all();
+    let files = api.library(&session()).await.unwrap();
+
+    let hook = direct_webhook(&files[0], &vaults).expect("one of my vaults posted it");
+    assert_eq!(hook.id(), "501", "the older vault's own webhook, not the newest");
+    assert!(
+        direct_webhook(&files[1], &vaults).is_none(),
+        "another webhook posted it: the server's links"
+    );
+    assert_eq!(
+        direct_webhook(&files[2], &vaults).map(|h| h.id()),
+        Some("502"),
+        "an older server: this-vault is the newest vault"
+    );
+
+    let dest = dir.path().join("copy.zip");
+    let got = DownloadEngine::new(2)
+        .with_backoff_base(Duration::from_millis(1))
+        .run(
+            &files[0].manifest,
+            Arc::new(WebhookLinks {
+                client,
+                hook: hook.clone(),
+            }),
+            &dest,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(got).unwrap(), data);
+    let reads: Vec<String> = discord.received_requests().await.unwrap()[before..]
+        .iter()
+        .filter(|r| r.method.as_str() == "GET" && r.url.path().starts_with("/webhooks/"))
+        .map(|r| r.url.path().to_owned())
+        .collect();
+    assert_eq!(reads.len(), 3, "a fresh link for each piece");
+    assert!(
+        reads.iter().all(|p| p.starts_with("/webhooks/501/")),
+        "every piece through the webhook that posted it"
+    );
 }
