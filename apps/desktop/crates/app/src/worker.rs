@@ -17,7 +17,10 @@ use std::{
 
 use eframe::egui;
 use vault_core::{
-    api::{ApiClient, ApiError, LibraryFile, PostedBy, Removal, ServerLinks, Session, VaultInfo},
+    api::{
+        direct_webhook, vault_for_guild, ApiClient, ApiError, Invite, LibraryFile, Member, PostedBy, Removal, Role,
+        Server, ServerLinks, Session, VaultInfo,
+    },
     browser::{self, FlowError, BROWSER_WAIT},
     delete::{DeleteError, DeleteQueue, PendingDelete},
     download::{DownloadEngine, DownloadError, Links, WebhookLinks},
@@ -27,7 +30,10 @@ use vault_core::{
 };
 
 use crate::{
-    model::{Account, AppUpdate, Direction, FileRow, Gate, Status, Step, TransferRow, TransferState},
+    model::{
+        Account, AppUpdate, Direction, FileRow, Gate, InviteRow, JoinPreview, MemberRow, Secret, ServerTile, Status,
+        Step, TransferRow, TransferState,
+    },
     platform, store,
 };
 
@@ -45,7 +51,14 @@ pub enum Cmd {
     PickChannel {
         from_settings: bool,
     },
+    /// Into the newest vault's server, at the top level.
     Upload(Vec<PathBuf>),
+    /// Into a shared server's folder (`""`: the top level).
+    UploadTo {
+        paths: Vec<PathBuf>,
+        server: String,
+        folder: String,
+    },
     Download {
         id: String,
         dest: PathBuf,
@@ -63,6 +76,28 @@ pub enum Cmd {
     },
     /// Install the downloaded version now: the window closes and DiscVault starts again.
     RestartToUpdate,
+    Members(String),
+    RemoveMember {
+        server: String,
+        user: String,
+    },
+    Leave(String),
+    Invites(String),
+    MakeInvite {
+        server: String,
+        days: Option<u32>,
+    },
+    RevokeInvite {
+        server: String,
+        hint: String,
+    },
+    PreviewInvite(Secret),
+    AcceptInvite(Secret),
+    EditFile {
+        id: String,
+        title: Option<String>,
+        folder: Option<String>,
+    },
 }
 
 /// What changed, for the window to show.
@@ -75,6 +110,28 @@ pub enum Event {
     TransferGone(String),
     Status(Status),
     Update(AppUpdate),
+    Servers(Vec<ServerTile>),
+    Members {
+        server: String,
+        members: Vec<MemberRow>,
+    },
+    Invites {
+        server: String,
+        invites: Vec<InviteRow>,
+    },
+    /// A new invite link, shown this once.
+    InviteMade {
+        server: String,
+        link: Secret,
+    },
+    JoinFound {
+        code: Secret,
+        preview: JoinPreview,
+    },
+    Joined(String),
+    Left(String),
+    /// What went wrong, for the dialog that asked.
+    DialogProblem(String),
 }
 
 /// The window's end of the worker.
@@ -127,7 +184,12 @@ struct State {
     session: Option<Session>,
     user_id: Option<String>,
     username: String,
+    /// The newest vault (the only one before shared servers).
     vault: Option<VaultInfo>,
+    /// Every active vault, one per Discord server.
+    vaults: Vec<VaultInfo>,
+    /// `None` on a DiscVault server without shared servers.
+    servers: Option<Vec<Server>>,
     has_bot_vault: bool,
     library: Vec<LibraryFile>,
     gate: Option<Gate>,
@@ -254,13 +316,41 @@ impl Hands {
         st.hooks.get_or_insert_with(|| Arc::new(WebhookClient::new(n))).clone()
     }
 
-    /// This account's vault channel, when it has one the app can post to.
-    fn this_vault(&self) -> Option<(Session, VaultInfo, WebhookUrl)> {
+    fn session(&self) -> Option<Session> {
+        self.state().session.clone()
+    }
+
+    /// The vault channel to post into a Discord server with (`None`: the
+    /// newest vault), when it has one the app can post to. On a DiscVault
+    /// server without shared servers it is always the one vault.
+    fn vault_for(&self, guild: Option<&str>) -> Option<(Session, VaultInfo, WebhookUrl)> {
         let st = self.state();
         let session = st.session.clone()?;
-        let vault = st.vault.clone()?;
+        let vault = match guild {
+            Some(g) => vault_for_guild(&st.vaults, g)
+                .cloned()
+                .or_else(|| st.vault.clone().filter(|_| st.servers.is_none())),
+            None => st.vault.clone(),
+        }?;
         let hook = vault.webhook.clone()?;
         Some((session, vault, hook))
+    }
+
+    /// The Discord server to upload into for a DiscVault server; `Ok(None)`
+    /// without shared servers.
+    fn guild_of(&self, server: &str) -> Result<Option<String>, String> {
+        let st = self.state();
+        let Some(list) = st.servers.as_ref() else {
+            return Ok(None);
+        };
+        match list.iter().find(|s| s.id == server) {
+            Some(s) if s.can_upload => Ok(Some(s.guild_id.clone())),
+            Some(s) => Err(format!(
+                "You can't upload into {} yet: pick a channel in its Discord server first (Settings, Vault channel).",
+                s.name
+            )),
+            None => Err("That server isn't in your list anymore.".to_owned()),
+        }
     }
 
     async fn handle(self: Arc<Self>, cmd: Cmd) {
@@ -276,7 +366,20 @@ impl Hands {
             Cmd::Upload(paths) => {
                 for path in paths {
                     let me = self.clone();
-                    tokio::spawn(async move { me.upload_new(path).await });
+                    tokio::spawn(async move { me.upload_new(path, None, String::new()).await });
+                }
+            }
+            Cmd::UploadTo { paths, server, folder } => {
+                let guild = match self.guild_of(&server) {
+                    Ok(g) => g,
+                    Err(msg) => {
+                        self.problem(msg);
+                        return;
+                    }
+                };
+                for path in paths {
+                    let (me, guild, folder) = (self.clone(), guild.clone(), folder.clone());
+                    tokio::spawn(async move { me.upload_new(path, guild, folder).await });
                 }
             }
             Cmd::Download { id, dest } => {
@@ -301,6 +404,15 @@ impl Hands {
             Cmd::SignOut => self.sign_out().await,
             Cmd::CheckForUpdates { asked } => self.check_for_updates(asked).await,
             Cmd::RestartToUpdate => self.restart_to_update().await,
+            Cmd::Members(server) => self.members(server).await,
+            Cmd::RemoveMember { server, user } => self.remove_member(server, user).await,
+            Cmd::Leave(server) => self.leave(server).await,
+            Cmd::Invites(server) => self.invites(server).await,
+            Cmd::MakeInvite { server, days } => self.make_invite(server, days).await,
+            Cmd::RevokeInvite { server, hint } => self.revoke_invite(server, hint).await,
+            Cmd::PreviewInvite(code) => self.preview_invite(code).await,
+            Cmd::AcceptInvite(code) => self.accept_invite(code).await,
+            Cmd::EditFile { id, title, folder } => self.edit_file(id, title, folder).await,
         }
     }
 
@@ -322,7 +434,8 @@ impl Hands {
                 username: cache.username.clone(),
                 vault: cache.vault.clone(),
             })));
-            self.send(Event::Files(rows(&cache.files)));
+            self.send(Event::Servers(tiles(cache.servers.as_deref(), cache.vault.is_some())));
+            self.send(Event::Files(rows(&cache.files, None)));
             let mut st = self.state();
             st.username = cache.username;
             st.library = cache.files;
@@ -493,14 +606,20 @@ impl Hands {
             let me = self.api.me(&s).await?;
             let vault = self.api.vault(&s).await?;
             let files = self.api.library(&s).await?;
-            Ok::<_, ApiError>((me, vault, files))
+            // a DiscVault server without shared servers: one implicit server
+            let servers = match self.api.servers(&s).await {
+                Ok(list) => Some(list),
+                Err(ApiError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            };
+            Ok::<_, ApiError>((me, vault, files, servers))
         };
         let epoch = self.state().epoch;
         let fresh = fresh.await;
         if self.state().epoch != epoch {
             return;
         }
-        let (me, vault, mut files) = match fresh {
+        let (me, vault, mut files, servers) = match fresh {
             Ok(all) => all,
             Err(ApiError::SignedOut) => {
                 self.end_sign_in().await;
@@ -527,17 +646,25 @@ impl Hands {
             username: me.username.clone(),
             vault: label.clone(),
         };
-        let has_vault = vault.vault.is_some();
+        let vaults = vault.all();
+        let has_vault = !vaults.is_empty();
+        // a member who only downloads has no vault, and still gets the library
+        let has_servers = servers.as_ref().is_some_and(|list| !list.is_empty());
+        let hook_ids = |v: &[VaultInfo]| v.iter().map(|v| v.webhook_id.clone()).collect::<Vec<_>>();
         let gate_now = {
             let mut st = self.state();
-            st.user_id = Some(me.user_id);
+            st.user_id = Some(me.user_id.clone());
             st.username = me.username.clone();
             st.has_bot_vault = vault.has_bot_vault;
-            if st.vault.as_ref().map(|v| &v.webhook_id) != vault.vault.as_ref().map(|v| &v.webhook_id) {
+            if hook_ids(&st.vaults) != hook_ids(&vaults)
+                || st.vault.as_ref().map(|v| &v.webhook_id) != vault.vault.as_ref().map(|v| &v.webhook_id)
+            {
                 // a different channel: a new client, so nothing aimed at the old one runs on
                 st.hooks = None;
             }
             st.vault = vault.vault;
+            st.vaults = vaults;
+            st.servers = servers.clone();
             st.library = files.clone();
             st.gate.clone()
         };
@@ -547,10 +674,12 @@ impl Hands {
                 username: me.username,
                 vault: label,
                 files: files.clone(),
+                servers: servers.clone(),
             },
         );
         self.send(Event::Account(Some(account)));
-        self.send(Event::Files(rows(&files)));
+        self.send(Event::Servers(tiles(servers.as_deref(), has_vault)));
+        self.send(Event::Files(rows(&files, Some(&me.user_id))));
         self.status(Status::Quiet);
         // never interrupt a browser wait for the channel
         let busy_choosing = matches!(
@@ -559,7 +688,7 @@ impl Hands {
         );
         let has_bot_vault = self.state().has_bot_vault;
         if !busy_choosing {
-            if has_vault || has_bot_vault {
+            if has_vault || has_bot_vault || has_servers {
                 self.gate(Gate::Ready);
             } else {
                 self.gate(Gate::ChooseChannel(Step::Idle));
@@ -583,10 +712,12 @@ impl Hands {
                     username: st.username.clone(),
                     vault: st.vault.as_ref().map(vault_label),
                     files: files.clone(),
+                    servers: st.servers.clone(),
                 }
             };
+            let me = self.state().user_id.clone();
             let _ = store::save_cache(&self.dir, &cache);
-            self.send(Event::Files(rows(&files)));
+            self.send(Event::Files(rows(&files, me.as_deref())));
         }
     }
 
@@ -644,22 +775,25 @@ impl Hands {
             self.gone(&row);
         }
         self.send(Event::Account(None));
+        self.send(Event::Servers(Vec::new()));
         self.send(Event::Files(Vec::new()));
     }
 
     // ------------------------------------------------------------ uploads
 
-    async fn upload_new(self: &Arc<Self>, path: PathBuf) {
+    /// `guild`: the Discord server whose vault posts it (`None`: the newest
+    /// vault); `folder`: where in its server it goes.
+    async fn upload_new(self: &Arc<Self>, path: PathBuf, guild: Option<String>, folder: String) {
         let name = file_name(&path);
         if path.is_dir() {
             self.problem(format!("{name} is a folder. Drop the files inside it instead."));
             return;
         }
-        let Some((_, vault, hook)) = self.this_vault() else {
+        let Some((_, vault, hook)) = self.vault_for(guild.as_deref()) else {
             self.problem("Choose a vault channel first: Settings, Vault channel.");
             return;
         };
-        let engine = self.upload_engine(&vault, hook);
+        let engine = self.upload_engine(&vault, hook).with_folder(&folder);
         match engine.prepare(&path).await {
             Ok(job) => {
                 let id = job.file_id.clone();
@@ -694,7 +828,7 @@ impl Hands {
             return;
         };
         let (name, size) = (job.title.clone(), job.size);
-        let Some((session, vault, hook)) = self.this_vault() else {
+        let Some((session, vault, hook)) = self.vault_for(Some(&job.guild_id)) else {
             self.end(&row);
             self.row(
                 &row,
@@ -750,10 +884,22 @@ impl Hands {
             self.drop_upload(&id, Some(job)).await;
             return;
         }
+        // a server without shared servers is sent what it always got
+        let guild = if self.state().servers.is_some() {
+            Some(job.guild_id.clone())
+        } else {
+            None
+        };
         let result = match result {
             Ok(up) => match self
                 .api
-                .save_file(&session, &up.manifest, Some(&up.manifest_message_id))
+                .save_file_to(
+                    &session,
+                    &up.manifest,
+                    Some(&up.manifest_message_id),
+                    guild.as_deref(),
+                    &job.folder,
+                )
                 .await
             {
                 Ok(()) => Ok(()),
@@ -832,13 +978,13 @@ impl Hands {
 
     async fn download(self: &Arc<Self>, id: String) {
         let row = format!("down:{id}");
-        let (file, dest, session, vault, pieces) = {
+        let (file, dest, session, vaults, pieces) = {
             let st = self.state();
             (
                 st.library.iter().find(|f| f.manifest.file_id == id).cloned(),
                 st.downloads.get(&id).cloned(),
                 st.session.clone(),
-                st.vault.clone(),
+                st.vaults.clone(),
                 st.pieces_at_once as usize,
             )
         };
@@ -856,12 +1002,14 @@ impl Hands {
         };
         let (name, size) = (file.manifest.title.clone(), file.manifest.size);
         let Some(control) = self.begin(&row) else { return };
-        let links: Arc<dyn Links> = match (file.posted_by, vault.and_then(|v| v.webhook)) {
-            (PostedBy::ThisVault, Some(hook)) => Arc::new(WebhookLinks {
+        // pieces one of this account's vaults posted are fetched directly; the
+        // rest (other members', bots', older channels') through the server
+        let links: Arc<dyn Links> = match direct_webhook(&file, &vaults) {
+            Some(hook) => Arc::new(WebhookLinks {
                 client: self.hooks(),
-                hook,
+                hook: hook.clone(),
             }),
-            _ => Arc::new(ServerLinks {
+            None => Arc::new(ServerLinks {
                 api: self.api.clone(),
                 session,
             }),
@@ -929,18 +1077,20 @@ impl Hands {
     // ------------------------------------------------------------ deletes
 
     async fn delete(self: &Arc<Self>, id: String) {
-        let (file, session, vault) = {
+        let (file, session, newest) = {
             let st = self.state();
             (
                 st.library.iter().find(|f| f.manifest.file_id == id).cloned(),
                 st.session.clone(),
-                st.vault.clone(),
+                st.vault.as_ref().map(|v| v.webhook_id.clone()),
             )
         };
         let (Some(file), Some(session)) = (file, session) else {
             return;
         };
         let name = file.manifest.title.clone();
+        // the webhook that posted it; an older server only knows the newest vault
+        let hook_id = file.webhook_id.clone().or(newest);
         // its pieces are about to go: a download of it can't finish
         self.cancel(format!("down:{id}")).await;
         match self.api.delete_file(&session, &id).await {
@@ -951,12 +1101,12 @@ impl Hands {
                     st.library.clone()
                 };
                 self.send(Event::Files(rows(&files)));
-                match (removal, vault) {
-                    (Removal::ByApp(message_ids), Some(vault)) if !message_ids.is_empty() => {
+                match (removal, hook_id) {
+                    (Removal::ByApp(message_ids), Some(webhook_id)) if !message_ids.is_empty() => {
                         let pending = PendingDelete {
                             file_id: id.clone(),
                             title: name.clone(),
-                            webhook_id: vault.webhook_id.clone(),
+                            webhook_id,
                             total: message_ids.len(),
                             message_ids,
                             parked: false,
@@ -993,7 +1143,25 @@ impl Hands {
     /// Removes queued messages from Discord, one file at a time, until the
     /// queue for this channel is empty or something fails.
     async fn run_deletes(self: &Arc<Self>) {
-        let Some((_, _, hook)) = self.this_vault() else { return };
+        // each vault channel removes what it posted
+        let hooks: Vec<WebhookUrl> = {
+            let st = self.state();
+            let mut hooks: Vec<WebhookUrl> = Vec::new();
+            for hook in st
+                .vaults
+                .iter()
+                .chain(st.vault.iter())
+                .filter_map(|v| v.webhook.clone())
+            {
+                if !hooks.iter().any(|h| h.id() == hook.id()) {
+                    hooks.push(hook);
+                }
+            }
+            hooks
+        };
+        if hooks.is_empty() {
+            return;
+        }
         {
             let mut st = self.state();
             if st.deleting {
@@ -1002,7 +1170,6 @@ impl Hands {
             st.deleting = true;
         }
         let client = self.hooks();
-        let never = AtomicBool::new(false);
         let mut q = self.deletes.lock().await;
         if q.is_none() {
             *q = Some(DeleteQueue::load(&store::deletes_file(&self.dir)).await);
@@ -1011,6 +1178,16 @@ impl Hands {
             self.state().deleting = false;
             return;
         };
+        for hook in &hooks {
+            self.run_deletes_with(queue, &client, hook).await;
+        }
+        drop(q);
+        self.state().deleting = false;
+    }
+
+    /// Removes the queued messages one vault channel posted.
+    async fn run_deletes_with(&self, queue: &mut DeleteQueue, client: &WebhookClient, hook: &WebhookUrl) {
+        let never = AtomicBool::new(false);
         for item in queue.items.iter().filter(|i| i.webhook_id == hook.id()) {
             let state = if item.parked {
                 TransferState::RemoveFailed {
@@ -1033,7 +1210,7 @@ impl Hands {
                     TransferState::Removing { fraction: p.progress() },
                 );
             };
-            match queue.run_next(&client, &hook, &never, &progress).await {
+            match queue.run_next(client, hook, &never, &progress).await {
                 Ok(Some(file_id)) => {
                     self.gone(&format!("del:{file_id}"));
                 }
@@ -1065,8 +1242,6 @@ impl Hands {
                 }
             }
         }
-        drop(q);
-        self.state().deleting = false;
     }
 
     // ------------------------------------------------------------ pause, resume, cancel
@@ -1093,11 +1268,15 @@ impl Hands {
                 // start over as a new upload of the same file; the row is held
                 // meanwhile so a second click or a Cancel waits its turn
                 let Some(_held) = self.begin(&row) else { return };
-                let path = self.state().uploads.get(id).map(|j| j.path.clone());
+                let again = self
+                    .state()
+                    .uploads
+                    .get(id)
+                    .map(|j| (j.path.clone(), j.guild_id.clone(), j.folder.clone()));
                 self.drop_upload(id, None).await;
                 self.end(&row);
-                if let Some(path) = path {
-                    self.upload_new(path).await;
+                if let Some((path, guild, folder)) = again {
+                    self.upload_new(path, Some(guild), folder).await;
                 }
             } else {
                 self.run_upload(id.to_owned()).await;
@@ -1150,6 +1329,164 @@ impl Hands {
             self.gone(&row);
         }
         self.end(&row);
+    }
+
+    // ------------------------------------------------------------ shared servers
+
+    /// A refused or failed request, told to the dialog that made it. An ended
+    /// sign-in ends everything, as in `refresh`.
+    async fn dialog_problem(self: &Arc<Self>, e: ApiError) {
+        if e == ApiError::SignedOut {
+            self.end_sign_in().await;
+            self.gate(Gate::Welcome(Step::Failed(
+                "Your sign-in on this PC ended. Sign in again.".into(),
+            )));
+        } else {
+            self.send(Event::DialogProblem(e.to_string()));
+        }
+    }
+
+    fn server_name(&self, server: &str) -> String {
+        self.state()
+            .servers
+            .as_ref()
+            .and_then(|list| list.iter().find(|s| s.id == server))
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "the server".to_owned())
+    }
+
+    async fn members(self: &Arc<Self>, server: String) {
+        let Some(s) = self.session() else { return };
+        match self.api.members(&s, &server).await {
+            Ok(list) => self.send(Event::Members {
+                server,
+                members: member_rows(&list),
+            }),
+            Err(e) => self.dialog_problem(e).await,
+        }
+    }
+
+    async fn remove_member(self: &Arc<Self>, server: String, user: String) {
+        let Some(s) = self.session() else { return };
+        match self.api.remove_member(&s, &server, &user).await {
+            Ok(()) => {
+                self.note("Removed. They can't see this server's files anymore.");
+                self.members(server).await;
+                self.refresh().await;
+            }
+            Err(e) => self.dialog_problem(e).await,
+        }
+    }
+
+    async fn leave(self: &Arc<Self>, server: String) {
+        let (session, me) = {
+            let st = self.state();
+            (st.session.clone(), st.user_id.clone())
+        };
+        let (Some(s), Some(me)) = (session, me) else {
+            self.send(Event::DialogProblem(
+                "DiscVault couldn't reach its server to check your account. Try again in a minute.".into(),
+            ));
+            return;
+        };
+        let name = self.server_name(&server);
+        match self.api.remove_member(&s, &server, &me).await {
+            Ok(()) => {
+                self.send(Event::Left(server));
+                self.note(format!("You left {name}."));
+                self.refresh().await;
+            }
+            Err(e) => self.dialog_problem(e).await,
+        }
+    }
+
+    async fn invites(self: &Arc<Self>, server: String) {
+        let Some(s) = self.session() else { return };
+        match self.api.invites(&s, &server).await {
+            Ok(list) => self.send(Event::Invites {
+                server,
+                invites: invite_rows(&list),
+            }),
+            Err(e) => self.dialog_problem(e).await,
+        }
+    }
+
+    async fn make_invite(self: &Arc<Self>, server: String, days: Option<u32>) {
+        let Some(s) = self.session() else { return };
+        match self.api.create_invite(&s, &server, days, None).await {
+            Ok(made) => {
+                self.send(Event::InviteMade {
+                    server: server.clone(),
+                    link: Secret(made.url),
+                });
+                self.invites(server).await;
+            }
+            Err(e) => self.dialog_problem(e).await,
+        }
+    }
+
+    async fn revoke_invite(self: &Arc<Self>, server: String, hint: String) {
+        let Some(s) = self.session() else { return };
+        match self.api.revoke_invite(&s, &server, &hint).await {
+            Ok(()) => {
+                self.note("Invite turned off. Its link no longer works.");
+                self.invites(server).await;
+            }
+            Err(e) => self.dialog_problem(e).await,
+        }
+    }
+
+    async fn preview_invite(self: &Arc<Self>, code: Secret) {
+        match self.api.invite_preview(&code.0).await {
+            Ok(p) => self.send(Event::JoinFound {
+                code,
+                preview: JoinPreview {
+                    name: p.name,
+                    owner_name: p.owner_name,
+                    members: p.member_count,
+                    files: p.file_count,
+                },
+            }),
+            Err(e) => self.send(Event::DialogProblem(invite_problem(e))),
+        }
+    }
+
+    async fn accept_invite(self: &Arc<Self>, code: Secret) {
+        let Some(s) = self.session() else { return };
+        match self.api.accept_invite(&s, &code.0).await {
+            Ok(server) => {
+                self.send(Event::Joined(server.id.clone()));
+                self.note(format!("You joined {}.", server.name));
+                self.refresh().await;
+            }
+            Err(ApiError::SignedOut) => self.dialog_problem(ApiError::SignedOut).await,
+            Err(e) => self.send(Event::DialogProblem(invite_problem(e))),
+        }
+    }
+
+    async fn edit_file(self: &Arc<Self>, id: String, title: Option<String>, folder: Option<String>) {
+        let Some(s) = self.session() else { return };
+        let name = self
+            .state()
+            .library
+            .iter()
+            .find(|f| f.manifest.file_id == id)
+            .map(|f| f.manifest.title.clone())
+            .unwrap_or_else(|| "the file".to_owned());
+        match self.api.edit_file(&s, &id, title.as_deref(), folder.as_deref()).await {
+            Ok(()) => {
+                let done = match (&title, &folder) {
+                    (Some(t), None) => format!("Renamed {name} to {t}."),
+                    (None, Some(f)) if f.is_empty() => format!("Moved {name} to the top level."),
+                    (None, Some(f)) => format!("Moved {name} to {f}."),
+                    _ => format!("Saved the changes to {name}."),
+                };
+                self.note(done);
+                self.refresh_library().await;
+            }
+            Err(ApiError::SignedOut) => self.dialog_problem(ApiError::SignedOut).await,
+            Err(e) => self.problem(format!("Couldn't change {name}: {e}")),
+        }
     }
 
     // ------------------------------------------------------------ updates
@@ -1396,17 +1733,86 @@ pub fn day(rfc3339: &str) -> String {
     }
 }
 
-/// Library entries as the screens show them, in the order given.
-pub fn rows(files: &[LibraryFile]) -> Vec<FileRow> {
+/// An invite problem in plain words: an older server's bare 404 page reads
+/// like an invalid invite.
+fn invite_problem(e: ApiError) -> String {
+    match e {
+        ApiError::NotFound(msg) if msg.starts_with("HTTP ") => "This invite is invalid or has expired.".to_owned(),
+        e => e.to_string(),
+    }
+}
+
+/// Library entries as the screens show them, in the order given. `me`: who
+/// is signed in, so another member's files aren't called "older channel".
+pub fn rows(files: &[LibraryFile], me: Option<&str>) -> Vec<FileRow> {
     files
         .iter()
         .map(|f| {
             let m = &f.manifest;
             let mut row = FileRow::new(&m.file_id, &m.title, m.size, &day(&f.added_at));
             row.pieces = m.total_chunks;
-            row.elsewhere = f.posted_by != PostedBy::ThisVault;
+            let mine = match (&f.uploader, me) {
+                (Some(u), Some(me)) => u.id == me,
+                _ => true,
+            };
+            row.elsewhere = mine && matches!(f.posted_by, PostedBy::OldVault | PostedBy::Bot);
             row.can_delete = f.can_delete;
+            row.server = f.server_id.clone().unwrap_or_default();
+            row.folder = f.folder.clone();
+            row.uploader = f.uploader.as_ref().map(|u| u.name.clone());
+            row.can_edit = f.can_edit;
             row
+        })
+        .collect()
+}
+
+/// The rail's servers. `None` (no shared servers on this DiscVault server):
+/// one implicit server holding the whole library.
+pub fn tiles(servers: Option<&[Server]>, can_upload: bool) -> Vec<ServerTile> {
+    match servers {
+        Some(list) => list
+            .iter()
+            .map(|s| ServerTile {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                owner: s.role == Role::Owner,
+                can_upload: s.can_upload,
+                members: s.member_count,
+                implicit: false,
+            })
+            .collect(),
+        None => vec![ServerTile {
+            id: String::new(),
+            name: "Your files".to_owned(),
+            owner: true,
+            can_upload,
+            members: 1,
+            implicit: true,
+        }],
+    }
+}
+
+pub fn member_rows(members: &[Member]) -> Vec<MemberRow> {
+    members
+        .iter()
+        .map(|m| MemberRow {
+            user_id: m.user_id.clone(),
+            name: m.name.clone(),
+            owner: m.role == Role::Owner,
+            can_upload: m.can_upload,
+            joined: day(&m.joined_at),
+        })
+        .collect()
+}
+
+pub fn invite_rows(invites: &[Invite]) -> Vec<InviteRow> {
+    invites
+        .iter()
+        .map(|i| InviteRow {
+            hint: i.hint.clone(),
+            expires: i.expires_at.as_deref().map(day),
+            uses: i.uses,
+            max_uses: i.max_uses,
         })
         .collect()
 }
@@ -1442,6 +1848,11 @@ mod tests {
             posted_by: by,
             can_delete,
             added_at: added.into(),
+            server_id: None,
+            folder: String::new(),
+            uploader: None,
+            webhook_id: None,
+            can_edit: false,
         }
     }
 
@@ -1459,7 +1870,7 @@ mod tests {
             entry("b", "old.zip", 5, PostedBy::OldVault, true, "2026-11-02T09:00:00Z"),
             entry("c", "shared.pdf", 10, PostedBy::Bot, false, "2026-10-01T09:00:00Z"),
         ];
-        let rows = rows(&files);
+        let rows = rows(&files, None);
         assert_eq!(rows.len(), 3);
         assert_eq!(
             (rows[0].id.as_str(), rows[0].pieces, rows[0].elsewhere),
@@ -1471,6 +1882,85 @@ mod tests {
             "an older channel's file can still be deleted"
         );
         assert!(rows[2].elsewhere && !rows[2].can_delete);
+    }
+
+    #[test]
+    fn shared_server_files_keep_their_place() {
+        let mut theirs = entry("t", "film.mkv", 10, PostedBy::Other, false, "2026-12-14T09:00:00Z");
+        theirs.server_id = Some("sp_1".into());
+        theirs.folder = "Movies/2024".into();
+        theirs.uploader = Some(vault_core::api::Uploader {
+            id: "2".into(),
+            name: "Mira".into(),
+        });
+        let mut mine_old = entry("o", "old.zip", 5, PostedBy::OldVault, true, "2026-11-02T09:00:00Z");
+        mine_old.uploader = Some(vault_core::api::Uploader {
+            id: "1".into(),
+            name: "river".into(),
+        });
+        mine_old.can_edit = true;
+        let rows = rows(&[theirs, mine_old], Some("1"));
+        assert_eq!(
+            (rows[0].server.as_str(), rows[0].folder.as_str()),
+            ("sp_1", "Movies/2024")
+        );
+        assert_eq!(rows[0].uploader.as_deref(), Some("Mira"));
+        assert!(!rows[0].elsewhere, "another member's file isn't from an older channel");
+        assert!(rows[1].elsewhere && rows[1].can_edit);
+        assert_eq!(rows[1].server, "", "no server: the implicit one");
+    }
+
+    #[test]
+    fn without_shared_servers_the_library_is_one_server() {
+        let one = tiles(None, true);
+        assert_eq!(one.len(), 1);
+        assert!(one[0].implicit && one[0].owner && one[0].can_upload);
+        assert_eq!(one[0].id, "", "the id files without a server have");
+        let server = Server {
+            id: "sp_1".into(),
+            guild_id: "701".into(),
+            name: "Film club".into(),
+            role: Role::Member,
+            can_upload: false,
+            member_count: 9,
+            file_count: 40,
+            total_bytes: 5,
+        };
+        let list = tiles(Some(&[server]), true);
+        assert_eq!(
+            (list[0].owner, list[0].can_upload, list[0].implicit, list[0].members),
+            (false, false, false, 9)
+        );
+        assert!(tiles(Some(&[]), true).is_empty());
+    }
+
+    #[test]
+    fn members_and_invites_read_well() {
+        let members = member_rows(&[Member {
+            user_id: "1".into(),
+            name: "river".into(),
+            avatar_url: None,
+            role: Role::Owner,
+            can_upload: true,
+            joined_at: "2026-12-01T10:00:00Z".into(),
+        }]);
+        assert_eq!((members[0].owner, members[0].joined.as_str()), (true, "1 Dec 2026"));
+        let invites = invite_rows(&[Invite {
+            hint: "Ab3_".into(),
+            created_at: String::new(),
+            expires_at: Some("2026-12-23T10:00:00Z".into()),
+            max_uses: None,
+            uses: 2,
+        }]);
+        assert_eq!(invites[0].expires.as_deref(), Some("23 Dec 2026"));
+        assert_eq!(
+            invite_problem(ApiError::NotFound("HTTP 404 Not Found".into())),
+            "This invite is invalid or has expired."
+        );
+        assert_eq!(
+            invite_problem(ApiError::NotFound("This invite is invalid or has expired".into())),
+            "This invite is invalid or has expired"
+        );
     }
 
     #[test]

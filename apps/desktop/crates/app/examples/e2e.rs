@@ -77,6 +77,8 @@ impl Run {
             },
             Event::TransferGone(id) => s.transfers.retain(|t| t.id != id),
             Event::Update(_) => {}
+            // servers, members, invites: not part of this run
+            _ => {}
             Event::Status(st) => {
                 let text = format!("{st:?}");
                 if text != s.status {

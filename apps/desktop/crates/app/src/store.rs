@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vault_core::api::LibraryFile;
+use vault_core::api::{LibraryFile, Server};
 
 use crate::model::Prefs;
 
@@ -73,6 +73,9 @@ pub struct Cache {
     pub username: String,
     pub vault: Option<String>,
     pub files: Vec<LibraryFile>,
+    /// `None`: the DiscVault server had no shared servers (or an older cache).
+    #[serde(default)]
+    pub servers: Option<Vec<Server>>,
 }
 
 pub fn load_cache(dir: &Path) -> Option<Cache> {
@@ -170,9 +173,17 @@ mod tests {
             username: "riverstone".into(),
             vault: Some("Connected 14 Dec 2026".into()),
             files: vec![],
+            servers: None,
         };
         save_cache(dir.path(), &c).unwrap();
         assert_eq!(load_cache(dir.path()), Some(c));
+        // a cache from 0.1.2 has no servers, and still loads
+        std::fs::write(
+            cache_file(dir.path()),
+            r#"{"username":"riverstone","vault":null,"files":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(load_cache(dir.path()).unwrap().servers, None);
         forget_cache(dir.path());
         assert_eq!(load_cache(dir.path()), None);
     }
