@@ -45,6 +45,9 @@ pub const SERVERS_UNKNOWN: &str = "Couldn't read your servers. Try again in a mo
 /// there is a DiscVault server without that route yet).
 const WEBHOOK_NOT_FOUND: &str = "Webhook not found";
 
+/// Work started from inside itself, with its `Send` spelled out.
+type Later = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 /// Where Setup-installed copies look for new versions.
 const RELEASES_REPO: &str = "https://github.com/Sayandeep1013/DiscVault";
 
@@ -817,11 +820,7 @@ impl Hands {
         }
         if read_again {
             // one 404 from /servers: ask again before believing it
-            let me = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                me.refresh().await;
-            });
+            tokio::spawn(self.clone().refresh_later(Duration::from_secs(3)));
         }
         // never interrupt a browser wait for the channel
         let busy_choosing = matches!(
@@ -836,6 +835,15 @@ impl Hands {
                 self.gate(Gate::ChooseChannel(Step::Idle));
             }
         }
+    }
+
+    /// A refresh after `pause`. Boxed with its `Send` spelled out: a refresh
+    /// can start one, and the compiler can't see through that loop.
+    fn refresh_later(self: Arc<Self>, pause: Duration) -> Later {
+        Box::pin(async move {
+            tokio::time::sleep(pause).await;
+            self.refresh().await;
+        })
     }
 
     async fn refresh_library(self: &Arc<Self>) {
