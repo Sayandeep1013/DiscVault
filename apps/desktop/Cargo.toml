@@ -29,3 +29,24 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Code that runs once or rarely (shader translation at start, the tray menu,
+# accessibility, icon decoding) is built for size, so the exe stays inside its
+# 15 MB budget; everything on the transfer and drawing paths keeps opt-level 3.
+[profile.release.package.naga]
+opt-level = "s"
+
+[profile.release.package.accesskit_windows]
+opt-level = "s"
+
+[profile.release.package.muda]
+opt-level = "s"
+
+[profile.release.package.tray-icon]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.png]
+opt-level = "s"
