@@ -14,6 +14,25 @@ export interface CatalogueFile {
 /** The rail entry for files whose guild has no server (old files of your own). */
 export const OTHER_FILES = "other";
 
+/** A server on the rail (the API's Server, or the "Other files" entry). */
+export interface RailServer {
+  id: string;
+  name: string;
+  role: "owner" | "member";
+  fileCount: number;
+  totalBytes?: number;
+  memberCount?: number;
+  canUpload?: boolean;
+}
+
+/** The rail: your servers, plus "Other files" for old files of yours whose guild has no server. */
+export function railServers(servers: RailServer[], files: CatalogueFile[]): RailServer[] {
+  const others = files.filter((f) => !f._serverId);
+  return others.length > 0
+    ? [...servers, { id: OTHER_FILES, name: "Other files", role: "member", fileCount: others.length }]
+    : servers;
+}
+
 /** Up to two letters for a server's round button: "Film club" is "FC". */
 export function initials(name: string): string {
   const words = name.trim().split(/[\s_\-.]+/).filter(Boolean);
