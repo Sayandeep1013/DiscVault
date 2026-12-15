@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { getAllBotConfigs, getFileRow, botConfigToDiscVaultConfig, userHasGuild, type FileRow } from "@/lib/db";
+import { getAllBotConfigs, getFileRow, botConfigToDiscVaultConfig, type FileRow } from "@/lib/db";
+import { canSeeFile } from "@/lib/access";
 import { PieceError, pieceUrl, reach, type Message, type Reach } from "@/lib/file-pieces";
 import { DiscordBusyError } from "@/lib/discord-http";
 import { busyMessage } from "@/lib/messages";
@@ -47,9 +48,7 @@ async function findManifest(
 /** The file's DB row when this user may fetch it: the library's access rule. */
 async function accessibleRow(fileId: string, userId: string): Promise<FileRow | null> {
   const row = await getFileRow(fileId);
-  if (!row || row.deleted) return null;
-  if (row.ownerId === userId) return row;
-  return row.guildId !== null && (await userHasGuild(userId, row.guildId)) ? row : null;
+  return row && (await canSeeFile(userId, row)) ? row : null;
 }
 
 export async function GET(

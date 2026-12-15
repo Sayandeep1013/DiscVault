@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { getAllBotConfigs, listFilesForUser, userHasAnyVault } from "@/lib/db";
+import { getAllBotConfigs, listFilesForUser, memberSpaceIds, userHasAnyVault } from "@/lib/db";
 import { syncServer } from "@/lib/vault-sync";
 
 export const dynamic = "force-dynamic";
 
-// The library, read from the DB: files in every server where the user has a bot
-// or a webhook vault. A bot server that has never been synced is imported from
+// The library, read from the DB: files in every server where the user is an
+// active member (with a bot, a webhook vault, or only through an invite), plus
+// their own. A bot server that has never been synced is imported from
 // Discord first (one time), so existing files show up. Webhook vaults can't list
 // a channel, so their files are only ever known from the DB.
 export async function GET(req: NextRequest) {
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
   if (!ctx) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
   const configs = await getAllBotConfigs(ctx.userId);
-  if (configs.length === 0 && !(await userHasAnyVault(ctx.userId))) {
+  if (configs.length === 0 && !(await userHasAnyVault(ctx.userId)) && (await memberSpaceIds(ctx.userId)).length === 0) {
     return NextResponse.json({ error: "Not configured — complete setup first." }, { status: 404 });
   }
 
