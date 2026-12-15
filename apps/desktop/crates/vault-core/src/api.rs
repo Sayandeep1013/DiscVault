@@ -1,5 +1,10 @@
-//! The DiscVault server: sign-in, the vault channel, the library.
+//! The DiscVault server: sign-in, the vault channels, the library, and the
+//! shared servers (members, invites, folders).
 //! The free server sleeps when idle; every call first makes sure it is awake.
+//!
+//! Fields the shared-servers routes added are read with defaults, so the app
+//! still works against a server that doesn't have them yet: there the whole
+//! library is one implicit server.
 
 use std::{fmt, sync::Arc, time::Duration};
 
@@ -49,6 +54,10 @@ pub enum ApiError {
     NoVault,
     #[error("{0}")]
     Refused(String),
+    /// 404: the route or the thing asked for isn't there. An older server
+    /// answers this for the shared-server routes.
+    #[error("{0}")]
+    NotFound(String),
     #[error("DiscVault's server had a problem ({0}).")]
     Server(u16),
     #[error("No connection: {0}")]
@@ -64,6 +73,9 @@ pub struct VaultInfo {
     pub channel_id: String,
     pub webhook_id: String,
     pub connected_at: String,
+    /// The shared server this vault posts into (missing on an older server).
+    #[serde(default)]
+    pub server_id: Option<String>,
     #[serde(default, rename = "webhookUrl", deserialize_with = "webhook_url")]
     pub webhook: Option<WebhookUrl>,
 }
@@ -77,9 +89,42 @@ fn webhook_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<WebhookU
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultState {
+    /// The newest vault, as before shared servers.
     pub vault: Option<VaultInfo>,
     pub has_bot_vault: bool,
     pub username: String,
+    /// One per Discord server where this account has an active webhook vault.
+    /// Missing on an older server: then `vault` is the only one.
+    #[serde(default)]
+    pub vaults: Vec<VaultInfo>,
+}
+
+impl VaultState {
+    /// Every active vault: `vaults`, or the single `vault` from an older server.
+    pub fn all(&self) -> Vec<VaultInfo> {
+        if self.vaults.is_empty() {
+            self.vault.iter().cloned().collect()
+        } else {
+            self.vaults.clone()
+        }
+    }
+}
+
+/// The vault to upload into a Discord server with: one per guild.
+pub fn vault_for_guild<'a>(vaults: &'a [VaultInfo], guild_id: &str) -> Option<&'a VaultInfo> {
+    vaults.iter().find(|v| v.guild_id == guild_id)
+}
+
+/// The webhook the app can fetch a file's pieces with itself: the file's
+/// `webhookId` is one of this account's active vaults. Everything else goes
+/// through the server's links. An older server sends no `webhookId`; there
+/// "this-vault" means the one vault it knows.
+pub fn direct_webhook<'a>(file: &LibraryFile, vaults: &'a [VaultInfo]) -> Option<&'a WebhookUrl> {
+    match &file.webhook_id {
+        Some(id) => vaults.iter().find(|v| &v.webhook_id == id)?.webhook.as_ref(),
+        None if file.posted_by == PostedBy::ThisVault => vaults.first()?.webhook.as_ref(),
+        None => None,
+    }
 }
 
 /// Who posted a file, which decides who can fetch and delete its pieces.
@@ -92,6 +137,17 @@ pub enum PostedBy {
     OldVault,
     /// A bot (website, CLI): the server does it.
     Bot,
+    /// Anything a newer server may add (another member's webhook): the server does it.
+    #[serde(other)]
+    Other,
+}
+
+/// Who uploaded a file into a shared server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Uploader {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +157,146 @@ pub struct LibraryFile {
     pub posted_by: PostedBy,
     pub can_delete: bool,
     pub added_at: String,
+    /// The shared server it is in. `None` on an older server.
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// `""` is the top level, else a path like `Movies/2024`.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub uploader: Option<Uploader>,
+    /// The webhook that posted its pieces.
+    #[serde(default)]
+    pub webhook_id: Option<String>,
+    /// May move or rename it: the uploader, or the server's owner.
+    #[serde(default)]
+    pub can_edit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Owner,
+    Member,
+}
+
+/// A DiscVault server: one Discord server's files, shared with its members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Server {
+    pub id: String,
+    pub guild_id: String,
+    pub name: String,
+    pub role: Role,
+    /// This account has an active webhook vault in this Discord server.
+    #[serde(default)]
+    pub can_upload: bool,
+    #[serde(default)]
+    pub member_count: u32,
+    #[serde(default)]
+    pub file_count: u32,
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    pub user_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    pub role: Role,
+    #[serde(default)]
+    pub can_upload: bool,
+    #[serde(default)]
+    pub joined_at: String,
+}
+
+/// A live invite. Its code is never kept: only its first four characters.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    pub hint: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub max_uses: Option<u32>,
+    #[serde(default)]
+    pub uses: u32,
+}
+
+/// An invite just made, with its code and link: shown this once. Printing it
+/// never shows either.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct NewInvite {
+    #[serde(flatten)]
+    pub invite: Invite,
+    pub code: String,
+    pub url: String,
+}
+
+impl fmt::Debug for NewInvite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NewInvite({}..)", self.invite.hint)
+    }
+}
+
+/// What an invite leads to, before joining.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvitePreview {
+    pub name: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub member_count: u32,
+    #[serde(default)]
+    pub file_count: u32,
+}
+
+/// The invite code in a pasted link (`https://<host>/join/<code>`) or a bare
+/// code. `None` when it isn't one.
+pub fn invite_code(input: &str) -> Option<String> {
+    let s = input.trim();
+    let code = match s.find("/join/") {
+        Some(at) => s[at + "/join/".len()..].split(['?', '#', '/']).next().unwrap_or(""),
+        None => s,
+    };
+    let ok = (4..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    ok.then(|| code.to_owned())
+}
+
+/// A folder path as the server keeps it (plan section 3): trimmed, split on
+/// `/` with empty parts dropped, each part 1-64 characters, no control
+/// characters, not `.` or `..`; at most 255 characters. `""` is the top level.
+pub fn clean_folder(input: &str) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for part in input.trim().split('/') {
+        if part.is_empty() {
+            continue;
+        }
+        if part == "." || part == ".." {
+            return Err("A folder can't be called . or ..".into());
+        }
+        if part.chars().count() > 64 {
+            return Err("Each folder name can be at most 64 characters.".into());
+        }
+        if part.chars().any(char::is_control) {
+            return Err("Folder names can't have control characters.".into());
+        }
+        parts.push(part);
+    }
+    let path = parts.join("/");
+    if path.chars().count() > 255 {
+        return Err("That folder path is too long (at most 255 characters).".into());
+    }
+    Ok(path)
 }
 
 /// Who this session belongs to.
@@ -114,6 +310,36 @@ pub struct Me {
 #[derive(Deserialize)]
 struct LibraryJson {
     files: Vec<LibraryFile>,
+}
+
+#[derive(Deserialize)]
+struct ServersJson {
+    servers: Vec<Server>,
+}
+
+#[derive(Deserialize)]
+struct ServerJson {
+    server: Server,
+}
+
+#[derive(Deserialize)]
+struct MembersJson {
+    members: Vec<Member>,
+}
+
+#[derive(Deserialize)]
+struct InvitesJson {
+    invites: Vec<Invite>,
+}
+
+#[derive(Deserialize)]
+struct NewInviteJson {
+    invite: NewInvite,
+}
+
+#[derive(Deserialize)]
+struct PreviewJson {
+    server: InvitePreview,
 }
 
 /// Who removes a deleted file's messages from Discord.
@@ -146,16 +372,29 @@ struct LinkJson {
 
 /// File ids go into URL paths; only the characters DiscVault's ids use pass.
 fn path_safe(file_id: &str) -> Result<&str, ApiError> {
-    let ok = !file_id.is_empty()
-        && file_id.len() <= 64
-        && file_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if ok {
+    if id_like(file_id) {
         Ok(file_id)
     } else {
         Err(ApiError::Refused(format!("not a DiscVault file id: {file_id:?}")))
     }
+}
+
+/// Server, user and invite ids in URL paths: the same characters.
+fn path_part<'a>(what: &str, id: &'a str) -> Result<&'a str, ApiError> {
+    if id_like(id) {
+        Ok(id)
+    } else {
+        Err(ApiError::Refused(format!("not a DiscVault {what}")))
+    }
+}
+
+/// A folder of `""` is the top level, and left out of a save.
+fn top_level(folder: &&str) -> bool {
+    folder.is_empty()
+}
+
+fn id_like(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 #[derive(Deserialize)]
@@ -292,6 +531,21 @@ impl ApiClient {
         m: &Manifest,
         manifest_message_id: Option<&str>,
     ) -> Result<(), ApiError> {
+        self.save_file_to(s, m, manifest_message_id, None, "").await
+    }
+
+    /// Saves a finished upload into a shared server: `guild_id` names which of
+    /// the account's vaults posted it, `folder` where it goes (`""`: the top
+    /// level). Both are left out when not given, as an older server expects.
+    /// `Refused` (403): the account was removed from that server.
+    pub async fn save_file_to(
+        &self,
+        s: &Session,
+        m: &Manifest,
+        manifest_message_id: Option<&str>,
+        guild_id: Option<&str>,
+        folder: &str,
+    ) -> Result<(), ApiError> {
         self.wake().await?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -299,14 +553,143 @@ impl ApiClient {
             manifest: &'a Manifest,
             #[serde(skip_serializing_if = "Option::is_none")]
             manifest_message_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            guild_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "top_level")]
+            folder: &'a str,
         }
         let body = Body {
             manifest: m,
             manifest_message_id,
+            guild_id,
+            folder,
         };
         self.send(self.http.post(self.url("/api/v2/files")).json(&body), Some(s))
             .await?;
         Ok(())
+    }
+
+    /// Moves or renames a file (its uploader, or the server's owner). `None`
+    /// leaves that part as it is.
+    pub async fn edit_file(
+        &self,
+        s: &Session,
+        file_id: &str,
+        title: Option<&str>,
+        folder: Option<&str>,
+    ) -> Result<(), ApiError> {
+        self.wake().await?;
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            title: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            folder: Option<&'a str>,
+        }
+        let url = self.url(&format!("/api/v2/files/{}", path_safe(file_id)?));
+        self.send(self.http.patch(url).json(&Body { title, folder }), Some(s))
+            .await?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ shared servers
+
+    /// The servers this account is a member of. `NotFound` from a server
+    /// without shared servers: treat the library as one implicit server.
+    pub async fn servers(&self, s: &Session) -> Result<Vec<Server>, ApiError> {
+        self.wake().await?;
+        let res = self.send(self.http.get(self.url("/api/v2/servers")), Some(s)).await?;
+        Ok(json::<ServersJson>(&res)?.servers)
+    }
+
+    /// Renames a server (its owner).
+    pub async fn rename_server(&self, s: &Session, server_id: &str, name: &str) -> Result<Server, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!("/api/v2/servers/{}", path_part("server id", server_id)?));
+        let body = serde_json::json!({ "name": name });
+        let res = self.send(self.http.patch(url).json(&body), Some(s)).await?;
+        Ok(json::<ServerJson>(&res)?.server)
+    }
+
+    pub async fn members(&self, s: &Session, server_id: &str) -> Result<Vec<Member>, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/servers/{}/members",
+            path_part("server id", server_id)?
+        ));
+        let res = self.send(self.http.get(url), Some(s)).await?;
+        Ok(json::<MembersJson>(&res)?.members)
+    }
+
+    /// Removes a member (the owner), or leaves (your own user id; the owner can't).
+    pub async fn remove_member(&self, s: &Session, server_id: &str, user_id: &str) -> Result<(), ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/servers/{}/members/{}",
+            path_part("server id", server_id)?,
+            path_part("user id", user_id)?
+        ));
+        self.send(self.http.delete(url), Some(s)).await?;
+        Ok(())
+    }
+
+    /// Makes an invite (the owner). `expires_in_days`: 1, 7 or 30, `None` for
+    /// never; `max_uses`: `None` for unlimited. Its code is in the answer only.
+    pub async fn create_invite(
+        &self,
+        s: &Session,
+        server_id: &str,
+        expires_in_days: Option<u32>,
+        max_uses: Option<u32>,
+    ) -> Result<NewInvite, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/servers/{}/invites",
+            path_part("server id", server_id)?
+        ));
+        // null means never / unlimited, so both are always sent
+        let body = serde_json::json!({ "expiresInDays": expires_in_days, "maxUses": max_uses });
+        let res = self.send(self.http.post(url).json(&body), Some(s)).await?;
+        Ok(json::<NewInviteJson>(&res)?.invite)
+    }
+
+    /// The live invites of a server (the owner).
+    pub async fn invites(&self, s: &Session, server_id: &str) -> Result<Vec<Invite>, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/servers/{}/invites",
+            path_part("server id", server_id)?
+        ));
+        let res = self.send(self.http.get(url), Some(s)).await?;
+        Ok(json::<InvitesJson>(&res)?.invites)
+    }
+
+    /// Revokes the live invites with this hint (the owner).
+    pub async fn revoke_invite(&self, s: &Session, server_id: &str, hint: &str) -> Result<(), ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/servers/{}/invites/{}",
+            path_part("server id", server_id)?,
+            path_part("invite hint", hint)?
+        ));
+        self.send(self.http.delete(url), Some(s)).await?;
+        Ok(())
+    }
+
+    /// What an invite code leads to; needs no sign-in. `NotFound`: invalid or expired.
+    pub async fn invite_preview(&self, code: &str) -> Result<InvitePreview, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!("/api/v2/invites/{}", path_part("invite code", code)?));
+        let res = self.send_with(self.http.get(url), None, code).await?;
+        Ok(json::<PreviewJson>(&res)?.server)
+    }
+
+    /// Joins the server an invite leads to. Already a member counts as joined.
+    pub async fn accept_invite(&self, s: &Session, code: &str) -> Result<Server, ApiError> {
+        self.wake().await?;
+        let url = self.url(&format!("/api/v2/invites/{}/accept", path_part("invite code", code)?));
+        let res = self.send_with(self.http.post(url), Some(s), code).await?;
+        Ok(json::<ServerJson>(&res)?.server)
     }
 
     /// Ends this device's session on the server. Already ended counts as done.
@@ -355,13 +738,23 @@ impl ApiClient {
     /// Sends, and once or twice more if the server answers 502-504 (Render
     /// restarting, the database waking): it wakes the server again in between.
     async fn send(&self, req: reqwest::RequestBuilder, s: Option<&Session>) -> Result<Vec<u8>, ApiError> {
+        self.send_with(req, s, "").await
+    }
+
+    /// `secret`: one more thing (an invite code) kept out of every error.
+    async fn send_with(
+        &self,
+        req: reqwest::RequestBuilder,
+        s: Option<&Session>,
+        secret: &str,
+    ) -> Result<Vec<u8>, ApiError> {
         let mut tries = 0;
         loop {
             tries += 1;
             let Some(this) = req.try_clone() else {
-                return self.send_once(req, s).await;
+                return self.send_once(req, s, secret).await;
             };
-            match self.send_once(this, s).await {
+            match self.send_once(this, s, secret).await {
                 Err(ApiError::Server(502..=504)) if tries < 3 => {
                     tokio::time::sleep(self.retry_pause * tries).await;
                     self.wake().await?;
@@ -371,7 +764,12 @@ impl ApiClient {
         }
     }
 
-    async fn send_once(&self, req: reqwest::RequestBuilder, s: Option<&Session>) -> Result<Vec<u8>, ApiError> {
+    async fn send_once(
+        &self,
+        req: reqwest::RequestBuilder,
+        s: Option<&Session>,
+        extra: &str,
+    ) -> Result<Vec<u8>, ApiError> {
         let req = match s {
             Some(s) => req.bearer_auth(s.secret()),
             None => req,
@@ -380,7 +778,7 @@ impl ApiClient {
         let res = req
             .send()
             .await
-            .map_err(|e| ApiError::Network(redact(&e.without_url().to_string(), &[secret])))?;
+            .map_err(|e| ApiError::Network(redact(&e.without_url().to_string(), &[secret, extra])))?;
         let status = res.status();
         let body = res.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
         if status.is_success() {
@@ -389,9 +787,10 @@ impl ApiClient {
         let msg = serde_json::from_slice::<ErrorJson>(&body)
             .map(|e| e.error)
             .unwrap_or_default();
-        let msg = redact(&msg, &[secret]);
+        let msg = redact(&msg, &[secret, extra]);
         Err(match status {
             StatusCode::UNAUTHORIZED => ApiError::SignedOut,
+            StatusCode::NOT_FOUND => ApiError::NotFound(if msg.is_empty() { format!("HTTP {status}") } else { msg }),
             StatusCode::CONFLICT if msg.contains("vault channel") => ApiError::NoVault,
             StatusCode::CONFLICT => ApiError::Conflict(msg),
             s if s.is_server_error() => {
@@ -441,6 +840,56 @@ mod tests {
     #[test]
     fn session_never_prints_its_token() {
         assert_eq!(format!("{:?}", Session::new("abc123".into())), "Session(..)");
+    }
+
+    #[test]
+    fn invite_codes_from_links_or_bare() {
+        assert_eq!(invite_code("Ab3_x-9QzPq1").as_deref(), Some("Ab3_x-9QzPq1"));
+        assert_eq!(
+            invite_code("  https://discvault.onrender.com/join/Ab3_x-9QzPq1 ").as_deref(),
+            Some("Ab3_x-9QzPq1")
+        );
+        assert_eq!(
+            invite_code("https://dv.example/join/Ab3_x-9QzPq1?from=chat#top").as_deref(),
+            Some("Ab3_x-9QzPq1")
+        );
+        assert_eq!(
+            invite_code("https://dv.example/join/Ab3_x-9QzPq1/").as_deref(),
+            Some("Ab3_x-9QzPq1")
+        );
+        for bad in ["", "abc", "https://dv.example/join/", "../../etc", "has space", "a/b/c"] {
+            assert_eq!(invite_code(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn folders_follow_the_servers_rule() {
+        assert_eq!(clean_folder("").unwrap(), "");
+        assert_eq!(clean_folder("  /Movies//2024/ ").unwrap(), "Movies/2024");
+        assert_eq!(clean_folder("旅行/写真").unwrap(), "旅行/写真");
+        assert!(clean_folder("a/../b").is_err());
+        assert!(clean_folder(".").is_err());
+        assert!(clean_folder(&"x".repeat(65)).is_err());
+        assert!(clean_folder("bell\u{7}here").is_err());
+        let long = vec!["y".repeat(60); 5].join("/");
+        assert!(clean_folder(&long).is_err());
+    }
+
+    #[test]
+    fn a_new_invite_never_prints_its_code() {
+        let n = NewInvite {
+            invite: Invite {
+                hint: "Ab3_".into(),
+                created_at: String::new(),
+                expires_at: None,
+                max_uses: None,
+                uses: 0,
+            },
+            code: "Ab3_x-9QzPq1".into(),
+            url: "https://dv.example/join/Ab3_x-9QzPq1".into(),
+        };
+        let shown = format!("{n:?}");
+        assert!(!shown.contains("x-9QzPq1"), "{shown}");
     }
 
     #[test]
