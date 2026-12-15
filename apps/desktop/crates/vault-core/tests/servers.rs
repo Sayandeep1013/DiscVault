@@ -636,3 +636,71 @@ async fn a_file_is_fetched_through_the_webhook_that_posted_it() {
         "every piece through the webhook that posted it"
     );
 }
+
+// ------------------------------------------------------------ deletes through the server
+
+/// For deletes whose webhook URL this PC no longer knows: the server removes
+/// the messages of the account's own webhook. Its 404 for an unknown webhook
+/// is told apart from a server without the route.
+#[tokio::test]
+async fn the_server_removes_an_own_webhooks_messages() {
+    let server = awake_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/webhooks/501/messages/delete"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"deleted": ["11", "12"], "gone": ["13"], "failed": ["14"]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/webhooks/502/messages/delete"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"deleted": 2, "gone": 0, "failed": 0})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/webhooks/503/messages/delete"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": "Webhook not found"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/webhooks/504/messages/delete"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({"error": "That webhook is gone in Discord"})))
+        .mount(&server)
+        .await;
+    // 505: no route at all (an older server answers its own 404 page)
+    let api = api(&server);
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+
+    let r = api
+        .delete_webhook_messages(&session(), "501", &ids(&["11", "12", "13", "14"]))
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (ids(&["11", "12", "13"]), ids(&["14"])));
+    let r = api
+        .delete_webhook_messages(&session(), "502", &ids(&["21", "22"]))
+        .await
+        .unwrap();
+    assert!(r.failed.is_empty() && r.done.len() == 2);
+    assert_eq!(
+        api.delete_webhook_messages(&session(), "503", &ids(&["31"]))
+            .await
+            .unwrap_err(),
+        ApiError::NotFound("Webhook not found".into())
+    );
+    assert!(matches!(
+        api.delete_webhook_messages(&session(), "504", &ids(&["41"])).await,
+        Err(ApiError::Conflict(_))
+    ));
+    match api.delete_webhook_messages(&session(), "505", &ids(&["51"])).await {
+        Err(ApiError::NotFound(msg)) => assert_ne!(msg, "Webhook not found"),
+        other => panic!("expected a bare 404, got {other:?}"),
+    }
+    let sent: Value = serde_json::from_slice(&asked(&server).await[0].body).unwrap();
+    assert_eq!(sent, json!({"messageIds": ["11", "12", "13", "14"]}));
+    assert!(api.delete_webhook_messages(&session(), "501", &[]).await.is_err());
+    assert!(api
+        .delete_webhook_messages(&session(), "501", &ids(&["1"; 51]))
+        .await
+        .is_err());
+}

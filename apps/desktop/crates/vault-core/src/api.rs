@@ -403,6 +403,28 @@ fn id_like(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// What the server removed for [`ApiClient::delete_webhook_messages`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebhookDeleted {
+    /// Removed now, or already gone.
+    pub done: Vec<String>,
+    /// Still there: try again later.
+    pub failed: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum IdsOrCount {
+    Ids(Vec<String>),
+    Count(u64),
+}
+
+#[derive(Deserialize)]
+struct WebhookDeleteJson {
+    #[serde(default)]
+    failed: Option<IdsOrCount>,
+}
+
 #[derive(Deserialize)]
 struct TokenJson {
     token: String,
@@ -668,6 +690,40 @@ impl ApiClient {
         ));
         let res = self.send(self.http.get(url), Some(s)).await?;
         Ok(json::<InvitesJson>(&res)?.invites)
+    }
+
+    /// Has the server remove messages one of this account's own webhooks
+    /// posted (active or not, also in a server it left): for deletes whose
+    /// webhook URL this PC no longer knows. At most 50 ids a call.
+    /// `NotFound("Webhook not found")`: not this account's webhook; any other
+    /// `NotFound`: a server without this route yet. `Conflict`: the webhook
+    /// is gone in Discord.
+    pub async fn delete_webhook_messages(
+        &self,
+        s: &Session,
+        webhook_id: &str,
+        message_ids: &[String],
+    ) -> Result<WebhookDeleted, ApiError> {
+        if message_ids.is_empty() || message_ids.len() > 50 {
+            return Err(ApiError::Refused("1 to 50 message ids at a time".into()));
+        }
+        self.wake().await?;
+        let url = self.url(&format!(
+            "/api/v2/webhooks/{}/messages/delete",
+            path_part("webhook id", webhook_id)?
+        ));
+        let body = serde_json::json!({ "messageIds": message_ids });
+        let res = self.send(self.http.post(url).json(&body), Some(s)).await?;
+        let reply: WebhookDeleteJson = json(&res)?;
+        // ids (or, from a server that sends counts, all-or-nothing): what
+        // failed stays queued, the rest (deleted, or already gone) is done
+        let failed: Vec<String> = match reply.failed {
+            None | Some(IdsOrCount::Count(0)) => Vec::new(),
+            Some(IdsOrCount::Ids(ids)) => ids.into_iter().filter(|id| message_ids.contains(id)).collect(),
+            Some(IdsOrCount::Count(_)) => message_ids.to_vec(),
+        };
+        let done = message_ids.iter().filter(|id| !failed.contains(id)).cloned().collect();
+        Ok(WebhookDeleted { done, failed })
     }
 
     /// Revokes the live invites with this hint (the owner).

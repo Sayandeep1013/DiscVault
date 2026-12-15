@@ -486,6 +486,9 @@ pub struct Model {
     /// The rail's servers; on a DiscVault server without shared servers, one
     /// implicit server with the whole library.
     pub servers: Vec<ServerTile>,
+    /// The servers couldn't be read yet (no list from before either): an
+    /// upload would have to guess where to go, so it waits.
+    pub servers_unknown: bool,
     /// The server on screen; `None`: the first.
     pub server: Option<String>,
     /// The folder on screen in that server; `""` is the top level.
@@ -554,25 +557,28 @@ impl Model {
         }
     }
 
-    /// What went wrong, into the dialog it is for if that is still open;
-    /// otherwise it is dropped. Leave's go to the status line.
-    pub fn dialog_problem(&mut self, kind: DialogKind, message: String) {
+    /// What went wrong, into the dialog it is for if that is still open and
+    /// still about the same thing (`about`: the server id, or for Join the
+    /// invite code); otherwise it is dropped. Leave's go to the status line.
+    pub fn dialog_problem(&mut self, kind: DialogKind, about: &Secret, message: String) {
+        let about = about.0.as_str();
         match (kind, &mut self.dialog) {
             (DialogKind::Leave, _) => self.status = Status::Problem(message),
-            (DialogKind::Join, Some(Dialog::Join { step, .. }))
-                if matches!(step, JoinStep::Checking | JoinStep::Joining) =>
+            (DialogKind::Join, Some(Dialog::Join { input, step }))
+                if matches!(step, JoinStep::Checking | JoinStep::Joining)
+                    && invite_code(input).as_deref() == Some(about) =>
             {
                 *step = JoinStep::Failed(message)
             }
-            (DialogKind::Invite, Some(Dialog::Invite(d))) => {
+            (DialogKind::Invite, Some(Dialog::Invite(d))) if d.server == about => {
                 d.making = false;
                 d.problem = Some(message);
             }
-            (DialogKind::Members, Some(Dialog::Members(d))) => {
+            (DialogKind::Members, Some(Dialog::Members(d))) if d.server == about => {
                 d.confirm_remove = None;
                 d.problem = Some(message);
             }
-            (DialogKind::Rename, Some(Dialog::Rename(d))) => {
+            (DialogKind::Rename, Some(Dialog::Rename(d))) if d.server == about => {
                 d.saving = false;
                 d.problem = Some(message);
             }
@@ -868,8 +874,9 @@ mod tests {
 
     #[test]
     fn a_problem_goes_only_to_its_dialog() {
+        let about = |s: &str| Secret(s.to_owned());
         let mut m = join_model("Ab3_x-9QzPq1", JoinStep::Checking);
-        m.dialog_problem(DialogKind::Members, "late".into());
+        m.dialog_problem(DialogKind::Members, &about("sp_a"), "late".into());
         assert!(matches!(
             &m.dialog,
             Some(Dialog::Join {
@@ -878,7 +885,20 @@ mod tests {
             })
         ));
         assert_eq!(m.status, Status::Quiet);
-        m.dialog_problem(DialogKind::Join, "This invite is invalid or has expired".into());
+        // the answer for a code typed before this one
+        m.dialog_problem(DialogKind::Join, &about("Old0Code1234"), "Expired".into());
+        assert!(matches!(
+            &m.dialog,
+            Some(Dialog::Join {
+                step: JoinStep::Checking,
+                ..
+            })
+        ));
+        m.dialog_problem(
+            DialogKind::Join,
+            &about("Ab3_x-9QzPq1"),
+            "This invite is invalid or has expired".into(),
+        );
         assert!(matches!(
             &m.dialog,
             Some(Dialog::Join {
@@ -886,7 +906,11 @@ mod tests {
                 ..
             })
         ));
-        m.dialog_problem(DialogKind::Leave, "The owner can't leave their own server".into());
+        m.dialog_problem(
+            DialogKind::Leave,
+            &about("sp_a"),
+            "The owner can't leave their own server".into(),
+        );
         assert_eq!(
             m.status,
             Status::Problem("The owner can't leave their own server".into())
@@ -900,10 +924,17 @@ mod tests {
             })),
             ..Model::new()
         };
-        m.dialog_problem(DialogKind::Rename, "A server name is 1 to 60 characters".into());
+        // a rename of another server, answered late
+        m.dialog_problem(DialogKind::Rename, &about("sp_b"), "Not allowed".into());
+        assert!(matches!(&m.dialog, Some(Dialog::Rename(d)) if d.saving && d.problem.is_none()));
+        m.dialog_problem(
+            DialogKind::Rename,
+            &about("sp_a"),
+            "A server name is 1 to 60 characters".into(),
+        );
         assert!(matches!(&m.dialog, Some(Dialog::Rename(d)) if !d.saving && d.problem.is_some()));
         m.dialog = None;
-        m.dialog_problem(DialogKind::Invite, "late".into());
+        m.dialog_problem(DialogKind::Invite, &about("sp_a"), "late".into());
         assert_eq!(m.dialog, None);
     }
 

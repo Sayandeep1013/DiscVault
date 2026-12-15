@@ -21,7 +21,7 @@ use crate::{
     store::{self, Settings},
     tray::{self, Ask, Tray},
     view,
-    worker::{Cmd, Event, Worker},
+    worker::{Cmd, Event, Worker, SERVERS_UNKNOWN},
 };
 
 /// Look for a new version at most once a day (plan A8).
@@ -232,7 +232,8 @@ impl Window {
                     m.selected = None;
                 }
             }
-            Event::DialogProblem { kind, message } => m.dialog_problem(kind, message),
+            Event::DialogProblem { kind, about, message } => m.dialog_problem(kind, &about, message),
+            Event::ServersUnknown(unknown) => m.servers_unknown = unknown,
         }
     }
 
@@ -349,6 +350,10 @@ impl Window {
         }
         if m.gate != Gate::Ready {
             m.status = Status::Problem("Choose a vault channel first: Settings, Vault channel.".into());
+            return;
+        }
+        if m.servers_unknown {
+            m.status = Status::Problem(SERVERS_UNKNOWN.into());
             return;
         }
         if m.uses_servers() {
