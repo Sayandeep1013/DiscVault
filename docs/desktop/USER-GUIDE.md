@@ -76,6 +76,26 @@ That's all. DiscVault never asks for your Discord password and doesn't need a bo
 
 There's no size limit. A big file is simply many pieces: a 3 GB film is about 320 pieces. Upload speed depends on your connection and on how fast Discord accepts pieces, typically a few MB per second.
 
+### Share with friends: servers
+
+Every Discord server where you keep DiscVault files is a **server** in DiscVault: a round tile in the column on the far left. A crown marks the ones you own. Click a tile to see that server's files, in folders, with who uploaded each one.
+
+| To | Do this |
+|---|---|
+| **Invite a friend** | Open your server, press **Invite people**, pick how long the link works, then **Make a link** and **Copy link**. Send it to your friend. The full link shows only once |
+| **Join a friend's server** | Open the link they sent (or press **+** at the bottom of the left column and paste it), then **Join** |
+| **Upload into a server** | Press **Upload files**: DiscVault asks which server and which folder |
+| **Move or rename a file** | Select it, then **Move or rename** (the uploader, or the server's owner) |
+| **See or remove members** | **Members** in the server's side panel. The owner can remove people. A removed person can't come back with an old link |
+| **Leave a server** | **Leave server** in the server's side panel (not possible for the owner) |
+
+What friends can do:
+- Everyone who joined can **download** the server's files. They don't need to be in your Discord server.
+- To **upload** into it, they need their own channel in that Discord server: give them a role that may **Manage Webhooks** in a channel. Then, in DiscVault, Settings, **Change channel**, and they pick that channel.
+- Only the person who uploaded a file, or the server's owner, can move, rename or delete it.
+
+Only share files you have the right to share. Sharing films or other copyrighted files is the quickest way to get a Discord account or server taken down.
+
 ### The Transfers page
 
 ![Transfers: an upload with speed and time left, a paused download, an error with Try again](../../screenshots/readme/desktop-transfers.png)
