@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { getAllBotConfigs, getFileRow, botConfigToDiscVaultConfig, type FileRow } from "@/lib/db";
+import { getAllBotConfigs, getFileRow, botConfigToDiscVaultConfig } from "@/lib/db";
 import { canSeeFile } from "@/lib/access";
 import { PieceError, pieceUrl, reach, type Message, type Reach } from "@/lib/file-pieces";
 import { DiscordBusyError } from "@/lib/discord-http";
@@ -45,12 +45,6 @@ async function findManifest(
   return null;
 }
 
-/** The file's DB row when this user may fetch it: the library's access rule. */
-async function accessibleRow(fileId: string, userId: string): Promise<FileRow | null> {
-  const row = await getFileRow(fileId);
-  return row && (await canSeeFile(userId, row)) ? row : null;
-}
-
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ fileId: string }> }
@@ -61,28 +55,32 @@ export async function GET(
 
   // 1. The file from the DB (fast), fetched through whoever posted it: the
   //    webhook of one of the owner's vault channels, or a bot in its server.
+  //    A file the DB knows is answered from the DB alone: refused (no access,
+  //    or deleted) is a 404, and Discord is never searched for it.
   let manifest: Manifest | null = null;
   let via: Reach | null = null;
+  let row: Awaited<ReturnType<typeof getFileRow>> = null;
   try {
-    const row = await accessibleRow(fileId, ctx.userId);
-    if (row) {
-      try {
-        via = await reach(row, ctx.userId);
-        manifest = parseManifest(row.manifest);
-      } catch (err) {
-        // A webhook file can only come through its webhook; say why it can't.
-        if (row.webhookId && err instanceof PieceError) {
-          return NextResponse.json({ error: err.message }, { status: err.status });
-        }
-        console.error(`[download] ${fileId}:`, redact(err instanceof Error ? err.message : String(err)));
-      }
-    }
+    row = await getFileRow(fileId);
   } catch (err) {
     console.error(`[download] DB lookup failed for ${fileId}:`, redact(err instanceof Error ? err.message : String(err)));
+    return NextResponse.json({ error: "Couldn't look this file up. Try again." }, { status: 503 });
+  }
+  if (row) {
+    if (!(await canSeeFile(ctx.userId, row))) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
+    try {
+      via = await reach(row, ctx.userId);
+      manifest = parseManifest(row.manifest);
+    } catch (err) {
+      return pieceFailure(fileId, err);
+    }
   }
 
-  // 2. Fallback: scan each bot server's manifests channel on Discord.
-  if (!manifest || !via) {
+  // 2. Only for a file the DB has never seen (an old bot upload): scan each of
+  //    the caller's bot servers' manifests channel on Discord.
+  if (!row) {
     for (const cfg of await getAllBotConfigs(ctx.userId)) {
       try {
         const { botToken } = await botConfigToDiscVaultConfig(cfg);

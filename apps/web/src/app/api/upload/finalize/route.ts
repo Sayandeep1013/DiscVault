@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveUploadTarget, type WebhookUploadTarget } from "@/lib/config-resolver";
+import { uploadRefusal } from "@/lib/access";
 import { getFileRow, saveFile, saveVaultFile } from "@/lib/db";
 import { FILE_ID, checkVaultManifest } from "@/lib/manifest-check";
 import { PIECE_SIZE, TOO_BIG_MESSAGE, WEBHOOK_UPLOAD_LIMIT } from "@/lib/upload-limits";
@@ -16,6 +17,9 @@ const ID_IN_USE = "This file id is already in use. Upload again to get a new one
 export async function POST(req: NextRequest) {
   const target = await resolveUploadTarget(req);
   if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
+  // Removed from that server, or left it: no more uploads there (D7)
+  const refused = await uploadRefusal(target.userId, target.kind === "bot" ? target.config.guildId : target.vault.guildId);
+  if (refused) return NextResponse.json({ error: refused }, { status: 403 });
 
   const body = await req.json() as {
     fileId: string;

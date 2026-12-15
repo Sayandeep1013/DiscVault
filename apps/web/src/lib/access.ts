@@ -2,14 +2,25 @@
 // db.ts (activeMemberOfGuild); these are the checks every route makes with it.
 
 import { NextResponse } from "next/server";
-import { getMembership, getSpace, userHasGuild, type FileRow, type MemberRole, type Space } from "./db";
-import { REMOVED_MESSAGE } from "./server-invites";
+import { getGuildMembership, getMembership, getSpace, userHasGuild, type FileRow, type MemberRole, type Space } from "./db";
+import { LEFT_MESSAGE, REMOVED_MESSAGE } from "./server-invites";
 
 /** See and download: your own file always; otherwise an active member of its server. */
 export async function canSeeFile(userId: string, row: Pick<FileRow, "ownerId" | "guildId" | "deleted">): Promise<boolean> {
   if (row.deleted) return false;
   if (row.ownerId === userId) return true;
   return row.guildId !== null && (await userHasGuild(userId, row.guildId));
+}
+
+/**
+ * Why this user may not upload into this guild's server: removed by its owner,
+ * or left it (D7). Null when they may (an active member, or no server yet).
+ */
+export async function uploadRefusal(userId: string, guildId: string): Promise<string | null> {
+  const m = await getGuildMembership(userId, guildId);
+  if (m?.status === "removed") return REMOVED_MESSAGE;
+  if (m?.status === "left") return LEFT_MESSAGE;
+  return null;
 }
 
 /** Rename, move and delete: the uploader, or the owner of the file's server. */

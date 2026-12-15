@@ -215,14 +215,28 @@ async function db(): Promise<Pool> {
     // Backfill: a server for every guild that has a vault, owned by the user who
     // connected first, and an active member row for everyone with a vault there.
     // Idempotent; existing rows (a removed member, a renamed server) are kept.
-    try {
-      await backfillSpaces(pool());
-    } catch (err) {
-      console.error("[db] servers backfill failed:", err);
-    }
+    // A failure doesn't stop the app; it is tried again until it works.
+    await runBackfill();
     _ready = true;
+  } else if (!_backfilled && Date.now() - _backfillTriedAt >= BACKFILL_RETRY_MS) {
+    await runBackfill();
   }
   return resilientPool(pool());
+}
+
+/** How long to wait before trying a failed servers backfill again. */
+export const BACKFILL_RETRY_MS = 30_000;
+let _backfilled = false;
+let _backfillTriedAt = 0;
+
+async function runBackfill(): Promise<void> {
+  _backfillTriedAt = Date.now();
+  try {
+    await backfillSpaces(pool());
+    _backfilled = true;
+  } catch (err) {
+    console.error("[db] servers backfill failed (tried again later):", err);
+  }
 }
 
 /** Makes the servers and member rows the vaults imply. Safe to run on every start. */
@@ -514,6 +528,24 @@ export async function getAllBotConfigs(userId: string): Promise<BotConfig[]> {
   return (rows as RawBotConfigRow[]).map(rowToBotConfig);
 }
 
+/**
+ * A bot connected to this guild that can reach a file posted there: the
+ * uploader's first, then any active member's (oldest first). Only for use after
+ * the caller's access to the file was checked; it never grants access itself.
+ */
+export async function botConfigForGuild(guildId: string, uploaderId: string | null): Promise<BotConfig | null> {
+  const { rows } = await (await db()).query(
+    `SELECT b.* FROM bot_configs b
+     WHERE b.guild_id = $1 AND b.kind = 'bot'
+       AND (b.user_id = $2 OR ${activeMemberOfGuild("$1", "b.user_id")})
+     ORDER BY (b.user_id = $2) DESC, b.created_at ASC
+     LIMIT 1`,
+    [guildId, uploaderId ?? ""]
+  );
+  const row = rows[0] as RawBotConfigRow | undefined;
+  return row ? rowToBotConfig(row) : null;
+}
+
 export async function removeBotConfig(userId: string, guildId: string): Promise<void> {
   // Handle both id formats: new bc_{userId}_{guildId} and legacy bc_{userId}
   await (await db()).query(
@@ -556,6 +588,11 @@ export async function botConfigToDiscVaultConfig(botConfig: BotConfig): Promise<
 
 // ── Files posted through a webhook vault (desktop app) ─────────────────────────
 
+// Saving a file again (a retried upload, a sync from Discord) keeps the title it
+// was renamed to: the files.title column wins over the incoming manifest's.
+// The folder is a column the upsert never touches, so a move is kept too.
+const KEEP_TITLE = `jsonb_set(EXCLUDED.manifest_json::jsonb, '{title}', to_jsonb(files.title))::text`;
+
 /**
  * Saves a finished desktop upload. Server, channel and webhook come from the
  * caller's own vault, never from the request. Returns "conflict" when the file
@@ -574,7 +611,7 @@ export async function saveVaultFile(
                         owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id, folder)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT(id) DO UPDATE SET
-       manifest_json = EXCLUDED.manifest_json,
+       manifest_json = ${KEEP_TITLE},
        manifest_message_id = COALESCE(EXCLUDED.manifest_message_id, files.manifest_message_id)
      WHERE files.owner_id = EXCLUDED.owner_id AND files.webhook_id = EXCLUDED.webhook_id AND files.deleted_at IS NULL
      RETURNING id`,
@@ -666,7 +703,7 @@ export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<"sa
                         owner_id, guild_id, manifest_channel_id, manifest_message_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      ON CONFLICT(id) DO UPDATE SET
-       manifest_json = EXCLUDED.manifest_json,
+       manifest_json = ${KEEP_TITLE},
        guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
        manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
        manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
@@ -979,17 +1016,37 @@ export async function ensureSpaceMember(
   name = ""
 ): Promise<{ serverId: string; status: MemberStatus } | null> {
   const d = await db();
+  if (!_backfilled) await runBackfill(); // the backfill names the right owner: give it a go first
   const now = new Date().toISOString();
+  // The owner is whoever connected first in this guild, as in the backfill, so a
+  // vault connected while the backfill was failing can't take the server over.
   await d.query(
     `INSERT INTO spaces (id, guild_id, name, owner_id, created_at)
-     SELECT $1::text, $2::text, left(COALESCE(NULLIF(trim($5::text), ''), u.username || '''s server'), 60), u.id, $4::text
-     FROM users u WHERE u.id = $3::text
+     SELECT $1::text, $2::text,
+            left(COALESCE(NULLIF(trim($5::text), ''),
+                          (SELECT g.guild_name FROM bot_configs g
+                           WHERE g.guild_id = $2::text AND g.guild_name <> '' ORDER BY g.created_at ASC LIMIT 1),
+                          u.username || '''s server'), 60),
+            u.id, $4::text
+     FROM users u
+     WHERE u.id = COALESCE(
+       (SELECT b.user_id FROM bot_configs b JOIN users bu ON bu.id = b.user_id
+        WHERE b.guild_id = $2::text ORDER BY b.created_at ASC LIMIT 1),
+       $3::text)
      ON CONFLICT (guild_id) DO NOTHING`,
     [newSpaceId(), guildId, userId, now, name]
   );
   const { rows } = await d.query(`SELECT id, owner_id FROM spaces WHERE guild_id = $1`, [guildId]);
   const space = rows[0] as { id: string; owner_id: string } | undefined;
   if (!space) return null;
+  if (space.owner_id !== userId) {
+    // the owner always has a member row
+    await d.query(
+      `INSERT INTO space_members (space_id, user_id, role, status, joined_at)
+       VALUES ($1, $2, 'owner', 'active', $3) ON CONFLICT (space_id, user_id) DO NOTHING`,
+      [space.id, space.owner_id, now]
+    );
+  }
   const { rows: member } = await d.query(
     `INSERT INTO space_members (space_id, user_id, role, status, joined_at)
      VALUES ($1, $2, $3, 'active', $4)
@@ -1133,31 +1190,40 @@ export async function getInvitePreview(codeHash: string): Promise<InvitePreview 
   };
 }
 
-/** Counts one use of a live invite, atomically; returns its server, or null when it is no longer live. */
-export async function claimInviteUse(codeHash: string): Promise<string | null> {
-  const { rows } = await (await db()).query(
-    `UPDATE space_invites i SET uses = i.uses + 1
-     WHERE i.code_hash = $1 AND ${LIVE_INVITE("i", "$2")}
-     RETURNING i.space_id`,
-    [codeHash, new Date().toISOString()]
-  );
-  return (rows[0] as { space_id: string } | undefined)?.space_id ?? null;
-}
-
 /**
- * Joins through an invite: a new member, or one who left, becomes active. A
- * removed member is not let back in. Returns whether the user is now active.
+ * Joins a server through a live invite, in one statement: a new member, or one
+ * who left, becomes active, and the invite's use is counted only then. An
+ * active member (a double click, a second tab) or a removed one changes
+ * nothing and spends no use. The invite row is locked, so two accepts at once
+ * can't both take its last use. Returns null when the invite is not live;
+ * joined is false when the membership didn't change.
  */
-export async function joinSpace(spaceId: string, userId: string): Promise<boolean> {
+export async function acceptInvite(
+  codeHash: string,
+  userId: string
+): Promise<{ spaceId: string; joined: boolean } | null> {
   const { rows } = await (await db()).query(
-    `INSERT INTO space_members (space_id, user_id, role, status, joined_at)
-     VALUES ($1, $2, 'member', 'active', $3)
-     ON CONFLICT (space_id, user_id) DO UPDATE SET status = 'active', joined_at = EXCLUDED.joined_at
-       WHERE space_members.status = 'left'
-     RETURNING status`,
-    [spaceId, userId, new Date().toISOString()]
+    `WITH inv AS (
+       SELECT i.code_hash, i.space_id FROM space_invites i
+       WHERE i.code_hash = $1::text AND ${LIVE_INVITE("i", "$3::text")}
+       FOR UPDATE
+     ), joined AS (
+       INSERT INTO space_members (space_id, user_id, role, status, joined_at)
+       SELECT inv.space_id, $2::text, 'member', 'active', $3::text FROM inv
+       ON CONFLICT (space_id, user_id) DO UPDATE SET status = 'active', joined_at = EXCLUDED.joined_at
+         WHERE space_members.status = 'left'
+       RETURNING space_id
+     ), used AS (
+       UPDATE space_invites u SET uses = u.uses + 1
+       FROM inv WHERE u.code_hash = inv.code_hash AND EXISTS (SELECT 1 FROM joined)
+       RETURNING u.code_hash
+     )
+     SELECT inv.space_id, EXISTS (SELECT 1 FROM joined) AS joined, (SELECT count(*) FROM used) AS used
+     FROM inv`,
+    [codeHash, userId, new Date().toISOString()]
   );
-  return rows.length > 0;
+  const r = rows[0] as { space_id: string; joined: boolean } | undefined;
+  return r ? { spaceId: r.space_id, joined: r.joined === true } : null;
 }
 
 export async function markFileDeleted(fileId: string): Promise<void> {

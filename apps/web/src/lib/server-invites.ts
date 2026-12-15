@@ -8,6 +8,7 @@ import { hashToken } from "./token-hash";
 export const INVITE_CODE = /^[A-Za-z0-9_-]{12}$/;
 export const INVITE_INVALID_MESSAGE = "This invite is invalid or has expired";
 export const REMOVED_MESSAGE = "You were removed from this server";
+export const LEFT_MESSAGE = "You left this server. Join it again through an invite to upload there.";
 export const DEFAULT_INVITE_DAYS = 7;
 
 export function newInviteCode(): { code: string; hash: string; hint: string } {

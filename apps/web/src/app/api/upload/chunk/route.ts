@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveUploadTarget, type WebhookUploadTarget } from "@/lib/config-resolver";
+import { uploadRefusal } from "@/lib/access";
 import { uploadChunk } from "@discvault/discord-adapter";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { chunkAttachmentName } from "@discvault/core";
@@ -16,6 +17,9 @@ const PIECE_TOO_BIG = `A piece can be at most ${PIECE_SIZE} bytes`;
 export async function POST(req: NextRequest) {
   const target = await resolveUploadTarget(req);
   if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
+  // Removed from that server, or left it: no more uploads there (D7)
+  const refused = await uploadRefusal(target.userId, target.kind === "bot" ? target.config.guildId : target.vault.guildId);
+  if (refused) return NextResponse.json({ error: refused }, { status: 403 });
 
   const fileId = req.headers.get("x-file-id");
   const chunkIndexStr = req.headers.get("x-chunk-index");
