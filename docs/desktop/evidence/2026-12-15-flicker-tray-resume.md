@@ -128,3 +128,27 @@ AMD settings read from the registry (no admin): Chill off (`KMD_ChillEnabled=0`)
 Cost of software drawing (WARP), which avoids the AMD driver: rail clicks and mouse moves for about 30 s used **~42 s of CPU** against ~1.8 s on AMD and ~1.9 s on NVIDIA. Too heavy to be the default.
 
 Next: Vulkan (AMD's other driver, `amdvlk64`) built in as a test option, `WGPU_BACKEND=vulkan`, kit variant `7-vulkan`.
+
+## 6. Vulkan, and the owner's first kit results
+
+Vulkan build: CI run 49486703674 (`3a7bdaf`), exe 14.85 MB (budget 15 MB). Started with `WGPU_BACKEND=vulkan`; `graphics.txt`: "AMD Radeon(TM) Graphics (IntegratedGpu, Vulkan), driver AMD proprietary driver 26.1.1".
+
+| State | CPU | Working set |
+|---|---|---|
+| shown, idle | 0.00 s in 5 s; no `amdxc64` thread at all | 322 MB (private 278 MB) |
+| minimized | 0 ms in 3 s | |
+| busy UI (mouse moves, rail clicks), 26 s | 3.84 s | |
+| closed to tray | 0 ms in 3 s | 259 MB |
+
+The window draws correctly (screenshot `claude-workspace\discvault-flicker\vulkan-01.png`, Blueprint theme).
+
+Change `92646ed`: `graphics.rs` picks the adapter itself, Vulkan for AMD and Direct3D 12 for the rest (unit test `amd_draws_through_vulkan_and_others_through_direct3d`).
+
+Owner's kit results (they ran two variants; the rest was too tedious to do by hand, so Claude will run them when the PC is free):
+
+| Variant | Owner saw |
+|---|---|
+| 1-default (AMD, Direct3D 12, redraw on demand) | slight flicker, and **the whole screen went black for a moment** |
+| 2-steady-60 (AMD, Direct3D 12, steady 60 fps) | no active flicker noticed while using it |
+
+System log, last 3 hours: no display driver reset (no 4101/141/117, nothing from `amdkmdag` or `dxgkrnl`). The black moment was not a driver crash. A steady frame rate calming it points at the screen reacting to DiscVault going idle (FreeSync refresh-rate drops, or panel self-refresh), not at how frames are drawn.
