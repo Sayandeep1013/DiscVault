@@ -114,21 +114,20 @@ Plain `vX.Y.Z` tags are the CLI's.
 
 ## Known issues
 
-### Screen flickers while the Windows app is open (less in 0.1.2, not gone yet)
+### Screen flickered while the Windows app was open (fixed in 0.1.2)
 
-**What happens:** on some laptops with AMD Radeon graphics, the whole screen flickers while DiscVault is open. Other apps are fine. It was seen on a laptop whose 144 Hz screen is driven by the AMD graphics built into the processor, with a second NVIDIA GPU.
+**What happened:** on some laptops with AMD Radeon graphics, the whole screen flickered while DiscVault 0.1.0 or 0.1.1 was open, and once in a while went black for a moment. Other apps were fine. It was seen on a laptop whose 144 Hz screen is driven by the AMD graphics built into the processor, with a second NVIDIA GPU.
 
-**What is known:**
-- Running DiscVault on the NVIDIA GPU stops it.
-- Up to 0.1.1 the app drew with OpenGL, which on Windows goes through AMD's own OpenGL driver. From 0.1.2 it draws with Direct3D 12 (through `wgpu`), like most Windows apps. On that laptop the flicker became less constant, but didn't stop.
-- DiscVault only redraws when something changes, so its frame rate jumps between 0 and 144. The main suspects are FreeSync (variable refresh rate) following those jumps, and the way Windows hands the window to the display (overlay planes, "independent flip"). 0.1.2 has test switches to tell these apart; results will go here.
+**Why:** DiscVault draws only when something changes, so its frame rate jumps between 0 and 144. On that laptop, AMD's OpenGL driver (0.1.1) and AMD's Direct3D 12 driver both made the screen flicker when the app went idle like that; drawing at a steady rate, or on the NVIDIA GPU, stopped it. AMD's Direct3D 12 driver also kept a processor core at 100% whenever the app was idle, even in the tray.
 
-**Until it is fixed, this stops it:** run DiscVault on the other GPU. Windows Settings, System, Display, Graphics, add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\` for a normal install), choose **High performance**, then quit DiscVault from its tray icon and start it again.
+**Fix:** from 0.1.2 the app draws through Vulkan on AMD graphics (Direct3D 12 on Intel and NVIDIA). On the same laptop: no flicker, no processor use while idle. The full log is in [docs/desktop/evidence/2026-12-15-flicker-tray-resume.md](docs/desktop/evidence/2026-12-15-flicker-tray-resume.md).
 
-**Also worth trying:**
+**If you still see flicker on 0.1.2 or later:**
 1. Update the AMD graphics driver from AMD's website.
-2. Turn off FreeSync (or Variable Refresh Rate) in AMD Software, under Display.
-3. If you still see it, [open an issue](https://github.com/Sayandeep1013/DiscVault/issues) with your laptop model, graphics driver version and the file `%APPDATA%\DiscVault\graphics.txt` (it says which GPU DiscVault used).
+2. Run DiscVault on the other GPU: Windows Settings, System, Display, Graphics, add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\` for a normal install), choose **High performance**, then quit DiscVault from its tray icon and start it again.
+3. [Open an issue](https://github.com/Sayandeep1013/DiscVault/issues) with your laptop model, graphics driver version and the file `%APPDATA%\DiscVault\graphics.txt` (it says how DiscVault drew).
+
+If you set **High performance** to get around the flicker on 0.1.1, you can set it back to **Let Windows decide** on 0.1.2.
 
 ## License
 

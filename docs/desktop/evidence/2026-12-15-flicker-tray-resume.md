@@ -156,3 +156,16 @@ System log, last 3 hours: no display driver reset (no 4101/141/117, nothing from
 CI for `92646ed` was cancelled by the next push. The run after it (`2a6eeda`) failed lint: the test built `wgpu::AdapterInfo` field by field and missed `limit_bucket`. Fixed in `1050f76` with `AdapterInfo::new`. CI run 49489345926 green (lint, tests, build), exe 14.85 MB.
 
 Kit round 2: `claude-workspace\discvault-flicker-kit\` now holds that build and `tour.bat`/`tour.ps1`. It runs four variants for 90 s each and shows the number in a console, so the owner only watches: 1 Vulkan on demand (new default), 2 Vulkan steady 20 fps, 3 Vulkan steady 60 fps, 4 Direct3D 12 on demand. It writes CPU, memory and the adapter per variant to `results\tour-<time>.txt`. Not run yet: waiting for the owner.
+
+## 7. Owner's tour result: Vulkan ends the flicker
+
+The owner ran `tour.bat` (build `1050f76`) at 13:30. Owner: "none of them seems to be flickering except 4th one". 4 is Direct3D 12 drawing on demand, the build from §1.
+
+| # | Variant | Owner saw | CPU (in 84 s, owner using it) | Working set |
+|---|---|---|---|---|
+| 1 | Vulkan, on demand (default) | no flicker | 8.2 s | 416 MB |
+| 2 | Vulkan, steady 20 fps | no flicker | 10.5 s | 400 MB |
+| 3 | Vulkan, steady 60 fps | no flicker | 11.7 s | 365 MB |
+| 4 | Direct3D 12, on demand | **flicker** | not logged (tour closed before it wrote the line) | |
+
+Owner's caveat: "idk if windows adapted or not". The Direct3D 12 run in the same sitting still flickered, which argues against Windows having changed. Decision: ship 0.1.2 with Vulkan on AMD (default 1); no steady frame rate needed.

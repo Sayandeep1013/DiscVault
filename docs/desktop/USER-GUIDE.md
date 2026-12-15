@@ -1,97 +1,185 @@
-# DiscVault for Windows: user guide
+# DiscVault: user guide
 
-DiscVault keeps your files in a channel of your own Discord server. Files are split into pieces of up to 9 MB, sent straight from your PC to Discord, and joined again, checked piece by piece, when you download them.
+DiscVault keeps your files in a channel of your own Discord server, and gets them back whenever you need them. It cuts each file into pieces of up to 9 MB, posts them to your channel, and joins them again when you download, checking every piece.
 
 ![The DiscVault library](../../screenshots/readme/desktop-library.png)
 
-## Install
+**Contents**
+
+1. [What you need](#what-you-need)
+2. [Set up: about 5 minutes, once](#set-up-about-5-minutes-once)
+3. [Using the Windows app](#using-the-windows-app)
+4. [The website](#the-website)
+5. [Good to know before you store anything](#good-to-know-before-you-store-anything)
+6. [When something goes wrong](#when-something-goes-wrong)
+
+## What you need
+
+- **A Discord account.** A free one is enough.
+- **A Discord server of your own.** Making one is free and takes a minute (step 1 below). Use a server only you are in: anyone who can see the channel can open the pieces.
+- **A Windows 10 or 11 PC** for the Windows app. That's the one to use for anything big.
+- **No Windows PC** (Mac, Linux, phone): use the website, [discvault.onrender.com](https://discvault.onrender.com). It handles files up to 100 MB each.
+
+Everyone gets their own vault. Your friends sign in with their own Discord accounts and keep files in their own servers, and nobody sees anyone else's files.
+
+## Set up: about 5 minutes, once
+
+### 1. Make your server and channel in Discord
+
+In the Discord app or on [discord.com/app](https://discord.com/app):
+
+1. In the server list on the left, press the **+** button (**Add a Server**).
+2. Choose **Create My Own**, then **For me and my friends**. Give it any name, for example "My vault", and press **Create**.
+3. In your new server, press the **+** next to **Text Channels**. Name the channel **discvault** and press **Create Channel**.
+4. Optional: right-click the channel, **Mute Channel**, **Until I turn it back on**. DiscVault posts quietly anyway, but this keeps the channel from lighting up.
+
+Keep this server to yourself. Don't invite anyone into it, and don't delete the channel or its messages: your files are those messages.
+
+### 2. Install the Windows app
 
 1. Open the [latest release](https://github.com/Sayandeep1013/DiscVault/releases/latest) and download **DiscVault-win-Setup.exe**.
-2. Open it. Windows may show "Windows protected your PC", because the app isn't code-signed yet. Press **More info**, then **Run anyway**.
+2. Open it. Windows will probably say **"Windows protected your PC"**, because the app isn't code-signed yet (signing costs money). Press **More info**, then **Run anyway**.
 3. Setup installs DiscVault for your Windows account (no admin needed), adds it to the Start menu and opens it.
 
 To open it later, press the Windows key and type **DiscVault**.
 
-**Install somewhere else** (for example another drive): open a terminal in your Downloads folder and run
+Optional:
 
-```text
-DiscVault-win-Setup.exe --installto "D:\Apps\DiscVault"
-```
+- **Install on another drive:** open a terminal in your Downloads folder and run `DiscVault-win-Setup.exe --installto "D:\Apps\DiscVault"`.
+- **No install at all:** download **DiscVault-win-Portable.zip** instead and run DiscVault.exe from wherever you unzip it.
 
-**No install:** DiscVault-win-Portable.zip runs from any folder you unzip it to.
-
-## First run
-
-1. **Sign in with Discord.** Your browser opens Discord's sign-in. Press Authorize, then come back to the app.
-2. **Pick the channel.** Discord's own screen asks which server and channel DiscVault may post to. Choose a channel only you use, for example `#vault`. Tip: mute that channel in Discord.
-3. Done. The library opens.
+### 3. Sign in and connect your channel
 
 ![The first screen: Sign in with Discord](../../screenshots/readme/desktop-welcome.png)
 
-## Every day
+1. Press **Sign in with Discord**. Your browser opens Discord's page. Press **Authorize**, then go back to DiscVault: it carries on by itself.
+   - If it says **"Waking up DiscVault…"**, wait. DiscVault's server sleeps when nobody uses it, and waking it takes up to a minute.
+2. DiscVault shows **Choose your vault channel**. Press **Pick the channel**.
+3. Your browser opens Discord's **"Add a webhook to"** page. Choose **your server** and the **discvault** channel, then press **Authorize**.
+4. Back in DiscVault, your library opens. It's empty until you upload something.
 
-| To | Do |
+That's all. DiscVault never asks for your Discord password and doesn't need a bot: Discord gives it a link that can post to that one channel and nothing else.
+
+**Signing in on another PC**, or on the website, with the same Discord account shows the same library.
+
+## Using the Windows app
+
+### The basics
+
+| To | Do this |
 |---|---|
-| Upload | Drag files onto the window, or **Upload files** |
-| Download | Select a file, **Download**, choose where |
-| Delete | Select a file, **Delete**. It's removed from Discord too, and can't be undone |
-| Pause, resume, cancel | **Transfers** page (the arrows button on the left) |
-| Find a file | The search box, or the type filters |
+| **Upload** | Drag files onto the window, or press **Upload files** |
+| **Download** | Press the **↓** on a file (or select it, then **Download**) and choose where to save it |
+| **Delete** | Select a file, then **Delete**. It's removed from Discord too, and can't be undone |
+| **Find a file** | Type in **Find a file**, or pick a type on the left (Pictures, Videos, Music and audio, Other) |
+| **See progress** | The **Transfers** page: the arrows button on the left. A red number on it counts what's running |
 
-### Closing the window
+There's no size limit. A big file is simply many pieces: a 3 GB film is about 320 pieces. Upload speed depends on your connection and on how fast Discord accepts pieces, typically a few MB per second.
 
-Closing the window doesn't stop DiscVault. It keeps running as an icon in the system tray, by the clock (Windows 11 puts new icons under the **^** arrow; drag it onto the taskbar to keep it in sight), and uploads and downloads carry on. On that icon:
+### The Transfers page
 
-- **Left click:** opens the window again. Opening DiscVault from the Start menu does the same; it never starts a second copy.
-- **Right click:** **Open DiscVault** or **Quit DiscVault**. Quitting while an upload runs asks first.
+![Transfers: an upload with speed and time left, a paused download, an error with Try again](../../screenshots/readme/desktop-transfers.png)
 
-Prefer the old way? Settings, **Quit DiscVault when the window closes**. Then closing the window while an upload runs asks first.
+Every upload and download shows its progress, speed and time left.
 
-### If DiscVault stops mid-transfer
+- **Pause** and **Resume** whenever you like.
+- **Cancel** stops it. A cancelled upload removes the pieces it already posted, and a cancelled download deletes its half-saved file.
+- **Try again** appears if something failed, for example when the connection dropped. It carries on from where it stopped.
 
-Nothing is lost: if you quit, the PC restarts or the power goes, everything comes back in **Transfers** the next time DiscVault starts.
+### Closing the window doesn't stop your transfers
+
+When you close the window, DiscVault keeps running as an icon in the system tray, by the clock. Uploads and downloads carry on.
+
+- **Can't see the icon?** Windows 11 puts new icons under the **^** arrow next to the clock. Drag the DiscVault icon from there onto the taskbar to keep it in sight.
+- **Left-click** the icon to open the window again. Opening DiscVault from the Start menu does the same; it never starts a second copy.
+- **Right-click** it for **Open DiscVault** or **Quit DiscVault**. Quitting while an upload runs asks first.
+
+Prefer the close button to quit? Settings, **Quit DiscVault when the window closes**.
+
+### If DiscVault stops in the middle of a transfer
+
+Nothing is lost if you quit, the PC restarts, the power goes or the connection drops. The next time DiscVault starts, it says what was interrupted, and everything is back on the **Transfers** page.
 
 - **Uploads** carry on from the last piece Discord accepted.
-- **Downloads** carry on from the pieces already saved (in `name.part` next to where the file goes). Press **Resume**. Each saved piece is checked again first, so for a big file the bar waits a minute before it moves.
+- **Downloads** carry on from the pieces already saved, in a file named `name.part` next to where the file goes. Press **Resume**. DiscVault checks the saved pieces first, so for a big file the bar waits a minute before it moves. Don't move or rename the `.part` file in the meantime.
 
-## Settings
+Every download is checked piece by piece against what was uploaded, so a finished file is always exactly the original.
+
+### Settings
 
 ![Settings, with an update ready to install](../../screenshots/readme/desktop-settings-update.png)
 
+- **Look:** Blueprint (blue) or Discord (dark).
+- **Reduce motion:** fewer animations.
+- **Downloads folder:** where the save window opens.
+- **Pieces at once** (1 to 3): more is faster on a fast connection. Leave it at the default if unsure.
+- **Keep this PC awake during transfers:** stops the PC sleeping halfway through a long upload.
+- **Quit DiscVault when the window closes:** off means it stays in the tray (see above).
+- **Vault channel, Change channel:** start using another channel. Files you already stored stay downloadable; they show **older channel**.
+- **Sign out of this PC:** stops transfers and removes the sign-in from this PC. Your files stay in your Discord channel.
+- **About:** your version, and **Check for updates**.
 
-- **Look:** Blueprint or Discord.
-- **Pieces at once** (1 to 3): more is faster on a fast connection.
-- **Keep this PC awake during transfers.**
-- **Reduce motion.**
-- **Quit DiscVault when the window closes** (off: it stays in the system tray).
-- **Vault channel:** Change channel. Files you already stored stay downloadable.
-- **Sign out of this PC:** stops transfers and removes the sign-in from Windows Credential Manager.
-- **About:** your version, Check for updates.
+### Updates
 
-## Updates
+DiscVault checks for a new version once a day and downloads it in the background. It installs the next time DiscVault starts (after you quit it from the tray icon, or restart the PC). To install straight away: Settings, About, **Restart to update**. That button shows when no transfer is running.
 
-DiscVault looks for a new version once a day when it starts. If there is one, it downloads it in the background and installs it the next time DiscVault starts (after you quit it from the tray icon, or restart the PC). To install straight away: Settings, About, **Restart to update** (shown when no transfer is running).
+### Uninstall
 
-## Uninstall
+Windows Settings, Apps, Installed apps, **DiscVault**, **Uninstall**. Your files stay in your Discord channel. To also remove your settings and saved sign-in, delete the folder `%APPDATA%\DiscVault` (paste that into the File Explorer address bar).
 
-Windows Settings, Apps, Installed apps, **DiscVault**, Uninstall. Your files stay in your Discord channel. Your settings and library cache are in `%APPDATA%\DiscVault`; delete that folder to remove them too.
+## The website
 
-## Limits
+[discvault.onrender.com](https://discvault.onrender.com) works in any browser, including on a phone, Mac or Linux. Sign in with Discord, and if you haven't connected a channel yet, follow the same two steps: make a server and a **discvault** channel, then **Pick the channel**.
 
-- One piece is at most 9 MB (Discord's limit for servers without boosts); a file can be many pieces.
-- Uploads from the website stop at 100 MB per file; the desktop app has no such limit.
-- Anyone with a piece's Discord link can open that piece. Don't store files that must stay secret.
+| Sign in | Choose your vault channel |
+|---|---|
+| ![Sign in with Discord](../../screenshots/readme/web-signin.png) | ![Make a server and channel, then Pick the channel](../../screenshots/readme/web-setup.png) |
 
-## If the screen flickers
+It's the same library as the Windows app: upload on one, download on the other. Compared with the Windows app:
 
-On some laptops with AMD Radeon graphics the whole screen can flicker while DiscVault is open. 0.1.2 makes it less frequent but hasn't removed it yet. What stops it for now: Windows Settings, System, Display, Graphics, add `DiscVault.exe` and choose **High performance**. More in [Known issues in the README](../../README.md#known-issues).
+- **100 MB per file** at most.
+- Slower: files pass through DiscVault's server on their way to and from Discord (browsers aren't allowed to talk to Discord's file storage directly). The Windows app sends files straight between your PC and Discord.
+- The first page can take up to a minute when the server has been asleep.
+- If a page says **Discord is busy**, Discord has asked DiscVault's server to wait. The page says for how long; try again after that.
+
+For anything big, use the Windows app.
+
+**Command line** (for programmers): `npx discvault init`. See the [npm page](https://www.npmjs.com/package/discvault).
+
+## Good to know before you store anything
+
+- **Not secret.** Anyone who gets the Discord link of a piece can open that piece, and anyone in your server can see the channel. Keep the server to yourself, and don't store passwords, ID documents or anything that must stay private. Encryption is planned but not there yet.
+- **Your channel is your storage.** If the server, the channel or its messages are deleted in Discord, the files go with them. DiscVault doesn't keep a copy.
+- **What DiscVault's server knows:** your Discord username, your channel's webhook link (stored encrypted), and the list of your files (names, sizes, where each piece is) so your library works on every device. The file contents live only in your Discord channel.
+- **Keep a second copy of anything you can't lose.** DiscVault is a free project and stores files on Discord, which could change its rules or limits at any time.
+- **Use it fairly.** Discord's terms apply to what you post. Don't use DiscVault for anything you wouldn't post to Discord yourself.
+
+## When something goes wrong
+
+**"Windows protected your PC" when installing.** Expected: the app isn't code-signed. Press **More info**, then **Run anyway**.
+
+**Sign-in seems stuck.** If it says "Waking up DiscVault…", wait up to a minute. If your browser didn't open, press **Sign in with Discord** again. If you closed Discord's page by mistake, start again; nothing breaks.
+
+**I can't find my server on Discord's "Add a webhook to" page.** Only servers where you can manage webhooks are listed. A server you created yourself always is; a friend's server usually isn't. Make your own (step 1).
+
+**DiscVault's window disappeared.** It's in the tray, under the **^** arrow by the clock. Or open DiscVault from the Start menu, which brings the window back.
+
+**An upload or download shows an error.** Press **Try again**. It carries on from where it stopped. If it keeps failing, check your internet connection, then try later: Discord sometimes slows everyone down for a while.
+
+**A download sits at the same percentage for a minute after Resume.** It's checking the pieces already saved. Big files take longer.
+
+**"Couldn't reach its server".** DiscVault's server may be asleep or busy. Wait a minute and try again. Transfers already running carry on: they go straight to Discord.
+
+**The screen flickers on a laptop with AMD Radeon graphics.** Versions 0.1.0 and 0.1.1 did this on some AMD laptops; 0.1.2 fixes it (it draws through Vulkan on AMD). Update (Settings, About, **Check for updates**). If you still see it, Windows Settings, System, Display, Graphics: add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\`), choose **High performance**, then quit DiscVault from the tray and start it again. Details in [Known issues](../../README.md#known-issues).
+
+**Something else.** [Open an issue](https://github.com/Sayandeep1013/DiscVault/issues) and say what you did and what you saw. Include your DiscVault version (Settings, About). Never post your Discord token, links to your pieces or anything from your `%APPDATA%\DiscVault` folder except `graphics.txt`.
 
 ## Check your download
 
-Each release lists the SHA-256 of its files. In PowerShell:
+Each release lists the SHA-256 of its files. To check the installer you downloaded, in PowerShell:
 
 ```text
 Get-FileHash .\DiscVault-win-Setup.exe -Algorithm SHA256
 ```
 
-The value must match the release page.
+The value must match the one on the release page.
