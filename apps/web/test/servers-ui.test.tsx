@@ -160,8 +160,11 @@ describe("W4 Move or rename", () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain('value="Holiday"');
     expect(html.match(/type="radio"/g)).toHaveLength(4);
-    expect(html).toMatch(/value="Movies" checked=""/);
-    expect(html).not.toMatch(/value="Music" checked=""/);
+    // React may write checked before or after value: look inside each radio tag
+    const picked = (value: string) => new RegExp(`<input(?=[^>]*type="radio")(?=[^>]*value="${value}")(?=[^>]*checked="")[^>]*>`);
+    expect(html).toMatch(picked("Movies"));
+    expect(html).not.toMatch(picked("Music"));
+    expect(html.match(/checked=""/g)).toHaveLength(1);
     expect(html).toContain("Top level");
     expect(html).toContain("Movies / 2024");
     expect(html).toContain('id="move-folder-path"');
@@ -174,7 +177,7 @@ describe("W4 Move or rename", () => {
     );
     expect(html).toContain("A folder name is at most 64 characters");
     expect(html).toContain(">Saving<");
-    expect(html).toMatch(/value="" checked=""/);
+    expect(html).toMatch(/<input(?=[^>]*type="radio")(?=[^>]*value="")(?=[^>]*checked="")[^>]*>/);
   });
 });
 
