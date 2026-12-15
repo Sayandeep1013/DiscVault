@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveUploadTarget, type WebhookUploadTarget } from "@/lib/config-resolver";
+import {
+  CANT_UPLOAD_HERE_MESSAGE, resolveUploadTarget, targetGuildId, uploadGuildId, type WebhookUploadTarget,
+} from "@/lib/config-resolver";
 import { uploadRefusal } from "@/lib/access";
 import { uploadChunk } from "@discvault/discord-adapter";
 import { createDiscordClient } from "@discvault/discord-adapter";
@@ -15,11 +17,15 @@ export const dynamic = "force-dynamic";
 const PIECE_TOO_BIG = `A piece can be at most ${PIECE_SIZE} bytes`;
 
 export async function POST(req: NextRequest) {
-  const target = await resolveUploadTarget(req);
+  // x-guild-id: the server the person picked; without it, as before
+  const guildId = uploadGuildId(req.headers.get("x-guild-id") ?? undefined);
+  if (guildId === null) return NextResponse.json({ error: "Invalid x-guild-id" }, { status: 400 });
+  const target = await resolveUploadTarget(req, guildId);
   if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
   // Removed from that server, or left it: no more uploads there (D7)
-  const refused = await uploadRefusal(target.userId, target.kind === "bot" ? target.config.guildId : target.vault.guildId);
+  const refused = await uploadRefusal(target.userId, targetGuildId(target));
   if (refused) return NextResponse.json({ error: refused }, { status: 403 });
+  if (target.kind === "none") return NextResponse.json({ error: CANT_UPLOAD_HERE_MESSAGE }, { status: 409 });
 
   const fileId = req.headers.get("x-file-id");
   const chunkIndexStr = req.headers.get("x-chunk-index");

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "@/lib/format";
-import { PIECE_SIZE, shouldRetryStatus, uploadSizeError } from "@/lib/upload-limits";
+import { PIECE_SIZE, WEBHOOK_UPLOAD_LIMIT, shouldRetryStatus, uploadSizeError } from "@/lib/upload-limits";
+import { NO_UPLOAD_HERE_MESSAGE, defaultUploadTarget, uploadBlocked, type RailServer, type UploadTargetServer } from "@/lib/catalogue";
 
 const CHUNK_SIZE = PIECE_SIZE; // 9 MB
 const PARALLEL_CHUNKS = 3;
@@ -32,6 +33,10 @@ interface UploadModalProps {
   onClose: () => void;
   /** All uploads ended; `allOk` is false when any file failed or was refused. */
   onDone: (allOk: boolean) => void;
+  /** The servers the website can upload into. Empty: no server is named, as before (the server picks). */
+  targets?: UploadTargetServer[];
+  /** The server open on the rail: the default target */
+  selected?: RailServer | null;
 }
 
 let jobCounter = 0;
@@ -42,8 +47,14 @@ function hexFromBuffer(buf: ArrayBuffer): string {
     .join("");
 }
 
-export default function UploadModal({ onClose, onDone }: UploadModalProps) {
+export default function UploadModal({ onClose, onDone, targets = [], selected = null }: UploadModalProps) {
   const [phase, setPhase] = useState<"pick" | "uploading" | "allDone">("pick");
+  // Where the files go: picked once, kept for the whole batch
+  const [targetId, setTargetId] = useState<string | null>(() => defaultUploadTarget(targets, selected?.id ?? null)?.id ?? null);
+  const target = targets.find((t) => t.id === targetId) ?? null;
+  const blocked = uploadBlocked(selected);
+  const mustPick = targets.length > 0 && !target;
+  const guildRef = useRef<string | null>(null);
   const [jobs, setJobs] = useState<FileUploadJob[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -100,6 +111,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
             method: "POST",
             headers: {
               "Content-Type": "application/octet-stream",
+              ...(guildRef.current ? { "x-guild-id": guildRef.current } : {}),
               "x-file-id": fileId,
               "x-chunk-index": String(i),
               "x-file-size": String(file.size),
@@ -143,6 +155,7 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(guildRef.current ? { guildId: guildRef.current } : {}),
           fileId,
           filename: file.name,
           title: file.name,
@@ -182,9 +195,13 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
   );
 
   const addFiles = (files: FileList | File[]) => {
+    if (blocked || mustPick) return;
+    if (phase === "pick") guildRef.current = target?.guildId ?? null;
+    // Into a webhook vault: 100 MB per file; through a bot: no cap
+    const limit = target ? (target.viaWebhook ? WEBHOOK_UPLOAD_LIMIT : null) : limitRef.current;
     const arr = Array.from(files);
     const newJobs: FileUploadJob[] = arr.map((f): FileUploadJob => {
-      const tooBig = uploadSizeError(f.size, limitRef.current);
+      const tooBig = uploadSizeError(f.size, limit);
       return {
         id: String(++jobCounter),
         file: f,
@@ -223,8 +240,30 @@ export default function UploadModal({ onClose, onDone }: UploadModalProps) {
         </div>
 
         <div className="p-5 flex flex-col gap-4 overflow-y-auto flex-1">
+          {/* Where the files go */}
+          {blocked ? (
+            <p className="text-sm text-blueprint-muted" data-testid="upload-blocked">{NO_UPLOAD_HERE_MESSAGE}</p>
+          ) : targets.length > 1 ? (
+            <label className="text-sm text-blueprint-cyanDim flex items-center gap-2">
+              Into
+              <select
+                value={targetId ?? ""}
+                disabled={phase !== "pick"}
+                onChange={(e) => setTargetId(e.target.value || null)}
+                className="bg-blueprint-bg border border-blueprint-border px-2 py-1 text-blueprint-cyan"
+              >
+                {!target && <option value="">Pick a server</option>}
+                {targets.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : target ? (
+            <p className="text-sm text-blueprint-cyanDim" data-testid="upload-target">{`Into ${target.name}`}</p>
+          ) : null}
+
           {/* Drop zone */}
-          {phase !== "allDone" && (
+          {phase !== "allDone" && !blocked && !mustPick && (
             <div
               className={`border-2 border-dashed p-6 text-center cursor-pointer transition-colors ${
                 dragOver ? "border-blueprint-cyan bg-blueprint-cyan/5" : "border-blueprint-border hover:border-blueprint-cyanDim"

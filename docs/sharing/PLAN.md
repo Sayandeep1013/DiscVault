@@ -127,12 +127,19 @@ Existing routes keep working for the desktop app 0.1.2 (fields are only added).
 type Server = {
   id: string; guildId: string; name: string;
   role: "owner" | "member";
-  canUpload: boolean;            // you have an active webhook vault in this guild
+  canUpload: boolean;            // you have an active webhook vault in this guild (what the desktop app uploads through)
+  canUploadFromWeb: boolean;     // the website can upload here: that webhook vault, or a bot of yours in this guild
   memberCount: number; fileCount: number; totalBytes: number;
 };
 type Member = { userId: string; name: string; avatarUrl: string | null; role: "owner" | "member"; canUpload: boolean; joinedAt: string };
 type Invite = { hint: string; createdAt: string; expiresAt: string | null; maxUses: number | null; uses: number };
 ```
+
+**Website uploads name their server.** `/api/upload/chunk` (header `x-guild-id`) and `/api/upload/finalize`
+(`guildId` in the body) take the guild of the server picked in the upload window. The server uses your active
+webhook vault in that guild, else your bot there, else answers 409 "You can't upload into this server"; removed
+or left members get 403 (D7). Without a guildId (the CLI, older pages) it picks as before: a bot first, else the
+newest webhook vault.
 
 **The invite URL** is `${APP_URL}/join/<code>`. On the website, `/join/[code]` shows the preview, then
 signs you in with Discord (keeping the code through sign-in), accepts, and opens the server. In the desktop
