@@ -31,6 +31,7 @@ vi.mock("@/lib/db", () => ({
   getAllBotConfigs: vi.fn(async () => (botConfig ? [botConfig] : [])),
   botConfigToDiscVaultConfig: vi.fn(async () => ({ botToken: "BOT-TOKEN", guildId: "g9", vaultChannelIds: ["b1"], manifestChannelId: "bm" })),
   getActiveWebhookVault: vi.fn(async () => vault),
+  memberSpaceIds: vi.fn(async () => []), // /api/auth/me asks (shared servers)
   getWebhookToken: vi.fn(async (owner: string, id: string) => (owner === "u1" && id === "555" ? SECRET : null)),
   saveVaultFile: vi.fn(async (manifest: Record<string, unknown>, meta: Record<string, unknown>) => {
     saves.push({ manifest, meta });
