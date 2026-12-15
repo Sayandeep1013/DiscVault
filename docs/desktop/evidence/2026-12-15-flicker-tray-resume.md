@@ -77,3 +77,54 @@ A resumed download first reports the pieces it kept from the `.part` file, and t
 
 - The tray icon starts in the Windows 11 overflow (^), so a closed window seems to "vanish". The user guide now says where to find it and how to pin it.
 - Typing a full path into the file name box works with real keystrokes; UIA "set value" left the dialog in its own folder.
+
+## 5. Flicker test kit, and a CPU core kept busy by AMD's Direct3D 12 driver
+
+Kit: `claude-workspace\discvault-flicker-kit\` (not in git): the diagnostics build (CI run 49482285702, `eabcfca`), one `.bat` per variant, `README.txt` with a results table for the owner, `results\<variant>-graphics.txt` written by each run.
+
+Kit fixes while checking it (Claude ran each variant):
+- Git Bash's `find`/`timeout` shadowed Windows' own when the `.bat` ran from there: now full `%SystemRoot%\System32\…` paths.
+- `sed -i` turned the CRLF line endings into LF (cmd then failed): rewritten with CRLF.
+- `timeout` exits at once when stdin is redirected, so the `graphics.txt` copy came from the previous run: the wait is `ping -n 7 127.0.0.1` now.
+
+Each variant, started from its `.bat`, measured 5 s while idle (window shown, nothing moving):
+
+| Variant | `graphics.txt` adapter | CPU in 5 s idle | Working set |
+|---|---|---|---|
+| 1-default | AMD Radeon, Dx12 | **5.06 s (one core full)** | 383 MB |
+| 2-steady-60 | AMD Radeon, Dx12 | 0.63 s | 383 MB |
+| 3-steady-144 | AMD Radeon, Dx12 | 1.84 s | 384 MB |
+| 4-composed | AMD Radeon, Dx12 | **5.00 s** | 384 MB |
+| 5-nvidia | GTX 1650 Ti, Dx12 | 0.03 s | 238 MB |
+| 6-software | Microsoft Basic Render Driver (WARP) | 0.00 s | 129 MB |
+
+1-default sampled every 4 s for 32 s: 4.0 s of CPU in every 4 s. Not a start-up burst.
+
+The busy thread (tool: `claude-workspace\discvault-flicker\tools\thread-modules.ps1`, which maps each thread's start address to its module):
+
+| Thread | CPU in 3 s | Started in |
+|---|---|---|
+| busy one | 3,047 ms | **`amdxc64.dll+0x900D0`** (AMD's Direct3D 12 driver), started 1 s after launch |
+| UI thread | 0 | `DiscVault.exe` |
+| also loaded | | `nvwgf2umx.dll` (NVIDIA D3D12 driver: wgpu opens every GPU when it picks one), `amdihk64.dll` (AMD Software's hook; `HKCU\Software\AMD\HKIDs` gets one entry per DiscVault start, `api?DX12`) |
+
+It keeps spinning when the window is **minimized (3,047 ms/3 s)** and when it is **closed to the tray (3,062 ms/3 s)**. A tray app that keeps a core busy all day is not shippable, so 0.1.2 must not go out on Direct3D 12 as it is on this kind of laptop. The copy tested at 12:25 had used 170 s of CPU in about 15 minutes but was idle while a download redrew it, which fits the pattern below.
+
+What changes it (AMD, Dx12, idle, CPU of the busy thread in 3 s):
+
+| Setting | Busy thread |
+|---|---|
+| steady 1 fps | 3,078 ms |
+| steady 5 fps | 3,031 ms |
+| steady 20 fps | 0 ms |
+| `WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT=None` | 3,062 ms |
+| `…=DontWait` | 3,062 ms |
+| `WGPU_DX12_PRESENTATION_SYSTEM=Visual` | 3,078 ms |
+
+So the driver spins whenever the GPU goes idle (fewer than ~20 frames a second, or none). It does not depend on how wgpu presents. wgpu-hal's waits (`device.rs` `wait`, `wait_for_present_queue_idle`; `mod.rs` `wait_for_idle`) were read and look normal. The same idle moments are when laptop panels go into self-refresh (PSR), a known flicker cause on AMD laptops, so the spin and the flicker may share a cause. Not proven.
+
+AMD settings read from the registry (no admin): Chill off (`KMD_ChillEnabled=0`), Radeon Boost off, frame-rate target off (`KMD_FRTEnabled=0`), `TurboSync=0`, Adrenalin 26.1.1.
+
+Cost of software drawing (WARP), which avoids the AMD driver: rail clicks and mouse moves for about 30 s used **~42 s of CPU** against ~1.8 s on AMD and ~1.9 s on NVIDIA. Too heavy to be the default.
+
+Next: Vulkan (AMD's other driver, `amdvlk64`) built in as a test option, `WGPU_BACKEND=vulkan`, kit variant `7-vulkan`.

@@ -34,8 +34,10 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true
-# Only the Direct3D 12 backend is built in: no Vulkan, no OpenGL, a smaller exe
-wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
+# Direct3D 12 by default. Vulkan is built in for testing (WGPU_BACKEND=vulkan):
+# AMD's Direct3D 12 driver keeps a CPU core busy while the app is idle on the
+# owner's laptop (docs/desktop/evidence/2026-12-15-flicker-tray-resume.md).
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 open = "5"
 rfd = "0.18"
 # Installer, Start Menu entry and in-app updates from GitHub Releases
