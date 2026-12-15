@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
 import type { Manifest } from "@discvault/core";
 import { decryptToken } from "./crypto";
@@ -19,7 +20,15 @@ export interface BotConfig {
 export interface FileEntry extends Manifest {
   _serverName: string;
   _guildId: string;
+  /** The uploader, or the owner of the file's server */
   _canDelete: boolean;
+  /** The server (space) the file is in; null for an old file whose guild has none */
+  _serverId?: string | null;
+  /** '' is the top level */
+  _folder?: string;
+  _uploader?: { id: string; name: string } | null;
+  /** May rename and move it: the uploader, or the owner of the file's server */
+  _canEdit?: boolean;
 }
 
 // ── Connection pool ────────────────────────────────────────────────────────────
@@ -170,9 +179,76 @@ async function db(): Promise<Pool> {
     } catch (err) {
       console.error("[db] guild_id backfill failed:", err);
     }
+    // Shared servers (docs/sharing/PLAN.md section 3): one server per guild, its
+    // members, and invite codes (stored hashed). Folders are a path on the file row.
+    await withRetry(() => pool().query(`
+      CREATE TABLE IF NOT EXISTS spaces (
+        id          TEXT PRIMARY KEY,
+        guild_id    TEXT NOT NULL UNIQUE,
+        name        TEXT NOT NULL,
+        owner_id    TEXT NOT NULL REFERENCES users(id),
+        created_at  TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS space_members (
+        space_id    TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role        TEXT NOT NULL DEFAULT 'member',
+        status      TEXT NOT NULL DEFAULT 'active',
+        joined_at   TEXT NOT NULL,
+        PRIMARY KEY (space_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS space_members_user_idx ON space_members (user_id);
+      CREATE TABLE IF NOT EXISTS space_invites (
+        code_hash   TEXT PRIMARY KEY,
+        code_hint   TEXT NOT NULL,
+        space_id    TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        created_by  TEXT NOT NULL REFERENCES users(id),
+        created_at  TEXT NOT NULL,
+        expires_at  TEXT,
+        max_uses    INTEGER,
+        uses        INTEGER NOT NULL DEFAULT 0,
+        revoked_at  TEXT
+      );
+      CREATE INDEX IF NOT EXISTS space_invites_space_idx ON space_invites (space_id);
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
+    `));
+    // Backfill: a server for every guild that has a vault, owned by the user who
+    // connected first, and an active member row for everyone with a vault there.
+    // Idempotent; existing rows (a removed member, a renamed server) are kept.
+    try {
+      await backfillSpaces(pool());
+    } catch (err) {
+      console.error("[db] servers backfill failed:", err);
+    }
     _ready = true;
   }
   return resilientPool(pool());
+}
+
+/** Makes the servers and member rows the vaults imply. Safe to run on every start. */
+export async function backfillSpaces(p: Pick<Pool, "query">, now = new Date().toISOString()): Promise<void> {
+  await p.query(
+    `INSERT INTO spaces (id, guild_id, name, owner_id, created_at)
+     SELECT 'sp_' || substr(md5(random()::text || clock_timestamp()::text || f.guild_id), 1, 12),
+            f.guild_id,
+            left(COALESCE(
+              (SELECT b2.guild_name FROM bot_configs b2
+               WHERE b2.guild_id = f.guild_id AND b2.guild_name <> '' ORDER BY b2.created_at ASC LIMIT 1),
+              u.username || '''s server'), 60),
+            f.user_id, $1
+     FROM (SELECT DISTINCT ON (guild_id) guild_id, user_id FROM bot_configs ORDER BY guild_id, created_at ASC) f
+     JOIN users u ON u.id = f.user_id
+     WHERE NOT EXISTS (SELECT 1 FROM spaces s WHERE s.guild_id = f.guild_id)
+     ON CONFLICT (guild_id) DO NOTHING`,
+    [now]
+  );
+  await p.query(
+    `INSERT INTO space_members (space_id, user_id, role, status, joined_at)
+     SELECT s.id, b.user_id, CASE WHEN b.user_id = s.owner_id THEN 'owner' ELSE 'member' END, 'active', MIN(b.created_at)
+     FROM bot_configs b JOIN spaces s ON s.guild_id = b.guild_id
+     GROUP BY s.id, b.user_id, s.owner_id
+     ON CONFLICT (space_id, user_id) DO NOTHING`
+  );
 }
 
 // ── User & Session ─────────────────────────────────────────────────────────────
@@ -288,15 +364,22 @@ function rowToWebhookVault(r: RawWebhookVaultRow): WebhookVault {
 }
 
 /**
- * Stores a new webhook vault as the user's active one. Older webhook vaults stay,
- * marked inactive, so files they posted can still be fetched and deleted.
+ * Stores a new webhook vault as the user's active one in its guild (D5: one active
+ * vault per guild). Older webhook vaults in the same guild stay, marked inactive,
+ * so files they posted can still be fetched and deleted; vaults in other guilds
+ * are left alone. Then makes the guild's server if missing (the user becomes its
+ * owner) and adds the user as an active member, unless they were removed (D7):
+ * the vault is still saved, but uploads into that guild are refused.
  */
 export async function saveWebhookVault(
   userId: string,
   v: { webhookId: string; encryptedToken: string; guildId: string; channelId: string }
-): Promise<void> {
+): Promise<{ serverId: string; status: MemberStatus } | null> {
   const d = await db();
-  await d.query(`UPDATE bot_configs SET active = false WHERE user_id = $1 AND kind = 'webhook'`, [userId]);
+  await d.query(
+    `UPDATE bot_configs SET active = false WHERE user_id = $1 AND kind = 'webhook' AND guild_id = $2 AND id <> $3`,
+    [userId, v.guildId, `wh_${v.webhookId}`]
+  );
   await d.query(
     `INSERT INTO bot_configs (id, user_id, guild_id, guild_name, bot_username, bot_token_encrypted,
        vault_channel_ids, manifest_channel_id, created_at, kind, webhook_id, webhook_token_encrypted, active)
@@ -305,16 +388,47 @@ export async function saveWebhookVault(
     [`wh_${v.webhookId}`, userId, v.guildId, JSON.stringify([v.channelId]), v.channelId,
      new Date().toISOString(), v.webhookId, v.encryptedToken]
   );
+  return ensureSpaceMember(userId, v.guildId);
 }
 
+// A guild where the user's member row is not active (removed, or left): their
+// vault there is not offered for uploads.
+const NOT_BARRED_IN_GUILD = `NOT EXISTS (SELECT 1 FROM space_members xm JOIN spaces xs ON xs.id = xm.space_id
+  WHERE xs.guild_id = b.guild_id AND xm.user_id = b.user_id AND xm.status <> 'active')`;
+
+/**
+ * The user's newest active webhook vault: where uploads go when no server is
+ * named (and what the desktop app 0.1.2 uses). Guilds the user was removed
+ * from are skipped.
+ */
 export async function getActiveWebhookVault(userId: string): Promise<WebhookVault | null> {
   const { rows } = await (await db()).query(
-    `SELECT * FROM bot_configs WHERE user_id = $1 AND kind = 'webhook' AND active = true
-     ORDER BY created_at DESC LIMIT 1`,
+    `SELECT b.* FROM bot_configs b WHERE b.user_id = $1 AND b.kind = 'webhook' AND b.active = true
+       AND ${NOT_BARRED_IN_GUILD}
+     ORDER BY b.created_at DESC LIMIT 1`,
     [userId]
   );
   const row = rows[0] as RawWebhookVaultRow | undefined;
   return row ? rowToWebhookVault(row) : null;
+}
+
+export interface ActiveVault extends WebhookVault {
+  /** The server (space) of its guild, or null when none exists yet. */
+  serverId: string | null;
+}
+
+/** One active webhook vault per guild where the user may upload, newest first. */
+export async function listActiveWebhookVaults(userId: string): Promise<ActiveVault[]> {
+  const { rows } = await (await db()).query(
+    `SELECT DISTINCT ON (b.guild_id) b.*, s.id AS space_id
+     FROM bot_configs b LEFT JOIN spaces s ON s.guild_id = b.guild_id
+     WHERE b.user_id = $1 AND b.kind = 'webhook' AND b.active = true AND ${NOT_BARRED_IN_GUILD}
+     ORDER BY b.guild_id, b.created_at DESC`,
+    [userId]
+  );
+  return (rows as Array<RawWebhookVaultRow & { space_id: string | null }>)
+    .map((r) => ({ ...rowToWebhookVault(r), serverId: r.space_id ?? null }))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
 }
 
 /** The webhook's secret token, for server-side use only. Never log or return it to a browser. */
@@ -352,6 +466,7 @@ export async function saveBotConfig(
        manifest_channel_id = EXCLUDED.manifest_channel_id`,
     [id, userId, guildId, guildName, botUsername, encryptedToken, JSON.stringify(vaultChannelIds), manifestChannelId, new Date().toISOString()]
   );
+  await ensureSpaceMember(userId, guildId, guildName);
 }
 
 type RawBotConfigRow = {
@@ -448,12 +563,16 @@ export async function botConfigToDiscVaultConfig(botConfig: BotConfig): Promise<
  */
 export async function saveVaultFile(
   manifest: Manifest,
-  meta: { ownerId: string; guildId: string; channelId: string; webhookId: string; manifestMessageId: string | null }
+  meta: {
+    ownerId: string; guildId: string; channelId: string; webhookId: string; manifestMessageId: string | null;
+    /** Checked with normalizeFolder; '' is the top level. Only set when the file is new. */
+    folder?: string;
+  }
 ): Promise<"saved" | "conflict"> {
   const { rows } = await (await db()).query(
     `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
-                        owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                        owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id, folder)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT(id) DO UPDATE SET
        manifest_json = EXCLUDED.manifest_json,
        manifest_message_id = COALESCE(EXCLUDED.manifest_message_id, files.manifest_message_id)
@@ -462,7 +581,7 @@ export async function saveVaultFile(
     [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
      manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
      manifest.createdAt, JSON.stringify(manifest),
-     meta.ownerId, meta.guildId, meta.channelId, meta.manifestMessageId, meta.webhookId]
+     meta.ownerId, meta.guildId, meta.channelId, meta.manifestMessageId, meta.webhookId, meta.folder ?? ""]
   );
   return rows.length > 0 ? "saved" : "conflict";
 }
@@ -473,29 +592,56 @@ export interface VaultFileEntry {
   guildId: string;
   webhookId: string | null;
   createdAt: string;
+  /** '' is the top level */
+  folder?: string;
+  /** The server (space) of the file's guild */
+  serverId?: string | null;
+  /** That server's owner: may rename, move and delete any file in it */
+  spaceOwnerId?: string | null;
+  uploaderName?: string | null;
 }
 
 /**
- * Every file the user may see: those in a server where they have any vault (bot
- * or webhook), plus their own. One row per file, however many vaults match.
+ * The access rule, in one place (PLAN section 3): an active member row in the
+ * server of that guild. Every listing, link, download and delete check uses it,
+ * here as SQL and through userHasGuild / memberSpaceIds in code. `user` and
+ * `guild` are SQL expressions (a parameter or a column).
+ */
+function activeMemberOfGuild(user: string, guild: string): string {
+  return `EXISTS (SELECT 1 FROM space_members am JOIN spaces asp ON asp.id = am.space_id
+    WHERE asp.guild_id = ${guild} AND am.user_id = ${user} AND am.status = 'active')`;
+}
+
+/**
+ * Every file the user may see: those in a server where they are an active
+ * member, plus their own (even after being removed). One row per file.
  */
 export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> {
   const { rows } = await (await db()).query(
-    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at, f.folder,
+            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name
      FROM files f
+     LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
+     LEFT JOIN users u ON u.id = f.owner_id
      WHERE f.deleted_at IS NULL
-       AND (f.owner_id = $1 OR EXISTS (SELECT 1 FROM bot_configs b WHERE b.user_id = $1 AND b.guild_id = f.guild_id))
+       AND (f.owner_id = $1 OR ${activeMemberOfGuild("$1", "f.guild_id")})
      ORDER BY f.created_at DESC`,
     [userId]
   );
-  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string }>)
-    .map((r) => ({
-      manifest: JSON.parse(r.manifest_json) as Manifest,
-      ownerId: r.owner_id,
-      guildId: r.guild_id,
-      webhookId: r.webhook_id,
-      createdAt: r.created_at,
-    }));
+  return (rows as Array<{
+    manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string;
+    folder?: string | null; space_id?: string | null; space_owner_id?: string | null; uploader_name?: string | null;
+  }>).map((r) => ({
+    manifest: JSON.parse(r.manifest_json) as Manifest,
+    ownerId: r.owner_id,
+    guildId: r.guild_id,
+    webhookId: r.webhook_id,
+    createdAt: r.created_at,
+    folder: r.folder ?? "",
+    serverId: r.space_id ?? null,
+    spaceOwnerId: r.space_owner_id ?? null,
+    uploaderName: r.uploader_name ?? null,
+  }));
 }
 
 export interface FileMeta {
@@ -536,28 +682,39 @@ export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<"sa
   return rows.length > 0 ? "saved" : "conflict";
 }
 
-// Every live file on the servers this user has connected, through a bot or a
-// webhook vault (current or older). Sharing works by server: anyone connected to
-// the same server sees the same files. One row per file, however many vaults match.
+// Every live file in the servers where this user is an active member, plus their
+// own. Sharing works by server membership (PLAN D3). One row per file.
 export async function listFilesForUser(userId: string): Promise<FileEntry[]> {
   const { rows } = await (await db()).query(
-    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id,
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.folder,
+            sp.id AS space_id, sp.name AS space_name, sp.owner_id AS space_owner_id, u.username AS uploader_name,
             (SELECT b.guild_name FROM bot_configs b
              WHERE b.user_id = $1 AND b.guild_id = f.guild_id AND b.guild_name <> '' LIMIT 1) AS guild_name
      FROM files f
+     LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
+     LEFT JOIN users u ON u.id = f.owner_id
      WHERE f.deleted_at IS NULL
-       AND EXISTS (SELECT 1 FROM bot_configs b WHERE b.user_id = $1 AND b.guild_id = f.guild_id)
+       AND (f.owner_id = $1 OR ${activeMemberOfGuild("$1", "f.guild_id")})
      ORDER BY f.created_at DESC`,
     [userId]
   );
-  return (rows as Array<{ manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; guild_name: string | null }>).map(
-    (r) => ({
+  return (rows as Array<{
+    manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; guild_name: string | null;
+    folder?: string | null; space_id?: string | null; space_name?: string | null; space_owner_id?: string | null;
+    uploader_name?: string | null;
+  }>).map((r) => {
+    const canEdit = r.owner_id === userId || (!!r.space_owner_id && r.space_owner_id === userId);
+    return {
       ...(JSON.parse(r.manifest_json) as Manifest),
-      _serverName: r.guild_name || (r.webhook_id ? "Your vault channel" : r.guild_id),
+      _serverName: r.space_name || r.guild_name || (r.webhook_id ? "Your vault channel" : r.guild_id),
       _guildId: r.guild_id,
-      _canDelete: r.owner_id === userId,
-    })
-  );
+      _canDelete: canEdit,
+      _serverId: r.space_id ?? null,
+      _folder: r.folder ?? "",
+      _uploader: r.owner_id ? { id: r.owner_id, name: r.uploader_name ?? "Unknown" } : null,
+      _canEdit: canEdit,
+    };
+  });
 }
 
 /** Whether the user has any vault at all: a bot server or a webhook vault channel. */
@@ -576,17 +733,23 @@ export interface FileRow {
   manifestMessageId: string | null;
   deleted: boolean;
   manifest: Manifest;
+  /** The owner of the file's server, who may rename, move and delete it */
+  spaceOwnerId?: string | null;
+  folder?: string;
 }
 
 export async function getFileRow(fileId: string): Promise<FileRow | null> {
   const { rows } = await (await db()).query(
-    `SELECT id, owner_id, guild_id, webhook_id, manifest_channel_id, manifest_message_id, deleted_at, manifest_json
-     FROM files WHERE id = $1`,
+    `SELECT f.id, f.owner_id, f.guild_id, f.webhook_id, f.manifest_channel_id, f.manifest_message_id, f.deleted_at,
+            f.manifest_json, f.folder, sp.owner_id AS space_owner_id
+     FROM files f LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
+     WHERE f.id = $1`,
     [fileId]
   );
   const r = rows[0] as {
     id: string; owner_id: string | null; guild_id: string | null; webhook_id: string | null; manifest_channel_id: string | null;
     manifest_message_id: string | null; deleted_at: string | null; manifest_json: string;
+    folder?: string | null; space_owner_id?: string | null;
   } | undefined;
   if (!r) return null;
   return {
@@ -598,7 +761,24 @@ export async function getFileRow(fileId: string): Promise<FileRow | null> {
     manifestMessageId: r.manifest_message_id,
     deleted: r.deleted_at !== null,
     manifest: JSON.parse(r.manifest_json) as Manifest,
+    spaceOwnerId: r.space_owner_id ?? null,
+    folder: r.folder ?? "",
   };
+}
+
+/** Renames and/or moves a live file. The title is changed in the stored manifest too. */
+export async function updateFile(fileId: string, patch: { title?: string; folder?: string }): Promise<boolean> {
+  const { rows } = await (await db()).query(
+    `UPDATE files SET
+       title = COALESCE($2::text, title),
+       manifest_json = CASE WHEN $2::text IS NULL THEN manifest_json
+                            ELSE jsonb_set(manifest_json::jsonb, '{title}', to_jsonb($2::text))::text END,
+       folder = COALESCE($3::text, folder)
+     WHERE id = $1 AND deleted_at IS NULL
+     RETURNING id`,
+    [fileId, patch.title ?? null, patch.folder ?? null]
+  );
+  return rows.length > 0;
 }
 
 // Live files on a server that are missing an owner or a Discord copy of their
@@ -631,11 +811,351 @@ export async function repairFile(
   );
 }
 
-/** Whether the user has any vault (bot or webhook) in this server: the library's access rule. */
+/** Whether the user is an active member of the server for this guild: the library's access rule. */
 export async function userHasGuild(userId: string, guildId: string): Promise<boolean> {
+  const { rows } = await (await db()).query(`SELECT ${activeMemberOfGuild("$1", "$2")} AS ok`, [userId, guildId]);
+  return (rows[0] as { ok?: boolean } | undefined)?.ok === true;
+}
+
+// ── Servers (spaces), members and invites ─────────────────────────────────────
+
+export type MemberRole = "owner" | "member";
+/** 'left' is a member who left on their own: an invite or a vault brings them back. 'removed' never comes back by itself. */
+export type MemberStatus = "active" | "removed" | "left";
+
+export interface Space {
+  id: string;
+  guildId: string;
+  name: string;
+  ownerId: string;
+  createdAt: string;
+}
+
+/** A server as one of its members sees it (PLAN section 4, `Server`). */
+export interface ServerSummary {
+  id: string;
+  guildId: string;
+  name: string;
+  role: MemberRole;
+  canUpload: boolean;
+  memberCount: number;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface MemberRow {
+  userId: string;
+  name: string;
+  avatar: string | null;
+  role: MemberRole;
+  canUpload: boolean;
+  joinedAt: string;
+}
+
+export interface InviteRow {
+  hint: string;
+  createdAt: string;
+  expiresAt: string | null;
+  maxUses: number | null;
+  uses: number;
+}
+
+/** 'sp_' + 12 URL-safe random characters */
+export function newSpaceId(): string {
+  return `sp_${randomBytes(9).toString("base64url")}`;
+}
+
+/** The servers where the user has an active member row. */
+export async function memberSpaceIds(userId: string): Promise<string[]> {
   const { rows } = await (await db()).query(
-    `SELECT 1 FROM bot_configs WHERE user_id = $1 AND guild_id = $2 LIMIT 1`,
+    `SELECT space_id FROM space_members WHERE user_id = $1 AND status = 'active'`,
+    [userId]
+  );
+  return (rows as Array<{ space_id: string }>).map((r) => r.space_id);
+}
+
+const ACTIVE_WEBHOOK_IN = (user: string, guild: string) =>
+  `EXISTS (SELECT 1 FROM bot_configs wb WHERE wb.user_id = ${user} AND wb.guild_id = ${guild}
+           AND wb.kind = 'webhook' AND wb.active = true)`;
+
+type RawServerRow = {
+  id: string; guild_id: string; name: string; role: string; can_upload: boolean;
+  member_count: string | number; file_count: string | number; total_bytes: string | number | null;
+};
+
+function rowToServer(r: RawServerRow): ServerSummary {
+  return {
+    id: r.id,
+    guildId: r.guild_id,
+    name: r.name,
+    role: r.role === "owner" ? "owner" : "member",
+    canUpload: r.can_upload === true,
+    memberCount: Number(r.member_count) || 0,
+    fileCount: Number(r.file_count) || 0,
+    totalBytes: Number(r.total_bytes ?? 0) || 0,
+  };
+}
+
+async function queryServers(userId: string, spaceId: string | null): Promise<ServerSummary[]> {
+  const { rows } = await (await db()).query(
+    `SELECT s.id, s.guild_id, s.name, m.role,
+            ${ACTIVE_WEBHOOK_IN("$1", "s.guild_id")} AS can_upload,
+            (SELECT COUNT(*) FROM space_members x WHERE x.space_id = s.id AND x.status = 'active') AS member_count,
+            (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS file_count,
+            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS total_bytes
+     FROM space_members m JOIN spaces s ON s.id = m.space_id
+     WHERE m.user_id = $1 AND m.status = 'active' AND ($2::text IS NULL OR s.id = $2::text)
+     ORDER BY m.joined_at ASC, s.name ASC`,
+    [userId, spaceId]
+  );
+  return (rows as RawServerRow[]).map(rowToServer);
+}
+
+/** Every server the user is an active member of, oldest membership first. */
+export function listServers(userId: string): Promise<ServerSummary[]> {
+  return queryServers(userId, null);
+}
+
+/** One server as the user sees it, or null when they aren't an active member. */
+export async function getServer(userId: string, spaceId: string): Promise<ServerSummary | null> {
+  return (await queryServers(userId, spaceId))[0] ?? null;
+}
+
+export async function getSpace(spaceId: string): Promise<Space | null> {
+  const { rows } = await (await db()).query(
+    `SELECT id, guild_id, name, owner_id, created_at FROM spaces WHERE id = $1`,
+    [spaceId]
+  );
+  const r = rows[0] as { id: string; guild_id: string; name: string; owner_id: string; created_at: string } | undefined;
+  return r ? { id: r.id, guildId: r.guild_id, name: r.name, ownerId: r.owner_id, createdAt: r.created_at } : null;
+}
+
+export async function getMembership(
+  spaceId: string,
+  userId: string
+): Promise<{ role: MemberRole; status: MemberStatus } | null> {
+  const { rows } = await (await db()).query(
+    `SELECT role, status FROM space_members WHERE space_id = $1 AND user_id = $2`,
+    [spaceId, userId]
+  );
+  const r = rows[0] as { role: string; status: string } | undefined;
+  if (!r) return null;
+  return {
+    role: r.role === "owner" ? "owner" : "member",
+    status: r.status === "active" ? "active" : r.status === "left" ? "left" : "removed",
+  };
+}
+
+/** The user's member row in the server of a guild, if that server exists. */
+export async function getGuildMembership(
+  userId: string,
+  guildId: string
+): Promise<{ spaceId: string; role: MemberRole; status: MemberStatus } | { spaceId: string; role: null; status: null } | null> {
+  const { rows } = await (await db()).query(
+    `SELECT s.id AS space_id, m.role, m.status
+     FROM spaces s LEFT JOIN space_members m ON m.space_id = s.id AND m.user_id = $1
+     WHERE s.guild_id = $2`,
     [userId, guildId]
+  );
+  const r = rows[0] as { space_id: string; role: string | null; status: string | null } | undefined;
+  if (!r) return null;
+  if (!r.status) return { spaceId: r.space_id, role: null, status: null };
+  return {
+    spaceId: r.space_id,
+    role: r.role === "owner" ? "owner" : "member",
+    status: r.status === "active" ? "active" : r.status === "left" ? "left" : "removed",
+  };
+}
+
+/**
+ * Connecting a vault in a guild: makes the guild's server if it has none (this
+ * user owns it, named "<username>'s server" or the guild's name), then adds the
+ * user as an active member. A member who left comes back; a removed one stays
+ * removed (D7). Returns the server and the user's status in it.
+ */
+export async function ensureSpaceMember(
+  userId: string,
+  guildId: string,
+  name = ""
+): Promise<{ serverId: string; status: MemberStatus } | null> {
+  const d = await db();
+  const now = new Date().toISOString();
+  await d.query(
+    `INSERT INTO spaces (id, guild_id, name, owner_id, created_at)
+     SELECT $1::text, $2::text, left(COALESCE(NULLIF(trim($5::text), ''), u.username || '''s server'), 60), u.id, $4::text
+     FROM users u WHERE u.id = $3::text
+     ON CONFLICT (guild_id) DO NOTHING`,
+    [newSpaceId(), guildId, userId, now, name]
+  );
+  const { rows } = await d.query(`SELECT id, owner_id FROM spaces WHERE guild_id = $1`, [guildId]);
+  const space = rows[0] as { id: string; owner_id: string } | undefined;
+  if (!space) return null;
+  const { rows: member } = await d.query(
+    `INSERT INTO space_members (space_id, user_id, role, status, joined_at)
+     VALUES ($1, $2, $3, 'active', $4)
+     ON CONFLICT (space_id, user_id) DO UPDATE SET status = 'active', joined_at = EXCLUDED.joined_at
+       WHERE space_members.status = 'left'
+     RETURNING status`,
+    [space.id, userId, space.owner_id === userId ? "owner" : "member", now]
+  );
+  if (member.length > 0) return { serverId: space.id, status: "active" };
+  const m = await getMembership(space.id, userId);
+  return { serverId: space.id, status: m?.status ?? "active" };
+}
+
+export async function renameSpace(spaceId: string, name: string): Promise<void> {
+  await (await db()).query(`UPDATE spaces SET name = $2 WHERE id = $1`, [spaceId, name]);
+}
+
+/** The active members of a server, owner first. */
+export async function listMembers(spaceId: string): Promise<MemberRow[]> {
+  const { rows } = await (await db()).query(
+    `SELECT m.user_id, u.username, u.avatar, m.role, m.joined_at,
+            ${ACTIVE_WEBHOOK_IN("m.user_id", "s.guild_id")} AS can_upload
+     FROM space_members m JOIN spaces s ON s.id = m.space_id JOIN users u ON u.id = m.user_id
+     WHERE m.space_id = $1 AND m.status = 'active'
+     ORDER BY (m.role = 'owner') DESC, m.joined_at ASC`,
+    [spaceId]
+  );
+  return (rows as Array<{ user_id: string; username: string; avatar: string | null; role: string; joined_at: string; can_upload: boolean }>)
+    .map((r): MemberRow => ({
+      userId: r.user_id,
+      name: r.username,
+      avatar: r.avatar,
+      role: r.role === "owner" ? "owner" : "member",
+      canUpload: r.can_upload === true,
+      joinedAt: r.joined_at,
+    }));
+}
+
+/**
+ * Ends an active, non-owner membership: 'removed' by the owner (never undone by
+ * connecting a vault), or 'left' by the member. Leaving also turns off the
+ * member's webhook vaults in that guild, so uploads stop going there; their
+ * files stay, and so do the stored tokens that delete them. Returns false when
+ * there was no such membership.
+ */
+export async function endMembership(spaceId: string, userId: string, status: "removed" | "left"): Promise<boolean> {
+  const d = await db();
+  const { rows } = await d.query(
+    `UPDATE space_members SET status = $3
+     WHERE space_id = $1 AND user_id = $2 AND status = 'active' AND role <> 'owner'
+     RETURNING user_id`,
+    [spaceId, userId, status]
+  );
+  if (rows.length === 0) return false;
+  if (status === "left") {
+    await d.query(
+      `UPDATE bot_configs SET active = false
+       WHERE user_id = $1 AND kind = 'webhook' AND guild_id = (SELECT guild_id FROM spaces WHERE id = $2)`,
+      [userId, spaceId]
+    );
+  }
+  return true;
+}
+
+// An invite that can still be used: not revoked, not expired, uses left. $NOW is the time.
+const LIVE_INVITE = (alias: string, now: string) =>
+  `${alias}.revoked_at IS NULL AND (${alias}.expires_at IS NULL OR ${alias}.expires_at > ${now})
+   AND (${alias}.max_uses IS NULL OR ${alias}.uses < ${alias}.max_uses)`;
+
+type RawInviteRow = { code_hint: string; created_at: string; expires_at: string | null; max_uses: number | null; uses: number };
+const rowToInvite = (r: RawInviteRow): InviteRow => ({
+  hint: r.code_hint,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+  maxUses: r.max_uses === null ? null : Number(r.max_uses),
+  uses: Number(r.uses) || 0,
+});
+
+/** Stores an invite by its hash. The code itself is never stored. */
+export async function createInvite(inv: {
+  codeHash: string; hint: string; spaceId: string; createdBy: string; expiresAt: string | null; maxUses: number | null;
+}): Promise<InviteRow> {
+  const createdAt = new Date().toISOString();
+  await (await db()).query(
+    `INSERT INTO space_invites (code_hash, code_hint, space_id, created_by, created_at, expires_at, max_uses, uses)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 0)`,
+    [inv.codeHash, inv.hint, inv.spaceId, inv.createdBy, createdAt, inv.expiresAt, inv.maxUses]
+  );
+  return { hint: inv.hint, createdAt, expiresAt: inv.expiresAt, maxUses: inv.maxUses, uses: 0 };
+}
+
+/** A server's live invites, newest first. */
+export async function listLiveInvites(spaceId: string): Promise<InviteRow[]> {
+  const { rows } = await (await db()).query(
+    `SELECT code_hint, created_at, expires_at, max_uses, uses FROM space_invites i
+     WHERE i.space_id = $1 AND ${LIVE_INVITE("i", "$2")}
+     ORDER BY i.created_at DESC`,
+    [spaceId, new Date().toISOString()]
+  );
+  return (rows as RawInviteRow[]).map(rowToInvite);
+}
+
+/** Revokes the server's live invites with this hint; returns how many. */
+export async function revokeInvites(spaceId: string, hint: string): Promise<number> {
+  const now = new Date().toISOString();
+  const { rows } = await (await db()).query(
+    `UPDATE space_invites i SET revoked_at = $3
+     WHERE i.space_id = $1 AND i.code_hint = $2 AND ${LIVE_INVITE("i", "$3")}
+     RETURNING i.code_hint`,
+    [spaceId, hint, now]
+  );
+  return rows.length;
+}
+
+export interface InvitePreview {
+  spaceId: string;
+  name: string;
+  ownerName: string;
+  memberCount: number;
+  fileCount: number;
+}
+
+/** What a live invite leads to, or null when the code is unknown, revoked, expired or used up. */
+export async function getInvitePreview(codeHash: string): Promise<InvitePreview | null> {
+  const { rows } = await (await db()).query(
+    `SELECT s.id AS space_id, s.name, u.username AS owner_name,
+            (SELECT COUNT(*) FROM space_members x WHERE x.space_id = s.id AND x.status = 'active') AS member_count,
+            (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS file_count
+     FROM space_invites i JOIN spaces s ON s.id = i.space_id JOIN users u ON u.id = s.owner_id
+     WHERE i.code_hash = $1 AND ${LIVE_INVITE("i", "$2")}`,
+    [codeHash, new Date().toISOString()]
+  );
+  const r = rows[0] as { space_id: string; name: string; owner_name: string; member_count: string | number; file_count: string | number } | undefined;
+  if (!r) return null;
+  return {
+    spaceId: r.space_id,
+    name: r.name,
+    ownerName: r.owner_name,
+    memberCount: Number(r.member_count) || 0,
+    fileCount: Number(r.file_count) || 0,
+  };
+}
+
+/** Counts one use of a live invite, atomically; returns its server, or null when it is no longer live. */
+export async function claimInviteUse(codeHash: string): Promise<string | null> {
+  const { rows } = await (await db()).query(
+    `UPDATE space_invites i SET uses = i.uses + 1
+     WHERE i.code_hash = $1 AND ${LIVE_INVITE("i", "$2")}
+     RETURNING i.space_id`,
+    [codeHash, new Date().toISOString()]
+  );
+  return (rows[0] as { space_id: string } | undefined)?.space_id ?? null;
+}
+
+/**
+ * Joins through an invite: a new member, or one who left, becomes active. A
+ * removed member is not let back in. Returns whether the user is now active.
+ */
+export async function joinSpace(spaceId: string, userId: string): Promise<boolean> {
+  const { rows } = await (await db()).query(
+    `INSERT INTO space_members (space_id, user_id, role, status, joined_at)
+     VALUES ($1, $2, 'member', 'active', $3)
+     ON CONFLICT (space_id, user_id) DO UPDATE SET status = 'active', joined_at = EXCLUDED.joined_at
+       WHERE space_members.status = 'left'
+     RETURNING status`,
+    [spaceId, userId, new Date().toISOString()]
   );
   return rows.length > 0;
 }
