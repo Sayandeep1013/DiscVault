@@ -15,13 +15,13 @@ use eframe::egui;
 
 use crate::{
     graphics,
-    model::{Action, AppUpdate, Direction, Gate, Model, Page, Status, TransferState},
+    model::{Action, AppUpdate, Dialog, Direction, Gate, Model, Page, Status, TransferState, UploadDialog},
     platform,
     skin::{self, Skin},
     store::{self, Settings},
     tray::{self, Ask, Tray},
     view,
-    worker::{Cmd, Event, Worker},
+    worker::{Cmd, Event, Worker, SERVERS_UNKNOWN},
 };
 
 /// Look for a new version at most once a day (plan A8).
@@ -147,7 +147,13 @@ impl Window {
     fn apply(&mut self, event: Event) {
         let m = &mut self.model;
         match event {
-            Event::Gate(g) => m.gate = g,
+            Event::Gate(g) => {
+                if matches!(g, Gate::Welcome(_)) {
+                    // signed out: nothing of the account stays open
+                    m.dialog = None;
+                }
+                m.gate = g;
+            }
             Event::Account(a) => m.account = a,
             Event::Files(files) => {
                 if m.selected.as_ref().is_some_and(|id| !files.iter().any(|f| &f.id == id)) {
@@ -168,6 +174,66 @@ impl Window {
                 }
                 m.update = u;
             }
+            Event::Servers(list) => {
+                if m.server.as_ref().is_some_and(|id| !list.iter().any(|s| &s.id == id)) {
+                    m.server = None;
+                    m.folder.clear();
+                }
+                m.servers = list;
+            }
+            Event::Members { server, members } => {
+                if let Some(Dialog::Members(d)) = &mut m.dialog {
+                    if d.server == server {
+                        d.members = Some(members);
+                        d.confirm_remove = None;
+                        d.problem = None;
+                    }
+                }
+            }
+            Event::Invites { server, invites } => {
+                if let Some(Dialog::Invite(d)) = &mut m.dialog {
+                    if d.server == server {
+                        d.invites = Some(invites);
+                    }
+                }
+            }
+            Event::InviteMade { server, link } => {
+                if let Some(Dialog::Invite(d)) = &mut m.dialog {
+                    if d.server == server {
+                        d.link = Some(link);
+                        d.making = false;
+                        d.copied = false;
+                        d.problem = None;
+                    }
+                }
+            }
+            Event::JoinFound { code, preview } => m.join_found(code, preview),
+            Event::Renamed(server) => {
+                if matches!(&m.dialog, Some(Dialog::Rename(d)) if d.server == server) {
+                    m.dialog = None;
+                }
+            }
+            Event::Joined(server) => {
+                if matches!(m.dialog, Some(Dialog::Join { .. })) {
+                    m.dialog = None;
+                }
+                m.server = Some(server);
+                m.folder.clear();
+                m.selected = None;
+                m.page = Page::Library;
+            }
+            Event::Left(server) => {
+                if matches!(&m.dialog, Some(Dialog::Leave { server: s }) if *s == server) {
+                    m.dialog = None;
+                }
+                if m.server.as_ref() == Some(&server) {
+                    m.server = None;
+                    m.folder.clear();
+                    m.selected = None;
+                }
+            }
+            Event::DialogProblem { kind, about, message } => m.dialog_problem(kind, &about, message),
+            Event::ServersUnknown(unknown) => m.servers_unknown = unknown,
         }
     }
 
@@ -256,17 +322,64 @@ impl Window {
                 self.model.quit_prompt = None;
             }
             Action::KeepRunning => self.model.quit_prompt = None,
+            Action::UploadTo { paths, server, folder } => {
+                self.model.page = Page::Transfers;
+                self.worker.send(Cmd::UploadTo { paths, server, folder });
+            }
+            Action::PreviewInvite(code) => self.worker.send(Cmd::PreviewInvite(code)),
+            Action::AcceptInvite(code) => self.worker.send(Cmd::AcceptInvite(code)),
+            Action::LoadMembers(server) => self.worker.send(Cmd::Members(server)),
+            Action::RemoveMember { server, user } => self.worker.send(Cmd::RemoveMember { server, user }),
+            Action::Leave(server) => self.worker.send(Cmd::Leave(server)),
+            Action::LoadInvites(server) => self.worker.send(Cmd::Invites(server)),
+            Action::MakeInvite { server, days } => self.worker.send(Cmd::MakeInvite { server, days }),
+            Action::RevokeInvite { server, hint } => self.worker.send(Cmd::RevokeInvite { server, hint }),
+            Action::EditFile { id, title, folder } => self.worker.send(Cmd::EditFile { id, title, folder }),
+            Action::RenameServer { server, name } => self.worker.send(Cmd::RenameServer { server, name }),
         }
     }
 
+    /// Files picked or dropped. With shared servers it first asks which
+    /// server and folder they go into (plan A4); without, they go straight in.
     fn upload(&mut self, paths: Vec<PathBuf>) {
-        let can_upload =
-            self.model.gate == Gate::Ready && self.model.account.as_ref().is_some_and(|a| a.vault.is_some());
-        if !can_upload {
-            self.model.status = Status::Problem("Choose a vault channel first: Settings, Vault channel.".into());
+        let m = &mut self.model;
+        if m.dialog.is_some() {
+            // never replace an open dialog: it may hold a link shown only once
+            m.status = Status::Note("Close the dialog first, then drop the files again.".into());
             return;
         }
-        self.model.page = Page::Transfers;
+        if m.gate != Gate::Ready {
+            m.status = Status::Problem("Choose a vault channel first: Settings, Vault channel.".into());
+            return;
+        }
+        if m.servers_unknown {
+            m.status = Status::Problem(SERVERS_UNKNOWN.into());
+            return;
+        }
+        if m.uses_servers() {
+            let current = m.current_server().filter(|s| s.can_upload).map(|s| s.id.clone());
+            let Some(server) = current.or_else(|| m.servers.iter().find(|s| s.can_upload).map(|s| s.id.clone())) else {
+                m.status = Status::Problem(
+                    "None of your servers takes uploads from you yet. Pick a channel in a Discord server you can post in: Settings, Vault channel."
+                        .into(),
+                );
+                return;
+            };
+            let here = m.current_server().is_some_and(|s| s.id == server);
+            m.dialog = Some(Dialog::Upload(UploadDialog {
+                paths,
+                folder: if here { m.folder.clone() } else { String::new() },
+                server,
+                new_folder: String::new(),
+                problem: None,
+            }));
+            return;
+        }
+        if !m.account.as_ref().is_some_and(|a| a.vault.is_some()) {
+            m.status = Status::Problem("Choose a vault channel first: Settings, Vault channel.".into());
+            return;
+        }
+        m.page = Page::Transfers;
         self.worker.send(Cmd::Upload(paths));
     }
 
@@ -375,7 +488,7 @@ impl eframe::App for Window {
                     .collect::<Vec<_>>(),
             )
         });
-        self.model.dropping = hovering && self.model.gate == Gate::Ready;
+        self.model.dropping = hovering && self.model.gate == Gate::Ready && self.model.dialog.is_none();
         if !dropped.is_empty() {
             self.upload(dropped);
         }

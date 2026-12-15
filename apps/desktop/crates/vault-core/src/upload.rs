@@ -74,6 +74,9 @@ pub struct UploadJob {
     /// The DiscVault account that started it, so it never resumes for another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The folder of its shared server it goes into; `""` is the top level.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 impl UploadJob {
@@ -149,6 +152,7 @@ pub struct UploadEngine {
     pieces_at_once: usize,
     piece_size: u64,
     owner: Option<String>,
+    folder: String,
     pub buffers: Arc<BufferStats>,
 }
 
@@ -170,8 +174,15 @@ impl UploadEngine {
             pieces_at_once: pieces_at_once.clamp(1, 3),
             piece_size: PIECE_SIZE,
             owner: None,
+            folder: String::new(),
             buffers: Default::default(),
         }
+    }
+
+    /// Jobs this engine prepares go into this folder of their server.
+    pub fn with_folder(mut self, folder: &str) -> Self {
+        self.folder = folder.to_owned();
+        self
     }
 
     /// Jobs this engine prepares belong to this account.
@@ -209,6 +220,7 @@ impl UploadEngine {
             done: BTreeMap::new(),
             posted: None,
             owner: self.owner.clone(),
+            folder: self.folder.clone(),
         };
         save_job(&self.state_dir, &job).await?;
         Ok(job)
@@ -500,6 +512,7 @@ mod tests {
             done: BTreeMap::new(),
             posted: None,
             owner: None,
+            folder: String::new(),
         };
         assert_eq!(
             [piece_len(&job, 0), piece_len(&job, 1), piece_len(&job, 2)],

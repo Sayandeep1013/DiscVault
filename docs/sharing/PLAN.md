@@ -199,11 +199,13 @@ decides yes or no.
 - [x] W4 Move or rename a file (folder picker). (CI run 49650797945: `servers-ui`, `files-sharing`.) *Check: component test (CI).*
 
 ### Desktop app
-- [ ] A1 `vault-core` API client for the new routes and fields (serde, unknown fields ignored). *Check: wiremock tests (CI).*
-- [ ] A2 A server rail on the left (round initials, owner badge, "+" for Join a server), catalogue per server with folders, breadcrumb and search. *Check: screen snapshots (CI) in all four looks.*
-- [ ] A3 Join a server (paste link or code), Invite people (owner: make a link, copy it), Members, Leave. *Check: snapshots and wiremock flow tests (CI).*
-- [ ] A4 Upload asks which server (only those where you can upload) and which folder; uses that guild's webhook. *Check: wiremock test (CI): the right webhook URL is used and `guildId` and `folder` are sent.*
-- [ ] A5 Move or rename a file. *Check: wiremock test (CI).*
+- [x] A1 `vault-core` API client for the new routes and fields (serde, unknown fields ignored). *Check: wiremock tests (CI).* Done: `vault-core/tests/servers.rs`, CI run 49656541494.
+- [x] A2 A server rail on the left (round initials, owner badge, "+" for Join a server), catalogue per server with folders, breadcrumb and search. *Check: screen snapshots (CI) in all four looks.* Done: `servers_catalogue`, `servers_folder`, `servers_search`, `servers_member`, `servers_empty`, `servers_implicit` snapshots, CI run 49656541494.
+- [x] A3 Join a server (paste link or code), Invite people (owner: make a link, copy it), Members, Leave. *Check: snapshots and wiremock flow tests (CI).* Done: `join_*`, `invite_dialog`, `members_*`, `leave_confirm` snapshots, click tests in `tests/screens.rs`, wiremock flows in `servers.rs`, CI run 49656541494.
+- [x] A4 Upload asks which server (only those where you can upload) and which folder; uses that guild's webhook. *Check: wiremock test (CI): the right webhook URL is used and `guildId` and `folder` are sent.* Done: `uploads_with_that_servers_webhook_and_saves_its_guild_and_folder`, `a_file_is_fetched_through_the_webhook_that_posted_it`, `upload_dialog` snapshot, CI run 49656541494.
+- [x] A5 Move or rename a file. *Check: wiremock test (CI).* Done: `moves_and_renames_a_file`, `edit_dialog` snapshot, CI run 49656541494.
+- Review fixes on PR #31: leaving or being removed stops uploads into that server and removes their pieces, `/servers` failures keep the servers we had, replies for a closed dialog are dropped, "Other files" holds your files from servers you left, Rename server for owners. CI run 49665379158.
+- Second review fixes on PR #31: leaving forgets the server at once and cleans up in the background, refreshes are numbered so an older one can't bring a server back, deletes for webhooks this PC doesn't know go through the server (`POST /api/v2/webhooks/:id/messages/delete`; kept for a later start while the route is missing), sign-out drops the delete list, two 404s in a row before "older server", uploads wait while the servers are unknown, dialog problems carry their server id or code. Worker tests against wiremock. CI run 49673643175.
 
 ### Speed and Telegram
 - [ ] P1 Speed kit and its results. *Check: evidence file with the headers seen.*

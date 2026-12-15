@@ -361,6 +361,7 @@ pub enum Glyph {
     Down,
     Remove,
     File,
+    Folder,
 }
 
 /// Simple line icons, so no icon font is needed.
@@ -419,6 +420,22 @@ pub fn glyph(painter: &Painter, g: Glyph, center: Pos2, size: f32, color: Color3
                 [pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)],
                 s,
             );
+        }
+        Glyph::Folder => {
+            // a folder with its tab, seen from the front
+            let r = Rect::from_center_size(center + vec2(0.0, h * 0.06), vec2(size * 0.94, size * 0.7));
+            let tab = size * 0.36;
+            let step = size * 0.12;
+            let pts = vec![
+                r.left_bottom(),
+                r.left_top(),
+                pos2(r.left() + tab, r.top()),
+                pos2(r.left() + tab + step, r.top() + step),
+                pos2(r.right(), r.top() + step),
+                r.right_bottom(),
+                r.left_bottom(),
+            ];
+            painter.add(egui::Shape::line(pts, s));
         }
     }
 }

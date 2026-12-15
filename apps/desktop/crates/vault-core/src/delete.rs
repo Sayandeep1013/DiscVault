@@ -95,6 +95,47 @@ impl DeleteQueue {
         self.save().await
     }
 
+    /// These messages of a file are gone (the server removed them): they
+    /// leave its list, and a file with none left leaves the queue. True when
+    /// the file is done.
+    pub async fn settle(&mut self, file_id: &str, done: &[String]) -> Result<bool, DeleteError> {
+        let Some(at) = self.items.iter().position(|i| i.file_id == file_id) else {
+            return Ok(true);
+        };
+        self.items[at].message_ids.retain(|m| !done.contains(m));
+        let finished = self.items[at].message_ids.is_empty();
+        if finished {
+            self.items.remove(at);
+        }
+        self.save().await?;
+        Ok(finished)
+    }
+
+    /// Gives up on a file: its pieces can't be removed (its webhook is gone).
+    pub async fn forget(&mut self, file_id: &str) -> Result<(), DeleteError> {
+        self.items.retain(|i| i.file_id != file_id);
+        self.save().await
+    }
+
+    /// Parks a file until Try again or the next start.
+    pub async fn park(&mut self, file_id: &str) -> Result<(), DeleteError> {
+        self.items
+            .iter_mut()
+            .filter(|i| i.file_id == file_id)
+            .for_each(|i| i.parked = true);
+        self.save().await
+    }
+
+    /// Empties the queue and removes its file: the account signed out.
+    pub async fn clear(&mut self) -> Result<(), DeleteError> {
+        self.items.clear();
+        match tokio::fs::remove_file(&self.path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(DeleteError::Io(e.to_string())),
+        }
+    }
+
     /// Files posted through another vault channel: the server removes those.
     pub fn for_server<'a>(&'a self, hook: &'a WebhookUrl) -> impl Iterator<Item = &'a PendingDelete> + 'a {
         self.items.iter().filter(move |i| i.webhook_id != hook.id())

@@ -7,7 +7,9 @@ use std::{cell::RefCell, sync::Arc};
 
 use discvault::{
     model::{
-        Account, Action, AppUpdate, Direction, FileRow, Gate, Model, Page, Status, Step, TransferRow, TransferState,
+        Account, Action, AppUpdate, Dialog, Direction, EditDialog, FileRow, Gate, InviteDialog, InviteRow, JoinPreview,
+        JoinStep, MemberRow, MembersDialog, Model, Page, RenameDialog, Secret, ServerTile, Status, Step, TransferRow,
+        TransferState, UploadDialog,
     },
     motion,
     skin::{self, Skin},
@@ -431,4 +433,543 @@ fn quit_prompt_buttons() {
         ..transfers()
     };
     assert_eq!(click(&mut m, "Keep running"), vec![Action::KeepRunning]);
+}
+
+// ------------------------------------------------------------ shared servers (sharing plan A2-A5)
+
+/// Four servers: River's own with folders, a film club River only downloads
+/// from, a friends' server River uploads to, and a new one with no files.
+fn servers() -> Model {
+    let mut m = library();
+    m.servers = vec![
+        ServerTile::new("sp_river", "River's server", true, true, 3),
+        ServerTile::new("sp_film", "Film club", false, false, 9),
+        ServerTile::new("sp_trip", "旅行 仲間", false, true, 4),
+        ServerTile::new("sp_new", "Quiet corner", true, true, 1),
+    ];
+    let place = [
+        ("sp_river", "Movies", "riverstone"),
+        ("sp_river", "Photos", "Mira"),
+        ("sp_river", "Photos/Family", "riverstone"),
+        ("sp_river", "", "riverstone"),
+        ("sp_river", "Music", "Mira"),
+        ("sp_river", "", "Mira"),
+        ("sp_river", "", "riverstone"),
+        ("sp_river", "Movies/Drone", "riverstone"),
+        ("sp_film", "", "Mira"),
+        ("sp_film", "Classics", "Sam"),
+        ("sp_trip", "", "Kenji"),
+        ("sp_river", "", "riverstone"),
+    ];
+    for (f, (server, folder, who)) in m.files.iter_mut().zip(place) {
+        f.server = server.into();
+        f.folder = folder.into();
+        f.uploader = Some(who.into());
+        // River owns sp_river: may change and delete anything there
+        let mine = who == "riverstone" || server == "sp_river";
+        f.can_edit = mine;
+        f.can_delete = mine;
+        f.elsewhere = false;
+    }
+    m
+}
+
+fn in_server(id: &str) -> Model {
+    Model {
+        server: Some(id.into()),
+        ..servers()
+    }
+}
+
+fn with_dialog(d: Dialog) -> Model {
+    Model {
+        dialog: Some(d),
+        ..servers()
+    }
+}
+
+fn join(input: &str, step: JoinStep) -> Model {
+    with_dialog(Dialog::Join {
+        input: input.into(),
+        step,
+    })
+}
+
+fn found() -> JoinStep {
+    JoinStep::Found {
+        code: Secret("Ab3_x-9QzPq1".into()),
+        preview: JoinPreview {
+            name: "Film night".into(),
+            owner_name: "Mira".into(),
+            members: 6,
+            files: 41,
+        },
+    }
+}
+
+fn invite_dialog() -> Dialog {
+    Dialog::Invite(InviteDialog {
+        link: Some(Secret("https://discvault.onrender.com/join/Ab3_x-9QzPq1".into())),
+        invites: Some(vec![
+            InviteRow {
+                hint: "Ab3_".into(),
+                expires: Some("23 Dec 2026".into()),
+                uses: 0,
+                max_uses: None,
+            },
+            InviteRow {
+                hint: "q9Zk".into(),
+                expires: None,
+                uses: 3,
+                max_uses: Some(5),
+            },
+        ]),
+        ..InviteDialog::new("sp_river")
+    })
+}
+
+fn members(list: Vec<MemberRow>) -> Dialog {
+    Dialog::Members(MembersDialog {
+        server: "sp_river".into(),
+        members: Some(list),
+        confirm_remove: None,
+        problem: None,
+    })
+}
+
+fn member(id: &str, name: &str, owner: bool, can_upload: bool, joined: &str) -> MemberRow {
+    MemberRow {
+        user_id: id.into(),
+        name: name.into(),
+        owner,
+        can_upload,
+        joined: joined.into(),
+    }
+}
+
+fn three_members() -> Vec<MemberRow> {
+    vec![
+        member("1", "riverstone", true, true, "1 Dec 2026"),
+        member("2", "Mira", false, true, "3 Dec 2026"),
+        member("3", "Sam", false, false, "15 Dec 2026"),
+    ]
+}
+
+fn upload_dialog(new_folder: &str) -> Dialog {
+    Dialog::Upload(UploadDialog {
+        paths: vec![
+            r"C:\Users\River\Videos\Goa day 2.mp4".into(),
+            r"C:\Users\River\Videos\Goa day 3.mp4".into(),
+        ],
+        server: "sp_river".into(),
+        folder: "Movies".into(),
+        new_folder: new_folder.into(),
+        problem: None,
+    })
+}
+
+fn edit_dialog() -> Dialog {
+    Dialog::Edit(EditDialog {
+        file: "vv_a1".into(),
+        title: "Goa 2026.mp4".into(),
+        folder: "Movies".into(),
+        new_folder: String::new(),
+        problem: None,
+    })
+}
+
+#[test]
+fn servers_catalogue() {
+    check("servers_catalogue", servers);
+}
+
+#[test]
+fn servers_in_a_folder() {
+    check("servers_folder", || Model {
+        folder: "Movies".into(),
+        selected: Some("vv_a1".into()),
+        ..servers()
+    });
+}
+
+#[test]
+fn servers_search_every_folder() {
+    check("servers_search", || Model {
+        search: "zip".into(),
+        ..servers()
+    });
+}
+
+#[test]
+fn servers_member_only_downloads() {
+    check("servers_member", || in_server("sp_film"));
+}
+
+#[test]
+fn servers_empty() {
+    check("servers_empty", || in_server("sp_new"));
+}
+
+/// An older DiscVault server: the library is one implicit server.
+#[test]
+fn servers_older_server() {
+    check("servers_implicit", || {
+        let mut m = library();
+        m.servers = vec![ServerTile {
+            implicit: true,
+            ..ServerTile::new("", "Your files", true, true, 1)
+        }];
+        m
+    });
+}
+
+#[test]
+fn join_typing() {
+    check("join_typing", || {
+        join("https://discvault.onrender.com/join/Ab3_x-9QzPq1", JoinStep::Typing)
+    });
+}
+
+#[test]
+fn join_preview() {
+    check("join_preview", || {
+        join("https://discvault.onrender.com/join/Ab3_x-9QzPq1", found())
+    });
+}
+
+#[test]
+fn join_failed() {
+    check("join_failed", || {
+        join(
+            "Zz9_expired0",
+            JoinStep::Failed("This invite is invalid or has expired".into()),
+        )
+    });
+}
+
+/// Without a vault channel yet: join a friend's server from the first screens.
+#[test]
+fn join_from_the_channel_screen() {
+    check("join_from_channel", || Model {
+        gate: Gate::ChooseChannel(Step::Idle),
+        dialog: Some(Dialog::join()),
+        ..Model::new()
+    });
+}
+
+#[test]
+fn invite_people() {
+    check("invite_dialog", || with_dialog(invite_dialog()));
+}
+
+#[test]
+fn members_as_owner() {
+    check("members_dialog", || with_dialog(members(three_members())));
+}
+
+#[test]
+fn members_remove_asks_first() {
+    check("members_confirm", || {
+        let mut d = members(three_members());
+        if let Dialog::Members(m) = &mut d {
+            m.confirm_remove = Some("3".into());
+        }
+        with_dialog(d)
+    });
+}
+
+#[test]
+fn members_as_member() {
+    check("members_member", || Model {
+        dialog: Some(Dialog::Members(MembersDialog {
+            server: "sp_film".into(),
+            members: Some(vec![
+                member("2", "Mira", true, true, "2 Nov 2026"),
+                member("1", "riverstone", false, false, "16 Dec 2026"),
+            ]),
+            confirm_remove: None,
+            problem: None,
+        })),
+        ..in_server("sp_film")
+    });
+}
+
+#[test]
+fn leave_confirm() {
+    check("leave_confirm", || Model {
+        dialog: Some(Dialog::Leave {
+            server: "sp_film".into(),
+        }),
+        ..in_server("sp_film")
+    });
+}
+
+#[test]
+fn upload_asks_where() {
+    check("upload_dialog", || with_dialog(upload_dialog("")));
+}
+
+#[test]
+fn move_or_rename() {
+    check("edit_dialog", || Model {
+        folder: "Movies".into(),
+        selected: Some("vv_a1".into()),
+        dialog: Some(edit_dialog()),
+        ..servers()
+    });
+}
+
+#[test]
+fn join_tile_opens_join() {
+    let mut m = servers();
+    assert!(click(&mut m, "Join a server").is_empty());
+    assert_eq!(m.dialog, Some(Dialog::join()));
+}
+
+#[test]
+fn choosing_a_server() {
+    let mut m = Model {
+        folder: "Movies".into(),
+        page: Page::Transfers,
+        ..servers()
+    };
+    assert!(click(&mut m, "Film club").is_empty());
+    assert_eq!(
+        (m.server.as_deref(), m.folder.as_str(), m.page),
+        (Some("sp_film"), "", Page::Library)
+    );
+}
+
+#[test]
+fn opening_a_folder_and_going_back_up() {
+    let mut m = servers();
+    assert!(click(&mut m, "Movies").is_empty());
+    assert_eq!(m.folder, "Movies");
+    assert!(click(&mut m, "Drone").is_empty());
+    assert_eq!(m.folder, "Movies/Drone");
+    // the breadcrumb leads back up
+    assert!(click(&mut m, "Movies").is_empty());
+    assert_eq!(m.folder, "Movies");
+    assert!(click(&mut m, "Top level").is_empty());
+    assert_eq!(m.folder, "");
+}
+
+#[test]
+fn checking_an_invite() {
+    let mut m = join("  https://discvault.onrender.com/join/Ab3_x-9QzPq1 ", JoinStep::Typing);
+    assert_eq!(
+        click(&mut m, "Check invite"),
+        vec![Action::PreviewInvite(Secret("Ab3_x-9QzPq1".into()))]
+    );
+    assert!(matches!(
+        m.dialog,
+        Some(Dialog::Join {
+            step: JoinStep::Checking,
+            ..
+        })
+    ));
+    // something that isn't an invite never reaches the server
+    let mut m = join("hello there", JoinStep::Typing);
+    assert!(click(&mut m, "Check invite").is_empty());
+    assert!(matches!(
+        m.dialog,
+        Some(Dialog::Join {
+            step: JoinStep::Failed(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn joining_after_the_preview() {
+    let mut m = join("Ab3_x-9QzPq1", found());
+    assert_eq!(
+        click(&mut m, "Join"),
+        vec![Action::AcceptInvite(Secret("Ab3_x-9QzPq1".into()))]
+    );
+}
+
+#[test]
+fn owner_opens_invites_and_members() {
+    let mut m = servers();
+    assert_eq!(
+        click(&mut m, "Invite people"),
+        vec![Action::LoadInvites("sp_river".into())]
+    );
+    assert!(matches!(m.dialog, Some(Dialog::Invite(_))));
+    let mut m = servers();
+    assert_eq!(click(&mut m, "Members"), vec![Action::LoadMembers("sp_river".into())]);
+    // a member has no Invite people
+    let mut m = in_server("sp_film");
+    let actions = RefCell::new(Vec::new());
+    let h = harness(&mut m, &actions);
+    assert!(h.query_by_label("Invite people").is_none());
+    assert!(h.query_by_label("Leave server").is_some());
+}
+
+#[test]
+fn making_a_link_that_never_expires() {
+    let mut m = with_dialog(Dialog::Invite(InviteDialog::new("sp_river")));
+    assert!(click(&mut m, "Never").is_empty());
+    assert_eq!(
+        click(&mut m, "Make a link"),
+        vec![Action::MakeInvite {
+            server: "sp_river".into(),
+            days: None,
+        }]
+    );
+    let mut m = with_dialog(invite_dialog());
+    assert_eq!(
+        click(&mut m, "Make a link"),
+        vec![Action::MakeInvite {
+            server: "sp_river".into(),
+            days: Some(7),
+        }],
+        "7 days unless changed"
+    );
+}
+
+#[test]
+fn removing_a_member_asks_first() {
+    let mut m = with_dialog(members(vec![
+        member("1", "riverstone", true, true, "1 Dec 2026"),
+        member("2", "Mira", false, true, "3 Dec 2026"),
+    ]));
+    assert!(click(&mut m, "Remove").is_empty(), "the first press only asks");
+    assert_eq!(
+        click(&mut m, "Yes, remove"),
+        vec![Action::RemoveMember {
+            server: "sp_river".into(),
+            user: "2".into(),
+        }]
+    );
+}
+
+#[test]
+fn leaving_a_server() {
+    let mut m = in_server("sp_film");
+    assert!(click(&mut m, "Leave server").is_empty());
+    assert_eq!(click(&mut m, "Leave"), vec![Action::Leave("sp_film".into())]);
+    assert_eq!(m.dialog, None);
+}
+
+#[test]
+fn uploading_into_a_folder() {
+    let paths: Vec<std::path::PathBuf> = vec![
+        r"C:\Users\River\Videos\Goa day 2.mp4".into(),
+        r"C:\Users\River\Videos\Goa day 3.mp4".into(),
+    ];
+    let mut m = with_dialog(upload_dialog(""));
+    assert_eq!(
+        click(&mut m, "Upload"),
+        vec![Action::UploadTo {
+            paths: paths.clone(),
+            server: "sp_river".into(),
+            folder: "Movies".into(),
+        }]
+    );
+    // a new folder's name wins, cleaned up as the server keeps it
+    let mut m = with_dialog(upload_dialog(" Movies//2025 "));
+    assert_eq!(
+        click(&mut m, "Upload"),
+        vec![Action::UploadTo {
+            paths,
+            server: "sp_river".into(),
+            folder: "Movies/2025".into(),
+        }]
+    );
+}
+
+#[test]
+fn renaming_a_file() {
+    let mut m = with_dialog(edit_dialog());
+    assert_eq!(
+        click(&mut m, "Save"),
+        vec![Action::EditFile {
+            id: "vv_a1".into(),
+            title: Some("Goa 2026.mp4".into()),
+            folder: None,
+        }]
+    );
+    // moving it to the top level sends an empty folder
+    let mut m = with_dialog(Dialog::Edit(EditDialog {
+        file: "vv_a1".into(),
+        title: "Holiday in Goa 2026.mp4".into(),
+        folder: String::new(),
+        new_folder: String::new(),
+        problem: None,
+    }));
+    assert_eq!(
+        click(&mut m, "Save"),
+        vec![Action::EditFile {
+            id: "vv_a1".into(),
+            title: None,
+            folder: Some(String::new()),
+        }]
+    );
+}
+
+// ------------------------------------------------------------ review fixes: rename, stopped uploads
+
+fn rename(name: &str) -> Dialog {
+    Dialog::Rename(RenameDialog {
+        server: "sp_river".into(),
+        name: name.into(),
+        saving: false,
+        problem: None,
+    })
+}
+
+#[test]
+fn rename_server() {
+    check("rename_dialog", || with_dialog(rename("River's server")));
+}
+
+#[test]
+fn renaming_a_server() {
+    let mut m = servers();
+    assert!(click(&mut m, "Rename server").is_empty());
+    assert_eq!(m.dialog, Some(rename("River's server")));
+    let mut m = with_dialog(rename("  River's films "));
+    assert_eq!(
+        click(&mut m, "Save"),
+        vec![Action::RenameServer {
+            server: "sp_river".into(),
+            name: "River's films".into(),
+        }]
+    );
+    // 1 to 60 characters, as the server asks
+    for bad in ["   ".to_owned(), "x".repeat(61)] {
+        let mut m = with_dialog(rename(&bad));
+        assert!(click(&mut m, "Save").is_empty());
+        assert!(matches!(&m.dialog, Some(Dialog::Rename(d)) if d.problem.is_some()));
+    }
+    // only the owner renames
+    let mut m = in_server("sp_film");
+    let actions = RefCell::new(Vec::new());
+    let h = harness(&mut m, &actions);
+    assert!(h.query_by_label("Rename server").is_none());
+}
+
+#[test]
+fn a_stopped_upload_can_only_be_cancelled() {
+    let mut m = signed_in();
+    m.gate = Gate::Ready;
+    m.page = Page::Transfers;
+    m.transfers = vec![TransferRow {
+        id: "up:vv_x".into(),
+        name: "Film night.mkv".into(),
+        size: 2_000_000,
+        direction: Direction::Up,
+        state: TransferState::Stopped {
+            done: 1_000_000,
+            message: "You're no longer in this server. Cancel removes what was uploaded.".into(),
+        },
+    }];
+    {
+        let actions = RefCell::new(Vec::new());
+        let h = harness(&mut m, &actions);
+        assert!(h.query_by_label("Try again").is_none());
+    }
+    assert_eq!(click(&mut m, "Cancel"), vec![Action::Cancel("up:vv_x".into())]);
 }
