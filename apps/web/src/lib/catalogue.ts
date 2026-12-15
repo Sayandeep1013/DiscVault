@@ -11,7 +11,11 @@ export interface CatalogueFile {
   _uploader?: { id: string; name: string } | null;
 }
 
-/** The rail entry for files whose guild has no server (old files of your own). */
+/**
+ * The rail entry for your files that are in none of your listed servers: old
+ * files whose guild has no server, and your own files in a server you left or
+ * were removed from (you still see, download and delete what you uploaded).
+ */
 export const OTHER_FILES = "other";
 
 /** A server on the rail (the API's Server, or the "Other files" entry). */
@@ -25,9 +29,15 @@ export interface RailServer {
   canUpload?: boolean;
 }
 
-/** The rail: your servers, plus "Other files" for old files of yours whose guild has no server. */
+/** A file that belongs under "Other files": no server, or a server that isn't on your rail. */
+export function isOtherFile(f: CatalogueFile, listedServerIds: ReadonlySet<string>): boolean {
+  return !f._serverId || !listedServerIds.has(f._serverId);
+}
+
+/** The rail: your servers, plus "Other files" when some of your files are in none of them. */
 export function railServers(servers: RailServer[], files: CatalogueFile[]): RailServer[] {
-  const others = files.filter((f) => !f._serverId);
+  const listed = new Set(servers.map((s) => s.id));
+  const others = files.filter((f) => isOtherFile(f, listed));
   return others.length > 0
     ? [...servers, { id: OTHER_FILES, name: "Other files", role: "member", fileCount: others.length }]
     : servers;
@@ -40,8 +50,11 @@ export function initials(name: string): string {
   return letters.join("").toUpperCase() || "?";
 }
 
-export function filesOfServer<T extends CatalogueFile>(files: T[], serverId: string): T[] {
-  return files.filter((f) => (serverId === OTHER_FILES ? !f._serverId : f._serverId === serverId));
+/** One rail entry's files. `servers` is the rail's server list, so "Other files" knows what isn't on it. */
+export function filesOfServer<T extends CatalogueFile>(files: T[], serverId: string, servers: Array<{ id: string }>): T[] {
+  if (serverId !== OTHER_FILES) return files.filter((f) => f._serverId === serverId);
+  const listed = new Set(servers.map((s) => s.id));
+  return files.filter((f) => isOtherFile(f, listed));
 }
 
 /** "Movies/2024" as crumbs: All files, Movies, 2024. */

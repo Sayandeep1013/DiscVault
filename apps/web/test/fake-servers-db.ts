@@ -216,6 +216,21 @@ export const fakeDb = {
         spaceOwnerId: spaceOfGuild(f.guildId)?.ownerId ?? null,
         uploaderName: f.ownerId ? (state.users.get(f.ownerId)?.username ?? null) : null,
       })),
+  // The website's library (FileEntry): the same access rule as listVaultFiles
+  listFilesForUser: async (userId: string) =>
+    state.files
+      .filter((f) => !f.deleted && (f.ownerId === userId || (spaceOfGuild(f.guildId) && isActive(spaceOfGuild(f.guildId)!.id, userId))))
+      .map((f) => {
+        const s = spaceOfGuild(f.guildId);
+        const canEdit = f.ownerId === userId || s?.ownerId === userId;
+        return {
+          ...f.manifest, title: f.title, _serverName: s?.name ?? f.guildId, _guildId: f.guildId, _canDelete: canEdit,
+          _serverId: s?.id ?? null, _folder: f.folder, _canEdit: canEdit,
+          _uploader: f.ownerId ? { id: f.ownerId, name: state.users.get(f.ownerId)?.username ?? "Unknown" } : null,
+        };
+      }),
+  userHasAnyVault: async (userId: string) =>
+    state.vaults.some((v) => v.userId === userId) || state.bots.some((b) => b.userId === userId),
   saveVaultFile: async (manifest: Manifest, meta: Record<string, unknown>) => {
     state.saved.push({ manifest, meta });
     return "saved" as const;

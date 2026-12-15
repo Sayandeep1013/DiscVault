@@ -40,16 +40,21 @@ describe("W1 catalogue helpers", () => {
     expect(cat.initials("  ")).toBe("?");
   });
 
-  it("one server's files; 'Other files' has those without a server", () => {
-    expect(cat.filesOfServer(files, "sp_1").map((f) => f.fileId)).toEqual(["a", "b", "c", "d", "e"]);
-    expect(cat.filesOfServer(files, cat.OTHER_FILES).map((f) => f.fileId)).toEqual(["o"]);
-    const rail = cat.railServers([{ id: "sp_1", name: "Film club", role: "owner", fileCount: 5 }], files);
-    expect(rail.map((s) => s.id)).toEqual(["sp_1", "other"]);
-    expect(cat.railServers([], [entry("a", "")]).map((s) => s.id)).toEqual([]);
+  it("one server's files; 'Other files' has those in none of your servers", () => {
+    const both = [{ id: "sp_1" }, { id: "sp_2" }];
+    expect(cat.filesOfServer(files, "sp_1", both).map((f) => f.fileId)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(cat.filesOfServer(files, cat.OTHER_FILES, both).map((f) => f.fileId)).toEqual(["o"]);
+    const sp1 = { id: "sp_1", name: "Film club", role: "owner" as const, fileCount: 5 };
+    // sp_2 isn't on the rail (left or removed): its file joins Other files
+    const rail = cat.railServers([sp1], files);
+    expect(rail.map((s) => [s.id, s.fileCount])).toEqual([["sp_1", 5], ["other", 2]]);
+    expect(cat.filesOfServer(files, cat.OTHER_FILES, [sp1]).map((f) => f.fileId)).toEqual(["x", "o"]);
+    expect(cat.railServers([sp1], [entry("a", "")]).map((s) => s.id)).toEqual(["sp_1"]);
+    expect(cat.railServers([], [entry("a", "")]).map((s) => s.id)).toEqual(["other"]);
   });
 
   it("a folder shows its subfolders, with file counts at any depth, and its own files", () => {
-    const sp1 = cat.filesOfServer(files, "sp_1");
+    const sp1 = cat.filesOfServer(files, "sp_1", [{ id: "sp_1" }]);
     const top = cat.folderView(sp1, "");
     expect(top.folders).toEqual([
       { name: "Movies", path: "Movies", count: 3 },

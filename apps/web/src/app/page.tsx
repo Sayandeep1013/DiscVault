@@ -69,7 +69,9 @@ export default function LibraryPage() {
         const sync = await fetch("/api/files/sync", { method: "POST" });
         if (sync.ok) setScanInfo(await sync.json() as { messagesScanned: number; manifestsFound: number; errors: number });
       }
-      void loadServers();
+      // In parallel with the files, but in place before them: otherwise every
+      // file would show under "Other files" until the servers arrive
+      const serversLoaded = loadServers().catch(() => {});
       const res = await fetch("/api/files");
       if (res.status === 404) { setNotConfigured(true); setLoading(false); return; }
       if (res.status === 503) {
@@ -79,12 +81,14 @@ export default function LibraryPage() {
         if (!retry.ok) throw new Error("Server temporarily unavailable. Please refresh.");
         const retryData = await retry.json() as { files: FileEntry[]; error?: string };
         if (retryData.error) throw new Error(retryData.error);
+        await serversLoaded;
         setFiles(retryData.files);
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { files: FileEntry[]; error?: string };
       if (data.error) throw new Error(data.error);
+      await serversLoaded;
       setFiles(data.files);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -97,7 +101,7 @@ export default function LibraryPage() {
 
   const rail = useMemo(() => railServers(servers, files), [servers, files]);
   const current = rail.find((s) => s.id === selected) ?? rail[0] ?? null;
-  const serverFiles = useMemo(() => (current ? filesOfServer(files, current.id) : files), [files, current]);
+  const serverFiles = useMemo(() => (current ? filesOfServer(files, current.id, servers) : files), [files, current, servers]);
   const view = useMemo(() => folderView(serverFiles, path), [serverFiles, path]);
   const searching = search.trim().length > 0;
   const shown = searching ? searchFiles(serverFiles, search) : view.files;
