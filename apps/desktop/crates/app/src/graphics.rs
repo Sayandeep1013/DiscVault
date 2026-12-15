@@ -181,15 +181,7 @@ mod tests {
         wgpu::AdapterInfo {
             name: name.to_owned(),
             vendor,
-            device: 0,
-            device_type,
-            device_pci_bus_id: String::new(),
-            driver: String::new(),
-            driver_info: String::new(),
-            backend,
-            subgroup_min_size: 0,
-            subgroup_max_size: 0,
-            transient_saves_memory: None,
+            ..wgpu::AdapterInfo::new(device_type, backend)
         }
     }
 
