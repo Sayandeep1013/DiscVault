@@ -177,6 +177,9 @@ pub struct Prefs {
     /// Movement off (positions jump, colours still fade briefly). Starts as
     /// Windows' "Animation effects" setting says.
     pub reduce_motion: bool,
+    /// Closing the window quits the app. Off: the window hides and DiscVault
+    /// keeps running in the system tray, so transfers carry on.
+    pub close_quits: bool,
 }
 
 impl Default for Prefs {
@@ -187,6 +190,7 @@ impl Default for Prefs {
             pieces_at_once: 2,
             keep_awake: true,
             reduce_motion: false,
+            close_quits: false,
         }
     }
 }
@@ -296,6 +300,7 @@ pub enum Action {
     SetPiecesAtOnce(u8),
     SetKeepAwake(bool),
     SetReduceMotion(bool),
+    SetCloseQuits(bool),
     ChooseDownloads,
     ChangeChannel,
     SignOut,

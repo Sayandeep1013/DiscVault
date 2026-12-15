@@ -24,7 +24,8 @@ DiscVault cuts each file into 9 MiB pieces, posts them to a channel you own, and
 
 - Sign in with Discord in your browser, pick your vault channel on Discord's own screen, then drag files in. No bot, no tokens.
 - Files go straight from your PC to Discord, with no size limit; DiscVault's server never carries them.
-- Pause, resume and cancel. An upload cut short (closed window, lost connection) carries on where it stopped.
+- Pause, resume and cancel. An upload or download cut short (quit, restart, lost connection) carries on where it stopped.
+- Closing the window keeps DiscVault running in the system tray, so a transfer isn't lost by accident. Quit it from the tray icon, or turn on "Quit DiscVault when the window closes" in Settings.
 - Two looks: Blueprint and Discord. Idle, it uses no CPU.
 - Installs per user without admin rights, shows up in Windows search, and updates itself from GitHub Releases.
 

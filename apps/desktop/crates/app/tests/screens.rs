@@ -384,6 +384,29 @@ fn switching_motion_off() {
 }
 
 #[test]
+fn closing_the_window_quits_switch() {
+    let label = "Quit DiscVault when the window closes";
+    let mut m = Model {
+        page: Page::Settings,
+        ..library()
+    };
+    assert!(
+        !m.prefs.close_quits,
+        "off unless asked: closing keeps DiscVault in the tray"
+    );
+    let actions = RefCell::new(Vec::new());
+    {
+        let mut h = harness(&mut m, &actions);
+        h.get_by_label(label).scroll_to_me();
+        h.run();
+        actions.borrow_mut().clear();
+        h.get_by_label(label).click();
+        h.run();
+    }
+    assert_eq!(actions.into_inner(), vec![Action::SetCloseQuits(true)]);
+}
+
+#[test]
 fn quit_while_uploading() {
     check("quit_prompt", || Model {
         page: Page::Transfers,

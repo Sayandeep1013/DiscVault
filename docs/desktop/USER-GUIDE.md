@@ -38,7 +38,21 @@ DiscVault-win-Setup.exe --installto "D:\Apps\DiscVault"
 | Pause, resume, cancel | **Transfers** page (the arrows button on the left) |
 | Find a file | The search box, or the type filters |
 
-Closing the window while an upload runs asks first. If you quit anyway, the upload carries on from where it stopped the next time you open DiscVault.
+### Closing the window
+
+Closing the window doesn't stop DiscVault. It keeps running as an icon in the system tray, by the clock (look under the **^** arrow if you don't see it), and uploads and downloads carry on. On that icon:
+
+- **Left click:** opens the window again. Opening DiscVault from the Start menu does the same; it never starts a second copy.
+- **Right click:** **Open DiscVault** or **Quit DiscVault**. Quitting while an upload runs asks first.
+
+Prefer the old way? Settings, **Quit DiscVault when the window closes**. Then closing the window while an upload runs asks first.
+
+### If DiscVault stops mid-transfer
+
+Nothing is lost: if you quit, the PC restarts or the power goes, everything comes back in **Transfers** the next time DiscVault starts.
+
+- **Uploads** carry on from the last piece Discord accepted.
+- **Downloads** carry on from the pieces already saved (in `name.part` next to where the file goes). Each saved piece is checked again first. Press **Resume**.
 
 ## Settings
 
@@ -49,13 +63,14 @@ Closing the window while an upload runs asks first. If you quit anyway, the uplo
 - **Pieces at once** (1 to 3): more is faster on a fast connection.
 - **Keep this PC awake during transfers.**
 - **Reduce motion.**
+- **Quit DiscVault when the window closes** (off: it stays in the system tray).
 - **Vault channel:** Change channel. Files you already stored stay downloadable.
 - **Sign out of this PC:** stops transfers and removes the sign-in from Windows Credential Manager.
 - **About:** your version, Check for updates.
 
 ## Updates
 
-DiscVault looks for a new version once a day when it starts. If there is one, it downloads it in the background and installs it the next time you open DiscVault. To install straight away: Settings, About, **Restart to update** (shown when no transfer is running).
+DiscVault looks for a new version once a day when it starts. If there is one, it downloads it in the background and installs it the next time DiscVault starts (after you quit it from the tray icon, or restart the PC). To install straight away: Settings, About, **Restart to update** (shown when no transfer is running).
 
 ## Uninstall
 
