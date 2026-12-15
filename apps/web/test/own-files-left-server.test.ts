@@ -95,7 +95,7 @@ describe("your files in a server you left or were removed from", () => {
   it("delete works there too, on the website and from the app", async () => {
     const web = await webDeleteRoute.DELETE(req("/api/files/f_kicked", "kicked", "DELETE"), p("f_kicked"));
     expect(web.status).toBe(200);
-    const app = await fileRoute.DELETE(req("/api/v2/files/f_left", "leaver", "DELETE"), p("f_left"));
+    const app = await fileRoute.DELETE(req("/api/v2/files/f_left", "leaver:desktop", "DELETE"), p("f_left"));
     expect(await app.json()).toEqual({ ok: true, removedBy: "server" }); // its vault is off, so the server removes the pieces
     await Promise.all(pending);
     expect(state.files.filter((f) => f.deleted).map((f) => f.id).sort()).toEqual(["f_kicked", "f_left"]);

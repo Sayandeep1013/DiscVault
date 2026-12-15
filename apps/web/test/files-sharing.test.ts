@@ -232,7 +232,7 @@ describe("DELETE: the server's owner may delete anyone's file", () => {
 
   it("the uploader deleting a file of their own current vault: the app removes the pieces, as before", async () => {
     state.vaults.find((v) => v.webhookId === "666")!.active = false;
-    const res = await fileRoute.DELETE(req("/api/v2/files/f_owner", "owner", { method: "DELETE" }), p("f_owner"));
+    const res = await fileRoute.DELETE(req("/api/v2/files/f_owner", "owner:desktop", { method: "DELETE" }), p("f_owner"));
     expect(await res.json()).toMatchObject({ ok: true, removedBy: "app" });
   });
 });
