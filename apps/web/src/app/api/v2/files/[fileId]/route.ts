@@ -11,8 +11,10 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 // Deletes a file its uploader, or its server's owner, asks for. It leaves every library at once. Pieces posted
-// by the app's current webhook are removed by the app (its saved queue survives
-// restarts), so their message ids are returned; the server removes the rest.
+// by the desktop app's current webhook are removed by the app (its saved queue
+// survives restarts), so their message ids are returned; the server removes the
+// rest. Any other session (website, CLI) never holds the webhook URL, so the
+// server removes the pieces for it, as /api/files/:id does.
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ fileId: string }> }) {
   const { fileId } = await params;
   const ctx = await getAuthContext(req);
@@ -39,7 +41,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ f
       : NextResponse.json({ error: DELETE_UNREACHABLE_MESSAGE }, { status: 502 });
   }
 
-  const vault = await getActiveWebhookVault(ctx.userId);
+  const vault = ctx.source === "desktop" ? await getActiveWebhookVault(ctx.userId) : null;
   await markFileDeleted(fileId);
   if (row.webhookId && row.webhookId === vault?.webhookId) {
     return NextResponse.json({ ok: true, removedBy: "app", messageIds: messagesOf(row).map((m) => m.messageId) });
