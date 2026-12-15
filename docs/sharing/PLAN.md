@@ -80,7 +80,16 @@ ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
 
 **Leaving** sets `status = 'left'` (not a deleted row, which the start-up backfill would bring back). A member who
 left comes back through an invite or by connecting a vault in that guild; a removed one never does. Leaving also
-turns off your webhook vaults in that guild.
+turns off your webhook vaults in that guild. Until they come back, uploads into that guild are refused with 403,
+through a webhook or a bot (the website's `/api/upload/chunk` and `/finalize` too).
+
+**Disconnecting a vault doesn't end membership** (D3, intended). Removing your bot or webhook vault in a guild
+leaves your member row as it is: you still see and download that server's files, and you can still be removed or
+leave. Membership ends only by leaving or being removed.
+
+**If the backfill fails** at start-up, the app still starts, and `db()` tries the backfill again (at most every
+30 seconds) until it succeeds. A server made in the meantime by connecting a vault (`ensureSpaceMember`) gets the
+same owner the backfill would give it: the user who connected first in that guild, not necessarily the caller.
 
 **The access rule, in one place.** `memberSpaceIds(userId)` returns the spaces with an active member row.
 Every listing, link, download and delete check uses it. `userHasGuild` becomes "an active member of the space
@@ -107,9 +116,9 @@ Existing routes keep working for the desktop app 0.1.2 (fields are only added).
 | `GET /servers/:id/invites` | owner | | `{ invites: Invite[] }`, live ones (not revoked or expired, uses left) |
 | `DELETE /servers/:id/invites/:hint` | owner | | `{ ok: true }`. Revokes live invites with that hint in that server |
 | `GET /invites/:code` | anyone (no auth) | | `{ server: { name, ownerName, memberCount, fileCount } }` or 404 "This invite is invalid or has expired" |
-| `POST /invites/:code/accept` | signed in | | `{ server: Server }`. 403 "You were removed from this server" if removed. Already a member: 200, and `uses` is not counted |
-| `GET /files` | signed in | | as today, plus each file gets `serverId`, `folder`, `uploader: { id, name } \| null`, `webhookId \| null`, `canEdit`. `postedBy: "this-vault"` now means "posted by any of your active vault webhooks" |
-| `POST /files` | signed in | as today, plus `guildId?` (which of your active vaults; default the newest) and `folder?` | as today. 403 if you were removed from that server |
+| `POST /invites/:code/accept` | signed in | | `{ server: Server }`. 403 "You were removed from this server" if removed. Already a member: 200, and `uses` is not counted. The join and the use are one statement: a use is counted only when the membership changes, so a double click or a refusal spends nothing |
+| `GET /files` | signed in | | as today, plus each file gets `serverId`, `folder`, `uploader: { id, name } \| null`, `webhookId \| null`, `canEdit`. `postedBy: "this-vault"` still means "posted by your newest active vault's webhook" (the 0.1.2 contract: 0.1.2 fetches every `this-vault` file through its one `webhookUrl`). Files from your other active vaults are `old-vault`. New clients match each file's `webhookId` against `GET /vault`'s `vaults[]` instead |
+| `POST /files` | signed in | as today, plus `guildId?` (which of your active vaults; default the newest) and `folder?` | as today. 403 if you were removed from that server, or left it |
 | `PATCH /files/:id` | uploader or server owner | `{ title?, folder? }` | `{ ok: true }` |
 | `DELETE /files/:id` | uploader **or server owner** | | as today. The server uses the uploader's webhook, which it holds |
 | `GET /vault` | signed in | | as today, plus `vaults: [{ guildId, channelId, webhookId, connectedAt, serverId, webhookUrl? }]`, one per guild where you have an active webhook. `webhookUrl` goes to desktop sessions only, as today |
@@ -130,7 +139,8 @@ signs you in with Discord (keeping the code through sign-in), accepts, and opens
 app you paste the link or the bare code into **Join a server**.
 
 **Pick the channel** (`saveWebhookVault`) turns off only your older webhook vaults **in the same guild**.
-Then it makes the space if missing (you become owner) and adds you as an active member, unless you were
+Then it makes the space if missing (its owner is whoever connected first in that guild: you, unless the
+backfill hasn't run yet) and adds you as an active member, unless you were
 removed: then the vault is saved, but uploads into that guild are refused with 403 (D7).
 
 ## 5. Speed (D10)
