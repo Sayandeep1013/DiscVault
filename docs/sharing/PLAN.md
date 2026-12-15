@@ -122,6 +122,7 @@ Existing routes keep working for the desktop app 0.1.2 (fields are only added).
 | `PATCH /files/:id` | uploader or server owner | `{ title?, folder? }` | `{ ok: true }` |
 | `DELETE /files/:id` | uploader **or server owner** | | as today. The server uses the uploader's webhook, which it holds |
 | `GET /vault` | signed in | | as today, plus `vaults: [{ guildId, channelId, webhookId, connectedAt, serverId, webhookUrl? }]`, one per guild where you have an active webhook. `webhookUrl` goes to desktop sessions only, as today |
+| `POST /webhooks/:webhookId/messages/delete` | the webhook's owner (any of your webhook vaults, active or not; also after leaving or being removed from its server) | `{ messageIds: string[] }`, 1 to 50 message ids | `{ deleted: string[], gone: string[], failed: string[] }`. Removes leftover pieces the app posted through that webhook and no longer has the URL for, one at a time through the stored token (which never leaves the server). `gone`: already deleted (10008). `failed`: Discord refused, or told the server to wait longer (the rest are not tried). 404 "Webhook not found" when it isn't yours; 400 for bad ids; 409 "That vault channel was disconnected in Discord, so its pieces can't be removed" when the webhook is gone (10015), with what was done before that |
 
 ```ts
 type Server = {

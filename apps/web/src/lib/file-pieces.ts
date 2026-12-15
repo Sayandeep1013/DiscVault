@@ -222,3 +222,55 @@ export async function deletePieces(row: FileRow, userId: string, via?: Reach): P
   );
   return { removed, total: targets.length, webhookGone };
 }
+
+/** Most messages one request to remove leftover pieces may name. */
+export const MAX_ORPHAN_DELETES = 50;
+
+/** What removing a list of messages through a webhook achieved. */
+export interface WebhookDeleteResult {
+  deleted: string[];
+  /** Already gone in Discord (10008 Unknown Message) */
+  gone: string[];
+  /** Not removed: Discord refused, failed, or told us to wait */
+  failed: string[];
+  /** The webhook itself is gone (10015, or a 404 that isn't 10008): the rest weren't tried */
+  webhookGone: boolean;
+}
+
+/**
+ * Removes messages a user's own webhook posted, one at a time (a webhook has
+ * its own small rate limit; webhookFetch waits out short 429s and goes through
+ * the relay). Stops when the webhook is gone, or when Discord turns the server
+ * away for longer (those left count as failed). Never throws; never logs the token.
+ */
+export async function deleteWebhookMessages(webhookId: string, token: string, messageIds: string[]): Promise<WebhookDeleteResult> {
+  const out: WebhookDeleteResult = { deleted: [], gone: [], failed: [], webhookGone: false };
+  for (const [i, id] of messageIds.entries()) {
+    let res: Response;
+    try {
+      res = await webhookFetch(webhookId, token, `/messages/${id}`, { method: "DELETE" });
+    } catch (err) {
+      if (err instanceof DiscordBusyError) {
+        out.failed.push(...messageIds.slice(i));
+        break;
+      }
+      console.error(`[orphans] webhook ${webhookId} message ${id}:`, redact(err instanceof Error ? err.message : String(err), token));
+      out.failed.push(id);
+      continue;
+    }
+    if (res.ok) {
+      out.deleted.push(id);
+      continue;
+    }
+    const answer = await webhookAnswer(res);
+    if (answer === "message-gone") out.gone.push(id);
+    else if (answer === "webhook-gone") {
+      out.webhookGone = true;
+      break;
+    } else {
+      console.error(`[orphans] webhook ${webhookId} message ${id}: Discord answered ${res.status}`);
+      out.failed.push(id);
+    }
+  }
+  return out;
+}
