@@ -224,6 +224,14 @@ async function db(): Promise<Pool> {
   return resilientPool(pool());
 }
 
+/** Closes the pool (tests, shutdown). The next call opens a new one and checks the schema again. */
+export async function closeDb(): Promise<void> {
+  const p = _pool;
+  _pool = null;
+  _ready = false;
+  if (p) await p.end();
+}
+
 /** How long to wait before trying a failed servers backfill again. */
 export const BACKFILL_RETRY_MS = 30_000;
 let _backfilled = false;
