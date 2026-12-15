@@ -1626,7 +1626,7 @@ fn dialogs(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
 /// with Escape or a click outside it.
 fn modal(ui: &mut Ui, name: &str, width: f32, add: impl FnOnce(&mut Ui) -> bool) -> bool {
     let mut open = true;
-    let shown = Modal::new(Id::new(("dialog", name))).show(ui.ctx(), |ui| {
+    let shown = Modal::new(Id::unique(("dialog", name))).show(ui.ctx(), |ui| {
         ui.set_width(width);
         open = add(ui);
     });

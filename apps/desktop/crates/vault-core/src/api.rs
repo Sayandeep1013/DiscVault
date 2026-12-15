@@ -112,7 +112,7 @@ impl VaultState {
 
 /// The vault to upload into a Discord server with: one per guild.
 pub fn vault_for_guild<'a>(vaults: &'a [VaultInfo], guild_id: &str) -> Option<&'a VaultInfo> {
-    vaults.iter().find(|v| v.guild_id == guild_id)
+    vaults.iter().find(|v| v.guild_id == guild_id && v.webhook.is_some())
 }
 
 /// The webhook the app can fetch a file's pieces with itself: the file's
@@ -272,12 +272,12 @@ pub fn invite_code(input: &str) -> Option<String> {
     ok.then(|| code.to_owned())
 }
 
-/// A folder path as the server keeps it (plan section 3): trimmed, split on
-/// `/` with empty parts dropped, each part 1-64 characters, no control
+/// A folder path as the server keeps it (plan section 3): split on `/`, each
+/// part trimmed and empty parts dropped, each part 1-64 characters, no control
 /// characters, not `.` or `..`; at most 255 characters. `""` is the top level.
 pub fn clean_folder(input: &str) -> Result<String, String> {
     let mut parts = Vec::new();
-    for part in input.trim().split('/') {
+    for part in input.trim().split('/').map(str::trim) {
         if part.is_empty() {
             continue;
         }
@@ -866,6 +866,8 @@ mod tests {
     fn folders_follow_the_servers_rule() {
         assert_eq!(clean_folder("").unwrap(), "");
         assert_eq!(clean_folder("  /Movies//2024/ ").unwrap(), "Movies/2024");
+        assert_eq!(clean_folder("Movies / 2024").unwrap(), "Movies/2024");
+        assert_eq!(clean_folder(" / ").unwrap(), "");
         assert_eq!(clean_folder("旅行/写真").unwrap(), "旅行/写真");
         assert!(clean_folder("a/../b").is_err());
         assert!(clean_folder(".").is_err());

@@ -1077,20 +1077,23 @@ impl Hands {
     // ------------------------------------------------------------ deletes
 
     async fn delete(self: &Arc<Self>, id: String) {
-        let (file, session, newest) = {
+        let (file, session, newest, me) = {
             let st = self.state();
             (
                 st.library.iter().find(|f| f.manifest.file_id == id).cloned(),
                 st.session.clone(),
                 st.vault.as_ref().map(|v| v.webhook_id.clone()),
+                st.user_id.clone(),
             )
         };
         let (Some(file), Some(session)) = (file, session) else {
             return;
         };
         let name = file.manifest.title.clone();
-        // the webhook that posted it; an older server only knows the newest vault
-        let hook_id = file.webhook_id.clone().or(newest);
+        // the server leaves the pieces to the app only for files from the
+        // newest vault (an older server knows no other); a file another
+        // webhook posted is never deleted through this one
+        let hook_id = newest.filter(|n| file.webhook_id.as_ref().is_none_or(|w| w == n));
         // its pieces are about to go: a download of it can't finish
         self.cancel(format!("down:{id}")).await;
         match self.api.delete_file(&session, &id).await {
@@ -1100,7 +1103,7 @@ impl Hands {
                     st.library.retain(|f| f.manifest.file_id != id);
                     st.library.clone()
                 };
-                self.send(Event::Files(rows(&files)));
+                self.send(Event::Files(rows(&files, me.as_deref())));
                 match (removal, hook_id) {
                     (Removal::ByApp(message_ids), Some(webhook_id)) if !message_ids.is_empty() => {
                         let pending = PendingDelete {
