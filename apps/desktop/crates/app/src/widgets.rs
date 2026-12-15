@@ -1,5 +1,5 @@
-//! Painted pieces both looks share: buttons, grid paper, dimension lines,
-//! progress lines, the vault drawing and the rail icons.
+//! Painted pieces every look shares: buttons, switches, paper, dimension
+//! lines, progress lines, corner brackets, the vault drawing and the icons.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use eframe::egui::{
 
 use crate::{
     motion,
-    skin::{Palette, Skin},
+    skin::{Palette, Paper, Skin},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,12 +41,17 @@ pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Opt
     let hot = enabled && (response.hovered() || response.has_focus());
     // (rest, hovered) fill, stroke, label colour
     let (rest, lit, stroke, ink) = match (p.skin, tone) {
-        (Skin::Blueprint, Tone::Primary) => (p.accent, p.muted, Stroke::NONE, p.on_accent),
-        (Skin::Blueprint, Tone::Quiet) => (Color32::TRANSPARENT, p.hover, Stroke::new(1.5, p.line_strong), p.text),
-        (Skin::Blueprint, Tone::Danger) => (Color32::TRANSPARENT, p.hover, Stroke::new(1.5, p.danger), p.danger),
-        (Skin::Discord, Tone::Primary) => (p.accent, darken(p.accent, 0.12), Stroke::NONE, p.on_accent),
+        (_, Tone::Primary) => (p.accent, p.accent_lit, Stroke::NONE, p.on_accent),
+        (Skin::Blueprint | Skin::Midnight, Tone::Quiet) => {
+            (Color32::TRANSPARENT, p.hover, Stroke::new(1.5, p.line_strong), p.text)
+        }
+        (Skin::Blueprint | Skin::Midnight, Tone::Danger) => {
+            (Color32::TRANSPARENT, p.hover, Stroke::new(1.5, p.danger), p.danger)
+        }
         (Skin::Discord, Tone::Quiet) => (p.hover, p.line_strong, Stroke::NONE, p.text),
-        (Skin::Discord, Tone::Danger) => (p.danger, darken(p.danger, 0.12), Stroke::NONE, Color32::WHITE),
+        // Windows 11's standard button: a faint fill with a hairline edge
+        (Skin::Graphite, Tone::Quiet) => (p.raised, p.hover, Stroke::new(1.0, p.line), p.text),
+        (Skin::Discord | Skin::Graphite, Tone::Danger) => (p.danger, darken(p.danger, 0.12), Stroke::NONE, p.on_danger),
     };
     let lift = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
     let pressed = enabled && response.is_pointer_button_down_on();
@@ -77,8 +82,8 @@ pub fn button_sized(ui: &mut Ui, p: &Palette, text: &str, tone: Tone, width: Opt
     response
 }
 
-/// An on/off switch and its label, as in Discord's settings; the whole row is
-/// clickable. The knob slides across and the track's colour fades.
+/// An on/off switch and its label; the whole row is clickable. The knob slides
+/// across and the track's colour fades.
 pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> Response {
     let galley = ui
         .painter()
@@ -109,13 +114,13 @@ pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> Response 
     );
     let painter = ui.painter();
     match p.skin {
-        Skin::Blueprint => {
+        Skin::Blueprint | Skin::Midnight => {
             // drawn in ink: an outlined track, filled in when on
-            let edge = Stroke::new(1.5, motion::mix(p.line_strong, p.text, lit));
+            let edge = Stroke::new(1.5, motion::mix(p.line_strong, p.accent, lit.max(colour)));
             painter.rect(
                 t,
                 round,
-                motion::mix(Color32::TRANSPARENT, p.text, colour),
+                motion::mix(Color32::TRANSPARENT, p.accent, colour),
                 edge,
                 StrokeKind::Inside,
             );
@@ -125,6 +130,16 @@ pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, label: &str) -> Response 
             let off = motion::mix(darken(p.muted, 0.35), darken(p.muted, 0.2), lit);
             painter.rect_filled(t, round, motion::mix(off, p.ok, colour));
             painter.circle_filled(knob, 9.0, Color32::WHITE);
+        }
+        Skin::Graphite => {
+            // Windows 11's toggle: outlined with a small grey knob when off,
+            // filled with the accent and a larger light knob when on
+            let off_edge = motion::mix(p.muted, p.text, lit);
+            let edge = Stroke::new(1.0, motion::mix(off_edge, p.accent, colour));
+            let fill = motion::mix(Color32::TRANSPARENT, motion::mix(p.accent, p.accent_lit, lit), colour);
+            painter.rect(t, round, fill, edge, StrokeKind::Inside);
+            let size = motion::lerp(5.5, 7.0, colour) + lit * 0.5;
+            painter.circle_filled(knob, size, motion::mix(off_edge, p.on_accent, colour));
         }
     }
     if focus > 0.0 {
@@ -152,11 +167,49 @@ fn darken(c: Color32, by: f32) -> Color32 {
     )
 }
 
-/// Blueprint grid paper: a fine grid with a stronger line every fifth.
+/// The look's paper behind the main area: Blueprint's grid or Midnight's dots.
 pub fn grid_paper(painter: &Painter, rect: Rect, p: &Palette) {
-    if !p.grid {
-        return;
+    match p.paper {
+        Paper::Plain => {}
+        Paper::Lines => line_grid(painter, rect, p),
+        Paper::Dots => dot_grid(painter, rect, p),
     }
+}
+
+/// A dot every 28 px, as on the first website (small squares: cheaper to draw
+/// than circles and the same at this size).
+fn dot_grid(painter: &Painter, rect: Rect, p: &Palette) {
+    let step = 28.0;
+    let dot = p.line.gamma_multiply(0.75);
+    let mut y = rect.top() + step / 2.0;
+    while y <= rect.bottom() {
+        let mut x = rect.left() + step / 2.0;
+        while x <= rect.right() {
+            painter.rect_filled(
+                Rect::from_center_size(pos2(x, y), vec2(2.0, 2.0)),
+                CornerRadius::ZERO,
+                dot,
+            );
+            x += step;
+        }
+        y += step;
+    }
+}
+
+/// Corner brackets on two opposite corners, as the first website marked its
+/// panels.
+pub fn brackets(painter: &Painter, rect: Rect, color: Color32) {
+    let s = Stroke::new(2.0, color);
+    let arm = 12.0;
+    let (a, b) = (rect.left_top(), rect.right_bottom());
+    painter.line_segment([a, a + vec2(arm, 0.0)], s);
+    painter.line_segment([a, a + vec2(0.0, arm)], s);
+    painter.line_segment([b, b - vec2(arm, 0.0)], s);
+    painter.line_segment([b, b - vec2(0.0, arm)], s);
+}
+
+/// Blueprint grid paper: a fine grid with a stronger line every fifth.
+fn line_grid(painter: &Painter, rect: Rect, p: &Palette) {
     let fine = Stroke::new(1.0, p.line_strong.gamma_multiply(0.06));
     let major = Stroke::new(1.0, p.line_strong.gamma_multiply(0.13));
     let step = 16.0;
@@ -208,7 +261,7 @@ pub fn dimension_line(painter: &Painter, x0: f32, x1: f32, y: f32, label: &str, 
 
 /// A thin progress line.
 pub fn progress_line(painter: &Painter, rect: Rect, fraction: f32, color: Color32, p: &Palette) {
-    let track = if p.grid {
+    let track = if p.drafting() {
         p.line_strong.gamma_multiply(0.2)
     } else {
         p.line_strong
@@ -223,83 +276,80 @@ pub fn progress_line(painter: &Painter, rect: Rect, fraction: f32, color: Color3
 }
 
 /// The vault drawing on the welcome screen: a safe door in elevation, drawn
-/// with outlines, centre marks and two dimension lines in Blueprint; a flat
-/// rounded vault with a dial in Discord.
+/// with outlines, centre marks and two dimension lines in the drafting looks;
+/// a flat rounded vault with a dial in the others.
 pub fn vault_drawing(painter: &Painter, center: Pos2, size: f32, p: &Palette) {
     let half = size / 2.0;
     let body = Rect::from_center_size(center, vec2(size, size * 0.86));
     let ink = p.line_strong;
-    match p.skin {
-        Skin::Blueprint => {
-            let thick = Stroke::new(2.0, ink);
-            let thin = Stroke::new(1.0, ink.gamma_multiply(0.7));
-            painter.rect_stroke(body, CornerRadius::same(3), thick, StrokeKind::Middle);
-            painter.rect_stroke(body.shrink(10.0), CornerRadius::same(2), thin, StrokeKind::Middle);
-            let dial = body.center();
-            let r = size * 0.2;
-            painter.circle_stroke(dial, r, thick);
-            painter.circle_stroke(dial, r * 0.55, thin);
-            for k in 0..12u32 {
-                let a = k as f32 * std::f32::consts::TAU / 12.0;
-                let dir = vec2(a.cos(), a.sin());
-                painter.line_segment(
-                    [
-                        dial + dir * r,
-                        dial + dir * (r + if k.is_multiple_of(3) { 9.0 } else { 5.0 }),
-                    ],
-                    thin,
-                );
-            }
-            // centre mark
-            let dash = Stroke::new(1.0, ink.gamma_multiply(0.45));
-            painter.hline((body.left() - 14.0)..=(body.right() + 14.0), dial.y, dash);
-            painter.vline(dial.x, (body.top() - 14.0)..=(body.bottom() + 14.0), dash);
-            // hinges and handle
-            for y in [body.top() + body.height() * 0.22, body.bottom() - body.height() * 0.22] {
-                let hinge = Rect::from_center_size(pos2(body.left() - 3.0, y), vec2(6.0, 18.0));
-                painter.rect_stroke(hinge, CornerRadius::ZERO, thin, StrokeKind::Middle);
-            }
-            let handle = Rect::from_center_size(pos2(body.right() - 22.0, dial.y), vec2(8.0, 34.0));
-            painter.rect_stroke(handle, CornerRadius::same(4), thin, StrokeKind::Middle);
-            // dimension lines: width under, height to the right
-            let font = p.mono(11.0);
-            dimension_line(
-                painter,
-                body.left(),
-                body.right(),
-                body.bottom() + 26.0,
-                "9 MiB per piece",
-                font.clone(),
-                p,
-            );
-            let x = body.right() + 30.0;
-            let stroke = Stroke::new(1.0, ink.gamma_multiply(0.85));
-            painter.vline(x, body.y_range(), stroke);
-            for y in [body.top(), body.bottom()] {
-                painter.hline((x - 6.0)..=(x + 6.0), y, stroke);
-            }
-            painter.text(pos2(x + 8.0, dial.y), Align2::LEFT_CENTER, "any size", font, p.text);
+    if !p.drafting() {
+        painter.rect_filled(body, CornerRadius::same(18), p.raised);
+        painter.rect_stroke(
+            body,
+            CornerRadius::same(18),
+            Stroke::new(1.0, p.line_strong),
+            StrokeKind::Inside,
+        );
+        let dial = body.center();
+        painter.circle_filled(dial, half * 0.42, p.accent);
+        painter.circle_filled(dial, half * 0.16, p.raised);
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::TAU / 8.0;
+            let dir = vec2(a.cos(), a.sin());
+            painter.circle_filled(dial + dir * half * 0.29, 3.0, p.on_accent.gamma_multiply(0.8));
         }
-        Skin::Discord => {
-            painter.rect_filled(body, CornerRadius::same(18), p.raised);
-            painter.rect_stroke(
-                body,
-                CornerRadius::same(18),
-                Stroke::new(1.0, p.line_strong),
-                StrokeKind::Inside,
-            );
-            let dial = body.center();
-            painter.circle_filled(dial, half * 0.42, p.accent);
-            painter.circle_filled(dial, half * 0.16, p.raised);
-            for k in 0..8 {
-                let a = k as f32 * std::f32::consts::TAU / 8.0;
-                let dir = vec2(a.cos(), a.sin());
-                painter.circle_filled(dial + dir * half * 0.29, 3.0, p.on_accent.gamma_multiply(0.8));
-            }
-            let handle = Rect::from_center_size(pos2(body.right() - 20.0, dial.y), vec2(8.0, 30.0));
-            painter.rect_filled(handle, CornerRadius::same(4), p.line_strong);
-        }
+        let handle = Rect::from_center_size(pos2(body.right() - 20.0, dial.y), vec2(8.0, 30.0));
+        painter.rect_filled(handle, CornerRadius::same(4), p.line_strong);
+        return;
     }
+    let thick = Stroke::new(2.0, ink);
+    let thin = Stroke::new(1.0, ink.gamma_multiply(0.7));
+    painter.rect_stroke(body, CornerRadius::same(3), thick, StrokeKind::Middle);
+    painter.rect_stroke(body.shrink(10.0), CornerRadius::same(2), thin, StrokeKind::Middle);
+    let dial = body.center();
+    let r = size * 0.2;
+    painter.circle_stroke(dial, r, thick);
+    painter.circle_stroke(dial, r * 0.55, thin);
+    for k in 0..12u32 {
+        let a = k as f32 * std::f32::consts::TAU / 12.0;
+        let dir = vec2(a.cos(), a.sin());
+        painter.line_segment(
+            [
+                dial + dir * r,
+                dial + dir * (r + if k.is_multiple_of(3) { 9.0 } else { 5.0 }),
+            ],
+            thin,
+        );
+    }
+    // centre mark
+    let dash = Stroke::new(1.0, ink.gamma_multiply(0.45));
+    painter.hline((body.left() - 14.0)..=(body.right() + 14.0), dial.y, dash);
+    painter.vline(dial.x, (body.top() - 14.0)..=(body.bottom() + 14.0), dash);
+    // hinges and handle
+    for y in [body.top() + body.height() * 0.22, body.bottom() - body.height() * 0.22] {
+        let hinge = Rect::from_center_size(pos2(body.left() - 3.0, y), vec2(6.0, 18.0));
+        painter.rect_stroke(hinge, CornerRadius::ZERO, thin, StrokeKind::Middle);
+    }
+    let handle = Rect::from_center_size(pos2(body.right() - 22.0, dial.y), vec2(8.0, 34.0));
+    painter.rect_stroke(handle, CornerRadius::same(4), thin, StrokeKind::Middle);
+    // dimension lines: width under, height to the right
+    let font = p.mono(11.0);
+    dimension_line(
+        painter,
+        body.left(),
+        body.right(),
+        body.bottom() + 26.0,
+        "9 MiB per piece",
+        font.clone(),
+        p,
+    );
+    let x = body.right() + 30.0;
+    let stroke = Stroke::new(1.0, ink.gamma_multiply(0.85));
+    painter.vline(x, body.y_range(), stroke);
+    for y in [body.top(), body.bottom()] {
+        painter.hline((x - 6.0)..=(x + 6.0), y, stroke);
+    }
+    painter.text(pos2(x + 8.0, dial.y), Align2::LEFT_CENTER, "any size", font, p.text);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

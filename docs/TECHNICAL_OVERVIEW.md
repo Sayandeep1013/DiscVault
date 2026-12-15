@@ -461,7 +461,7 @@ apps/desktop/crates/
   vault-core/   no UI: manifest (same JSON as packages/core), piece names, SHA-256,
                 a webhook client that redacts its token and follows Discord's rate limits,
                 the API client, and the upload / download / delete engines
-  app/          eframe app: screens, two looks (Blueprint and Discord), settings,
+  app/          eframe app: screens, four looks (Graphite, Blueprint, Midnight, Discord), settings,
                 Windows Credential Manager, keep-awake, updates
 ```
 
