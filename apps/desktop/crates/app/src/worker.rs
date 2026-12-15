@@ -434,7 +434,11 @@ impl Hands {
                 username: cache.username.clone(),
                 vault: cache.vault.clone(),
             })));
-            self.send(Event::Servers(tiles(cache.servers.as_deref(), cache.vault.is_some())));
+            self.send(Event::Servers(tiles(
+                cache.servers.as_deref(),
+                &cache.files,
+                cache.vault.is_some(),
+            )));
             self.send(Event::Files(rows(&cache.files, None)));
             let mut st = self.state();
             st.username = cache.username;
@@ -678,7 +682,7 @@ impl Hands {
             },
         );
         self.send(Event::Account(Some(account)));
-        self.send(Event::Servers(tiles(servers.as_deref(), has_vault)));
+        self.send(Event::Servers(tiles(servers.as_deref(), &files, has_vault)));
         self.send(Event::Files(rows(&files, Some(&me.user_id))));
         self.status(Status::Quiet);
         // never interrupt a browser wait for the channel
@@ -1770,20 +1774,36 @@ pub fn rows(files: &[LibraryFile], me: Option<&str>) -> Vec<FileRow> {
 }
 
 /// The rail's servers. `None` (no shared servers on this DiscVault server):
-/// one implicit server holding the whole library.
-pub fn tiles(servers: Option<&[Server]>, can_upload: bool) -> Vec<ServerTile> {
+/// one implicit server holding the whole library. With shared servers, your
+/// older files whose Discord server has no DiscVault server yet sit under
+/// "Other files", as on the website.
+pub fn tiles(servers: Option<&[Server]>, files: &[LibraryFile], can_upload: bool) -> Vec<ServerTile> {
     match servers {
-        Some(list) => list
-            .iter()
-            .map(|s| ServerTile {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                owner: s.role == Role::Owner,
-                can_upload: s.can_upload,
-                members: s.member_count,
-                implicit: false,
-            })
-            .collect(),
+        Some(list) => {
+            let mut out: Vec<ServerTile> = list
+                .iter()
+                .map(|s| ServerTile {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    owner: s.role == Role::Owner,
+                    can_upload: s.can_upload,
+                    members: s.member_count,
+                    implicit: false,
+                })
+                .collect();
+            if files.iter().any(|f| f.server_id.is_none()) {
+                out.push(ServerTile {
+                    id: String::new(),
+                    name: "Other files".to_owned(),
+                    owner: true,
+                    // an upload goes into a real server
+                    can_upload: false,
+                    members: 1,
+                    implicit: true,
+                });
+            }
+            out
+        }
         None => vec![ServerTile {
             id: String::new(),
             name: "Your files".to_owned(),
@@ -1915,7 +1935,7 @@ mod tests {
 
     #[test]
     fn without_shared_servers_the_library_is_one_server() {
-        let one = tiles(None, true);
+        let one = tiles(None, &[], true);
         assert_eq!(one.len(), 1);
         assert!(one[0].implicit && one[0].owner && one[0].can_upload);
         assert_eq!(one[0].id, "", "the id files without a server have");
@@ -1929,12 +1949,25 @@ mod tests {
             file_count: 40,
             total_bytes: 5,
         };
-        let list = tiles(Some(&[server]), true);
+        let list = tiles(Some(std::slice::from_ref(&server)), &[], true);
         assert_eq!(
             (list[0].owner, list[0].can_upload, list[0].implicit, list[0].members),
             (false, false, false, 9)
         );
-        assert!(tiles(Some(&[]), true).is_empty());
+        assert!(tiles(Some(&[]), &[], true).is_empty());
+        // older files of yours outside any shared server: "Other files"
+        let old = entry("o", "old.zip", 5, PostedBy::OldVault, true, "2026-11-02T09:00:00Z");
+        let list = tiles(Some(&[server]), &[old], true);
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            (
+                list[1].id.as_str(),
+                list[1].name.as_str(),
+                list[1].implicit,
+                list[1].can_upload
+            ),
+            ("", "Other files", true, false)
+        );
     }
 
     #[test]

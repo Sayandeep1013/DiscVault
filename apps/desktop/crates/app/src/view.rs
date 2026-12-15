@@ -936,7 +936,10 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
     // a shared server shows its name; without shared servers it is the Library
     let server = m.current_server().cloned();
     let shared = server.as_ref().filter(|s| !s.implicit);
-    let title = shared.map(|s| s.name.clone()).unwrap_or_else(|| "Library".to_owned());
+    let title = match &server {
+        Some(s) if m.uses_servers() => s.name.clone(),
+        _ => "Library".to_owned(),
+    };
     let can_upload = shared.is_none_or(|s| s.can_upload);
     ui.horizontal(|ui| {
         page_title(ui, p, &title);
