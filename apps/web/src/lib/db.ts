@@ -537,7 +537,7 @@ export async function botConfigForGuild(guildId: string, uploaderId: string | nu
   const { rows } = await (await db()).query(
     `SELECT b.* FROM bot_configs b
      WHERE b.guild_id = $1 AND b.kind = 'bot'
-       AND (b.user_id = $2 OR ${activeMemberOfGuild("$1", "b.user_id")})
+       AND (b.user_id = $2 OR ${activeMemberOfGuild("b.user_id", "$1")})
      ORDER BY (b.user_id = $2) DESC, b.created_at ASC
      LIMIT 1`,
     [guildId, uploaderId ?? ""]
