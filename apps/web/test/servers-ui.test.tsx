@@ -124,7 +124,7 @@ describe("W1 the server rail and catalogue", () => {
     expect(html).toContain('href="/servers/sp_1"');
     expect(html).toContain("Server settings");
     const member = renderToStaticMarkup(
-      <ServerHeader server={{ id: "sp_2", name: "music", role: "member", fileCount: 0, canUpload: false }} settingsHref="/servers/sp_2" />
+      <ServerHeader server={{ id: "sp_2", name: "music", role: "member", fileCount: 0, canUpload: false, canUploadFromWeb: false }} settingsHref="/servers/sp_2" />
     );
     expect(member).toContain(">Members<");
     expect(member).toContain("you can download from it");

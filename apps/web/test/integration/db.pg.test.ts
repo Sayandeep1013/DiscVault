@@ -163,8 +163,8 @@ describe.skipIf(!LOCAL)("shared servers on a real Postgres", () => {
 
   it("servers and previews read back through the real queries", async () => {
     const [server] = await db.listServers("alice");
-    expect(server).toMatchObject({ guildId: "G1", name: "Film Club", role: "owner", canUpload: false, memberCount: 2, fileCount: 3, totalBytes: 3000 });
-    expect(await db.getServer("carol", await spaceOf("G2"))).toMatchObject({ role: "owner", canUpload: true, fileCount: 1 });
+    expect(server).toMatchObject({ guildId: "G1", name: "Film Club", role: "owner", canUpload: false, canUploadFromWeb: true, memberCount: 2, fileCount: 3, totalBytes: 3000 });
+    expect(await db.getServer("carol", await spaceOf("G2"))).toMatchObject({ role: "owner", canUpload: true, canUploadFromWeb: true, fileCount: 1 });
     expect(await db.getServer("dave", await spaceOf("G1"))).toBeNull();
     expect(await db.getGuildMembership("dave", "G1")).toEqual({ spaceId: await spaceOf("G1"), role: null, status: null });
     expect(await db.getGuildMembership("dave", "G9")).toBeNull();

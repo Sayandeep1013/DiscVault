@@ -26,7 +26,45 @@ export interface RailServer {
   fileCount: number;
   totalBytes?: number;
   memberCount?: number;
+  guildId?: string;
+  /** An active webhook vault of yours there (the desktop app's uploads; 100 MB cap on the website) */
   canUpload?: boolean;
+  /** The website can upload here: a webhook vault or a bot of yours */
+  canUploadFromWeb?: boolean;
+}
+
+/** A server the website can upload into, for the upload window. */
+export interface UploadTargetServer {
+  id: string;
+  guildId: string;
+  name: string;
+  /** Uploads go through the webhook vault (100 MB per file) rather than a bot */
+  viaWebhook: boolean;
+}
+
+/** The servers the website can upload into, in rail order. */
+export function uploadTargets(servers: RailServer[]): UploadTargetServer[] {
+  return servers
+    .filter((s) => s.id !== OTHER_FILES && s.canUploadFromWeb === true && !!s.guildId)
+    .map((s) => ({ id: s.id, guildId: s.guildId!, name: s.name, viaWebhook: s.canUpload === true }));
+}
+
+/**
+ * Where the upload window starts: the open server when it takes uploads, else
+ * the only one that does. Null when it must be picked (several, and the open
+ * one is "Other files"), or there is none.
+ */
+export function defaultUploadTarget(targets: UploadTargetServer[], selectedId: string | null): UploadTargetServer | null {
+  return targets.find((t) => t.id === selectedId) ?? (targets.length === 1 ? targets[0]! : null);
+}
+
+/** Shown instead of the drop zone when the open server takes no uploads from you. */
+export const NO_UPLOAD_HERE_MESSAGE =
+  "You can download from this server. To upload, connect a channel in its Discord server (Settings → Change channel).";
+
+/** The open server is a real one where the website can't upload: the window says why instead. */
+export function uploadBlocked(selected: RailServer | null): boolean {
+  return !!selected && selected.id !== OTHER_FILES && selected.canUploadFromWeb === false;
 }
 
 /** A file that belongs under "Other files": no server, or a server that isn't on your rail. */

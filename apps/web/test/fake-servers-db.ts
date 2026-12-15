@@ -58,6 +58,9 @@ function serverFor(userId: string, s: FakeState["spaces"][number]) {
     id: s.id, guildId: s.guildId, name: s.name,
     role: s.ownerId === userId ? ("owner" as const) : ("member" as const),
     canUpload: state.vaults.some((v) => v.userId === userId && v.guildId === s.guildId && v.active),
+    canUploadFromWeb:
+      state.vaults.some((v) => v.userId === userId && v.guildId === s.guildId && v.active) ||
+      state.bots.some((b) => b.userId === userId && b.guildId === s.guildId),
     memberCount: state.members.filter((m) => m.spaceId === s.id && m.status === "active").length,
     fileCount: files.length,
     totalBytes: files.reduce((n, f) => n + f.manifest.size, 0),

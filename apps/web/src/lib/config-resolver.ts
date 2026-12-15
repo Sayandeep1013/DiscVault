@@ -1,6 +1,8 @@
 import type { NextRequest } from "next/server";
 import { getAuthContext } from "./auth";
-import { botConfigToDiscVaultConfig, getActiveWebhookVault, getAllBotConfigs, getWebhookToken, type WebhookVault } from "./db";
+import {
+  botConfigToDiscVaultConfig, getActiveWebhookVault, getAllBotConfigs, getWebhookToken, listActiveWebhookVaults, type WebhookVault,
+} from "./db";
 import type { DiscVaultConfig } from "./config";
 
 export interface ResolvedConfig {
@@ -35,21 +37,52 @@ export async function resolveConfig(
 }
 
 /**
- * Where a website upload goes. A bot server when the user has one (no size cap,
- * as before); otherwise their webhook vault, relayed by this server. The
- * webhook token stays on the server: it is never sent to the browser.
+ * Where a website upload goes. With a guildId (the server the person picked):
+ * their active webhook vault in that guild, else their bot there. Without one
+ * (the CLI, older pages): a bot server when the user has one (no size cap, as
+ * before), otherwise their newest webhook vault. Webhook uploads are relayed by
+ * this server; the token is never sent to the browser.
  */
 export type WebhookUploadTarget = { kind: "webhook"; vault: WebhookVault; token: string; userId: string };
 export type UploadTarget = { kind: "bot"; config: DiscVaultConfig; userId: string } | WebhookUploadTarget;
+/** A guildId was asked for, and the user has neither a vault nor a bot there. */
+export type NoUploadTarget = { kind: "none"; guildId: string; userId: string };
+
+export const CANT_UPLOAD_HERE_MESSAGE = "You can't upload into this server";
+
+/** The guildId a website upload names (x-guild-id, or guildId in the body): undefined when none, null when malformed. */
+export function uploadGuildId(value: unknown): string | undefined | null {
+  if (value === undefined || value === null || value === "") return undefined;
+  return typeof value === "string" && /^\d{1,25}$/.test(value) ? value : null;
+}
+
+/** The guild an upload goes into (for the D7 membership check). */
+export function targetGuildId(t: UploadTarget | NoUploadTarget): string {
+  return t.kind === "bot" ? t.config.guildId : t.kind === "webhook" ? t.vault.guildId : t.guildId;
+}
 
 /** Which upload path a user's website uploads take, from what they have. */
 export function uploadKind(hasBot: boolean, hasWebhookVault: boolean): "bot" | "webhook" | null {
   return hasBot ? "bot" : hasWebhookVault ? "webhook" : null;
 }
 
-export async function resolveUploadTarget(req: NextRequest): Promise<UploadTarget | null> {
+export async function resolveUploadTarget(req: NextRequest, guildId?: string): Promise<UploadTarget | NoUploadTarget | null> {
   const ctx = await getAuthContext(req);
   if (!ctx) return null;
+  if (guildId !== undefined) {
+    const vault = (await listActiveWebhookVaults(ctx.userId)).find((v) => v.guildId === guildId);
+    const token = vault ? await getWebhookToken(ctx.userId, vault.webhookId) : null;
+    if (vault && token) return { kind: "webhook", vault, token, userId: ctx.userId };
+    const bot = (await getAllBotConfigs(ctx.userId)).find((c) => c.guildId === guildId);
+    if (bot) {
+      try {
+        return { kind: "bot", config: await botConfigToDiscVaultConfig(bot), userId: ctx.userId };
+      } catch {
+        return null; // token decryption failed
+      }
+    }
+    return { kind: "none", guildId, userId: ctx.userId };
+  }
   if (ctx.botConfig) {
     try {
       return { kind: "bot", config: await botConfigToDiscVaultConfig(ctx.botConfig), userId: ctx.userId };

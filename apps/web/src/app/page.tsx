@@ -9,7 +9,7 @@ import UploadModal from "@/components/UploadModal";
 import {
   Breadcrumb, FolderGrid, JoinServerPanel, MoveRenameDialog, ServerHeader, ServerRail, type RailServer,
 } from "@/components/Servers";
-import { OTHER_FILES, allFolders, filesOfServer, folderView, inviteCodeFrom, railServers, searchFiles } from "@/lib/catalogue";
+import { OTHER_FILES, allFolders, filesOfServer, folderView, inviteCodeFrom, railServers, searchFiles, uploadTargets } from "@/lib/catalogue";
 
 const quietButton =
   "lettering px-3 py-1.5 text-sm border border-blueprint-border text-blueprint-cyanDim hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors";
@@ -251,12 +251,12 @@ export default function LibraryPage() {
             <div className="blueprint-panel p-10 max-w-xl mx-auto text-center">
               <h2 className="lettering text-2xl font-semibold text-blueprint-cyan mb-2">Nothing here yet</h2>
               <p className="text-blueprint-muted text-sm mb-6">
-                {current?.canUpload === false
+                {current?.canUploadFromWeb === false
                   ? "Nobody has added a file to this server yet. When they do, it shows up here."
                   : "Upload a file and it is split into pieces and kept in your Discord server. Files of any size work."}
               </p>
               <div className="flex gap-3 justify-center">
-                {current?.canUpload !== false && (
+                {current?.canUploadFromWeb !== false && (
                   <button
                     onClick={() => setShowUpload(true)}
                     className="lettering px-5 py-2 text-sm font-semibold bg-blueprint-cyan text-blueprint-bg hover:bg-white transition-colors"
@@ -313,6 +313,8 @@ export default function LibraryPage() {
 
       {showUpload && (
         <UploadModal
+          targets={uploadTargets(servers)}
+          selected={current}
           onClose={() => setShowUpload(false)}
           onDone={(allOk) => {
             // Keep the window open when something failed, so its message stays readable

@@ -882,7 +882,10 @@ export interface ServerSummary {
   guildId: string;
   name: string;
   role: MemberRole;
+  /** You have an active webhook vault in this guild: the desktop app can upload here */
   canUpload: boolean;
+  /** The website can upload here: an active webhook vault or a bot of yours in this guild */
+  canUploadFromWeb: boolean;
   memberCount: number;
   fileCount: number;
   totalBytes: number;
@@ -924,7 +927,7 @@ const ACTIVE_WEBHOOK_IN = (user: string, guild: string) =>
            AND wb.kind = 'webhook' AND wb.active = true)`;
 
 type RawServerRow = {
-  id: string; guild_id: string; name: string; role: string; can_upload: boolean;
+  id: string; guild_id: string; name: string; role: string; can_upload: boolean; can_upload_web: boolean;
   member_count: string | number; file_count: string | number; total_bytes: string | number | null;
 };
 
@@ -935,6 +938,7 @@ function rowToServer(r: RawServerRow): ServerSummary {
     name: r.name,
     role: r.role === "owner" ? "owner" : "member",
     canUpload: r.can_upload === true,
+    canUploadFromWeb: r.can_upload_web === true,
     memberCount: Number(r.member_count) || 0,
     fileCount: Number(r.file_count) || 0,
     totalBytes: Number(r.total_bytes ?? 0) || 0,
@@ -945,6 +949,8 @@ async function queryServers(userId: string, spaceId: string | null): Promise<Ser
   const { rows } = await (await db()).query(
     `SELECT s.id, s.guild_id, s.name, m.role,
             ${ACTIVE_WEBHOOK_IN("$1", "s.guild_id")} AS can_upload,
+            (${ACTIVE_WEBHOOK_IN("$1", "s.guild_id")}
+             OR EXISTS (SELECT 1 FROM bot_configs bb WHERE bb.user_id = $1 AND bb.guild_id = s.guild_id AND bb.kind = 'bot')) AS can_upload_web,
             (SELECT COUNT(*) FROM space_members x WHERE x.space_id = s.id AND x.status = 'active') AS member_count,
             (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS file_count,
             (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS total_bytes

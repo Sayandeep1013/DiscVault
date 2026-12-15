@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveUploadTarget, type WebhookUploadTarget } from "@/lib/config-resolver";
+import {
+  CANT_UPLOAD_HERE_MESSAGE, resolveUploadTarget, targetGuildId, uploadGuildId, type WebhookUploadTarget,
+} from "@/lib/config-resolver";
 import { uploadRefusal } from "@/lib/access";
 import { getFileRow, saveFile, saveVaultFile } from "@/lib/db";
 import { FILE_ID, checkVaultManifest } from "@/lib/manifest-check";
@@ -15,13 +17,8 @@ export const dynamic = "force-dynamic";
 const ID_IN_USE = "This file id is already in use. Upload again to get a new one.";
 
 export async function POST(req: NextRequest) {
-  const target = await resolveUploadTarget(req);
-  if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
-  // Removed from that server, or left it: no more uploads there (D7)
-  const refused = await uploadRefusal(target.userId, target.kind === "bot" ? target.config.guildId : target.vault.guildId);
-  if (refused) return NextResponse.json({ error: refused }, { status: 403 });
-
-  const body = await req.json() as {
+  const body = (await req.json().catch(() => null)) as {
+    guildId?: unknown;
     fileId: string;
     filename: string;
     title?: string;
@@ -34,7 +31,18 @@ export async function POST(req: NextRequest) {
       chunkSha256: string;
       attachmentId?: string;
     }>;
-  };
+  } | null;
+  if (!body) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+
+  // guildId: the server the person picked; without it, as before
+  const guildId = uploadGuildId(body.guildId);
+  if (guildId === null) return NextResponse.json({ error: "Invalid guildId" }, { status: 400 });
+  const target = await resolveUploadTarget(req, guildId);
+  if (!target) return NextResponse.json({ error: "Not configured" }, { status: 401 });
+  // Removed from that server, or left it: no more uploads there (D7)
+  const refused = await uploadRefusal(target.userId, targetGuildId(target));
+  if (refused) return NextResponse.json({ error: refused }, { status: 403 });
+  if (target.kind === "none") return NextResponse.json({ error: CANT_UPLOAD_HERE_MESSAGE }, { status: 409 });
 
   const { fileId, filename, title, size, chunks } = body;
   if (!fileId || !filename || !chunks?.length) {
@@ -78,6 +86,13 @@ export async function POST(req: NextRequest) {
   }
 
   if (target.kind === "webhook") return finalizeWebhook(target, manifest);
+
+  // Every piece must be in this bot's server and one of its vault channels:
+  // the file is saved in that server's library.
+  const { guildId: botGuild, vaultChannelIds } = target.config;
+  if (chunkMetas.some((c) => c.discordGuildId !== botGuild || !vaultChannelIds.includes(c.discordChannelId))) {
+    return NextResponse.json({ error: "Pieces must be in this server's vault channels" }, { status: 400 });
+  }
 
   // Post the manifest to Discord first so its message ID can be stored (used to
   // delete it later). Non-fatal: the DB copy is enough to list and download.

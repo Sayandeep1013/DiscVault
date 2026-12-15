@@ -52,7 +52,7 @@ describe("GET /api/v2/servers", () => {
   it("lists the caller's servers with their role, counts and whether they can upload", async () => {
     const { body } = await json(await serversRoute.GET(req("/api/v2/servers", "owner")));
     expect(body.servers).toEqual([
-      { id: "sp_1", guildId: "111", name: "owner's server", role: "owner", canUpload: true, memberCount: 2, fileCount: 2, totalBytes: 2000 },
+      { id: "sp_1", guildId: "111", name: "owner's server", role: "owner", canUpload: true, canUploadFromWeb: true, memberCount: 2, fileCount: 2, totalBytes: 2000 },
     ]);
     const friend = await json(await serversRoute.GET(req("/api/v2/servers", "friend")));
     expect(friend.body.servers[0]).toMatchObject({ role: "member", canUpload: false });

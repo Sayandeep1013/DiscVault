@@ -166,7 +166,7 @@ export function ServerHeader({ server, settingsHref }: { server: RailServer; set
           {server.totalBytes !== undefined && <> · {formatBytes(server.totalBytes)}</>}
           {server.memberCount !== undefined && <> · {server.memberCount} member{server.memberCount === 1 ? "" : "s"}</>}
           {server.role === "owner" ? " · you own it" : ""}
-          {server.canUpload === false ? " · you can download from it" : ""}
+          {server.canUploadFromWeb === false ? " · you can download from it" : ""}
         </p>
       </div>
       {settingsHref && (
