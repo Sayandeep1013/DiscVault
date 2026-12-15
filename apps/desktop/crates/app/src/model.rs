@@ -5,6 +5,7 @@
 use std::{fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+use vault_core::api::invite_code;
 
 use crate::skin::Skin;
 
@@ -307,6 +308,27 @@ pub struct EditDialog {
     pub problem: Option<String>,
 }
 
+/// The owner renames a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameDialog {
+    pub server: String,
+    pub name: String,
+    pub saving: bool,
+    pub problem: Option<String>,
+}
+
+/// Which dialog a reply from the worker is for; a reply for a dialog that
+/// has closed meanwhile is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKind {
+    Join,
+    Invite,
+    Members,
+    /// Closes when pressed: its problems go to the status line.
+    Leave,
+    Rename,
+}
+
 /// The one dialog open over the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
@@ -316,6 +338,7 @@ pub enum Dialog {
     Leave { server: String },
     Upload(UploadDialog),
     Edit(EditDialog),
+    Rename(RenameDialog),
 }
 
 impl Dialog {
@@ -352,6 +375,12 @@ pub enum TransferState {
         done: u64,
     },
     Failed {
+        done: u64,
+        message: String,
+    },
+    /// Can't go on (e.g. the account left that server): only Cancel, which
+    /// removes what was uploaded.
+    Stopped {
         done: u64,
         message: String,
     },
@@ -492,11 +521,62 @@ impl Model {
         self.servers.iter().any(|s| !s.implicit)
     }
 
-    /// Every file of the server on screen, in every folder.
+    /// Every file of the server on screen, in every folder. The implicit
+    /// tile ("Other files", or the whole library on an older DiscVault
+    /// server) holds every file whose server isn't on the rail: older files,
+    /// and your own files in a server you left or were removed from.
     pub fn server_files(&self) -> Vec<&FileRow> {
         match self.current_server() {
+            Some(s) if s.implicit => {
+                let rail: Vec<&str> = self
+                    .servers
+                    .iter()
+                    .filter(|t| !t.implicit)
+                    .map(|t| t.id.as_str())
+                    .collect();
+                self.files
+                    .iter()
+                    .filter(|f| !rail.contains(&f.server.as_str()))
+                    .collect()
+            }
             Some(s) => self.files.iter().filter(|f| f.server == s.id).collect(),
             None => self.files.iter().collect(),
+        }
+    }
+
+    /// An invite's preview, if it is still the one asked for: the Join
+    /// dialog is open, checking, and its link still names that code.
+    pub fn join_found(&mut self, code: Secret, preview: JoinPreview) {
+        if let Some(Dialog::Join { input, step }) = &mut self.dialog {
+            if *step == JoinStep::Checking && invite_code(input).as_deref() == Some(code.0.as_str()) {
+                *step = JoinStep::Found { code, preview };
+            }
+        }
+    }
+
+    /// What went wrong, into the dialog it is for if that is still open;
+    /// otherwise it is dropped. Leave's go to the status line.
+    pub fn dialog_problem(&mut self, kind: DialogKind, message: String) {
+        match (kind, &mut self.dialog) {
+            (DialogKind::Leave, _) => self.status = Status::Problem(message),
+            (DialogKind::Join, Some(Dialog::Join { step, .. }))
+                if matches!(step, JoinStep::Checking | JoinStep::Joining) =>
+            {
+                *step = JoinStep::Failed(message)
+            }
+            (DialogKind::Invite, Some(Dialog::Invite(d))) => {
+                d.making = false;
+                d.problem = Some(message);
+            }
+            (DialogKind::Members, Some(Dialog::Members(d))) => {
+                d.confirm_remove = None;
+                d.problem = Some(message);
+            }
+            (DialogKind::Rename, Some(Dialog::Rename(d))) => {
+                d.saving = false;
+                d.problem = Some(message);
+            }
+            _ => {}
         }
     }
 
@@ -667,6 +747,10 @@ pub enum Action {
         title: Option<String>,
         folder: Option<String>,
     },
+    RenameServer {
+        server: String,
+        name: String,
+    },
 }
 
 /// "1.4 GB", "820 KB", "0 bytes": decimal units, like Windows Explorer's sizes read.
@@ -706,6 +790,122 @@ pub fn time_left(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tile(id: &str, implicit: bool) -> ServerTile {
+        ServerTile {
+            implicit,
+            ..ServerTile::new(id, id, false, false, 1)
+        }
+    }
+
+    #[test]
+    fn other_files_holds_every_file_outside_the_rail() {
+        let mut m = Model::new();
+        m.servers = vec![tile("sp_a", false), tile("", true)];
+        m.files = vec![
+            FileRow::new("1", "a.txt", 1, "").placed("sp_a", "", "me"),
+            FileRow::new("2", "old.txt", 1, ""),
+            FileRow::new("3", "left.txt", 1, "").placed("sp_gone", "Movies", "me"),
+        ];
+        let ids = |m: &Model| m.server_files().iter().map(|f| f.id.clone()).collect::<Vec<String>>();
+        assert_eq!(ids(&m), vec!["1".to_owned()]);
+        m.server = Some(String::new());
+        assert_eq!(ids(&m), vec!["2".to_owned(), "3".to_owned()]);
+        assert_eq!(m.visible_folders().len(), 1, "a left server's folders still show");
+    }
+
+    fn join_model(input: &str, step: JoinStep) -> Model {
+        Model {
+            dialog: Some(Dialog::Join {
+                input: input.into(),
+                step,
+            }),
+            ..Model::new()
+        }
+    }
+
+    fn preview() -> JoinPreview {
+        JoinPreview {
+            name: "Film night".into(),
+            owner_name: "Mira".into(),
+            members: 2,
+            files: 3,
+        }
+    }
+
+    #[test]
+    fn a_stale_invite_preview_is_dropped() {
+        let code = || Secret("Ab3_x-9QzPq1".into());
+        let mut m = join_model("https://dv.example/join/Ab3_x-9QzPq1.", JoinStep::Checking);
+        m.join_found(code(), preview());
+        assert!(matches!(
+            &m.dialog,
+            Some(Dialog::Join {
+                step: JoinStep::Found { .. },
+                ..
+            })
+        ));
+        // the link changed meanwhile, or the dialog went back to typing
+        let mut m = join_model("Zz9_other000", JoinStep::Checking);
+        m.join_found(code(), preview());
+        assert!(matches!(
+            &m.dialog,
+            Some(Dialog::Join {
+                step: JoinStep::Checking,
+                ..
+            })
+        ));
+        let mut m = join_model("Ab3_x-9QzPq1", JoinStep::Typing);
+        m.join_found(code(), preview());
+        assert!(matches!(
+            &m.dialog,
+            Some(Dialog::Join {
+                step: JoinStep::Typing,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_problem_goes_only_to_its_dialog() {
+        let mut m = join_model("Ab3_x-9QzPq1", JoinStep::Checking);
+        m.dialog_problem(DialogKind::Members, "late".into());
+        assert!(matches!(
+            &m.dialog,
+            Some(Dialog::Join {
+                step: JoinStep::Checking,
+                ..
+            })
+        ));
+        assert_eq!(m.status, Status::Quiet);
+        m.dialog_problem(DialogKind::Join, "This invite is invalid or has expired".into());
+        assert!(matches!(
+            &m.dialog,
+            Some(Dialog::Join {
+                step: JoinStep::Failed(_),
+                ..
+            })
+        ));
+        m.dialog_problem(DialogKind::Leave, "The owner can't leave their own server".into());
+        assert_eq!(
+            m.status,
+            Status::Problem("The owner can't leave their own server".into())
+        );
+        let mut m = Model {
+            dialog: Some(Dialog::Rename(RenameDialog {
+                server: "sp_a".into(),
+                name: String::new(),
+                saving: true,
+                problem: None,
+            })),
+            ..Model::new()
+        };
+        m.dialog_problem(DialogKind::Rename, "A server name is 1 to 60 characters".into());
+        assert!(matches!(&m.dialog, Some(Dialog::Rename(d)) if !d.saving && d.problem.is_some()));
+        m.dialog = None;
+        m.dialog_problem(DialogKind::Invite, "late".into());
+        assert_eq!(m.dialog, None);
+    }
 
     #[test]
     fn sizes_read_like_explorer() {

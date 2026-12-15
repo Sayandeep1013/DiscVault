@@ -120,7 +120,7 @@ fn sha256_of(path: &Path) -> Result<String, String> {
 /// A transfer row that ended in trouble.
 fn trouble(t: &TransferRow) -> Option<String> {
     match &t.state {
-        TransferState::Failed { message, .. } => Some(message.clone()),
+        TransferState::Failed { message, .. } | TransferState::Stopped { message, .. } => Some(message.clone()),
         TransferState::RemoveFailed { left } => Some(format!("{left} pieces not removed")),
         _ => None,
     }

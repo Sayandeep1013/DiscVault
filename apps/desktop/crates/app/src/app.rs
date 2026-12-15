@@ -15,7 +15,7 @@ use eframe::egui;
 
 use crate::{
     graphics,
-    model::{Action, AppUpdate, Dialog, Direction, Gate, JoinStep, Model, Page, Status, TransferState, UploadDialog},
+    model::{Action, AppUpdate, Dialog, Direction, Gate, Model, Page, Status, TransferState, UploadDialog},
     platform,
     skin::{self, Skin},
     store::{self, Settings},
@@ -207,9 +207,10 @@ impl Window {
                     }
                 }
             }
-            Event::JoinFound { code, preview } => {
-                if let Some(Dialog::Join { step, .. }) = &mut m.dialog {
-                    *step = JoinStep::Found { code, preview };
+            Event::JoinFound { code, preview } => m.join_found(code, preview),
+            Event::Renamed(server) => {
+                if matches!(&m.dialog, Some(Dialog::Rename(d)) if d.server == server) {
+                    m.dialog = None;
                 }
             }
             Event::Joined(server) => {
@@ -231,28 +232,7 @@ impl Window {
                     m.selected = None;
                 }
             }
-            Event::DialogProblem(message) => {
-                if matches!(m.dialog, Some(Dialog::Leave { .. }) | None) {
-                    // no dialog to show it in: the status line says it
-                    m.dialog = None;
-                    m.status = Status::Problem(message);
-                    return;
-                }
-                match &mut m.dialog {
-                    Some(Dialog::Join { step, .. }) => *step = JoinStep::Failed(message),
-                    Some(Dialog::Invite(d)) => {
-                        d.making = false;
-                        d.problem = Some(message);
-                    }
-                    Some(Dialog::Members(d)) => {
-                        d.confirm_remove = None;
-                        d.problem = Some(message);
-                    }
-                    Some(Dialog::Upload(d)) => d.problem = Some(message),
-                    Some(Dialog::Edit(d)) => d.problem = Some(message),
-                    Some(Dialog::Leave { .. }) | None => {}
-                }
-            }
+            Event::DialogProblem { kind, message } => m.dialog_problem(kind, message),
         }
     }
 
@@ -354,6 +334,7 @@ impl Window {
             Action::MakeInvite { server, days } => self.worker.send(Cmd::MakeInvite { server, days }),
             Action::RevokeInvite { server, hint } => self.worker.send(Cmd::RevokeInvite { server, hint }),
             Action::EditFile { id, title, folder } => self.worker.send(Cmd::EditFile { id, title, folder }),
+            Action::RenameServer { server, name } => self.worker.send(Cmd::RenameServer { server, name }),
         }
     }
 
@@ -361,6 +342,11 @@ impl Window {
     /// server and folder they go into (plan A4); without, they go straight in.
     fn upload(&mut self, paths: Vec<PathBuf>) {
         let m = &mut self.model;
+        if m.dialog.is_some() {
+            // never replace an open dialog: it may hold a link shown only once
+            m.status = Status::Note("Close the dialog first, then drop the files again.".into());
+            return;
+        }
         if m.gate != Gate::Ready {
             m.status = Status::Problem("Choose a vault channel first: Settings, Vault channel.".into());
             return;

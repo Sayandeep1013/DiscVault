@@ -12,8 +12,8 @@ use vault_core::api::{clean_folder, invite_code};
 use crate::{
     model::{
         crumbs, human_size, initials, time_left, type_tag, Action, AppUpdate, Dialog, Direction, EditDialog, FileRow,
-        FolderRow, Gate, InviteDialog, JoinPreview, JoinStep, Kind, MembersDialog, Model, Page, Secret, ServerTile,
-        Status, Step, TransferRow, TransferState, UploadDialog,
+        FolderRow, Gate, InviteDialog, JoinPreview, JoinStep, Kind, MembersDialog, Model, Page, RenameDialog, Secret,
+        ServerTile, Status, Step, TransferRow, TransferState, UploadDialog,
     },
     motion::{self, mix},
     skin::{Palette, Skin},
@@ -749,6 +749,14 @@ fn sidebar(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
                 if action_row(ui, p, "Members").clicked() {
                     m.dialog = Some(Dialog::members(&s.id));
                     out.push(Action::LoadMembers(s.id.clone()));
+                }
+                if s.owner && action_row(ui, p, "Rename server").clicked() {
+                    m.dialog = Some(Dialog::Rename(RenameDialog {
+                        server: s.id.clone(),
+                        name: s.name.clone(),
+                        saving: false,
+                        problem: None,
+                    }));
                 }
                 if !s.owner && action_row(ui, p, "Leave server").clicked() {
                     m.dialog = Some(Dialog::Leave { server: s.id.clone() });
@@ -1616,6 +1624,7 @@ fn dialogs(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
         Dialog::Leave { server } => leave_dialog(ui, m, p, server, out),
         Dialog::Upload(d) => upload_dialog(ui, m, p, d, out),
         Dialog::Edit(d) => edit_dialog(ui, m, p, d, out),
+        Dialog::Rename(d) => rename_dialog(ui, m, p, d, out),
     };
     // a dialog that opened another (Members, then Leave) is replaced by it
     if next.is_some() {
@@ -1894,7 +1903,7 @@ fn members_dialog(
     let server = m.servers.iter().find(|s| s.id == d.server).cloned();
     let owner = server.as_ref().is_some_and(|s| s.owner);
     let name = server_name(m, &d.server);
-    modal(ui, "members", 480.0, |ui| {
+    modal(ui, "members", 560.0, |ui| {
         let mut open = true;
         text(ui, format!("Members of {name}"), p.strong(18.0), p.text);
         ui.add_space(4.0);
@@ -2014,22 +2023,18 @@ fn leave_dialog(ui: &mut Ui, m: &Model, p: &Palette, server: &str, out: &mut Vec
 /// folder of the server. Typing a new folder's name wins over the list.
 fn folder_choice(ui: &mut Ui, p: &Palette, folders: &[String], folder: &mut String, new_folder: &mut String) {
     let typing = !new_folder.trim().is_empty();
-    ScrollArea::vertical()
-        .id_salt("folder-choice")
-        .max_height(150.0)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            if choice_row(ui, p, "Top level", folder.is_empty() && !typing).clicked() {
-                folder.clear();
+    choice_list(ui, "folder-choice", 4, |ui| {
+        if choice_row(ui, p, "Top level", folder.is_empty() && !typing).clicked() {
+            folder.clear();
+            new_folder.clear();
+        }
+        for f in folders {
+            if choice_row(ui, p, f, *folder == *f && !typing).clicked() {
+                folder.clone_from(f);
                 new_folder.clear();
             }
-            for f in folders {
-                if choice_row(ui, p, f, *folder == *f && !typing).clicked() {
-                    folder.clone_from(f);
-                    new_folder.clear();
-                }
-            }
-        });
+        }
+    });
     let label = field_label(ui, p, "Or a new folder");
     ui.add(
         TextEdit::singleline(new_folder)
@@ -2072,12 +2077,14 @@ fn upload_dialog(ui: &mut Ui, m: &Model, p: &Palette, d: &mut UploadDialog, out:
         }
         ui.add_space(6.0);
         text(ui, "Into which server", p.strong(15.0), p.text);
-        for s in &targets {
-            if choice_row(ui, p, &s.name, d.server == s.id).clicked() && d.server != s.id {
-                d.server = s.id.clone();
-                d.folder.clear();
+        choice_list(ui, "server-choice", 3, |ui| {
+            for s in &targets {
+                if choice_row(ui, p, &s.name, d.server == s.id).clicked() && d.server != s.id {
+                    d.server = s.id.clone();
+                    d.folder.clear();
+                }
             }
-        }
+        });
         ui.add_space(6.0);
         text(ui, "Into which folder", p.strong(15.0), p.text);
         folder_choice(ui, p, &folders, &mut d.folder, &mut d.new_folder);
@@ -2148,6 +2155,69 @@ fn edit_dialog(ui: &mut Ui, m: &Model, p: &Palette, d: &mut EditDialog, out: &mu
             }
             if button(ui, p, "Cancel", Tone::Quiet).clicked() {
                 open = false;
+            }
+        });
+        open
+    })
+}
+
+/// A list of choices that scrolls past `rows` rows (half of the next one
+/// shows, and a solid scroll bar), so what is under it always stays in view.
+fn choice_list(ui: &mut Ui, id: &str, rows: usize, add: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(rows as f32 * 32.0 + 16.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
+                add(ui);
+            });
+    });
+}
+
+fn rename_dialog(ui: &mut Ui, m: &Model, p: &Palette, d: &mut RenameDialog, out: &mut Vec<Action>) -> bool {
+    let name = server_name(m, &d.server);
+    modal(ui, "rename", 440.0, |ui| {
+        let mut open = true;
+        text(ui, format!("Rename {name}"), p.strong(18.0), p.text);
+        muted(ui, p, "Everyone in it sees the new name.");
+        ui.add_space(6.0);
+        let label = field_label(ui, p, "Server name");
+        let edit = ui
+            .add(TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY))
+            .labelled_by(label.id);
+        let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(problem) = &d.problem {
+            text(ui, problem, p.body(14.5), p.danger);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let save = ui
+                .add_enabled_ui(!d.saving, |ui| button(ui, p, "Save", Tone::Primary))
+                .inner;
+            if save.clicked() || (entered && !d.saving) {
+                let new = d.name.trim().to_owned();
+                let length = new.chars().count();
+                if length == 0 || length > 60 {
+                    d.problem = Some("A server name is 1 to 60 characters.".into());
+                } else if new == name {
+                    open = false;
+                } else {
+                    out.push(Action::RenameServer {
+                        server: d.server.clone(),
+                        name: new,
+                    });
+                    d.saving = true;
+                    d.problem = None;
+                }
+            }
+            if button(ui, p, "Cancel", Tone::Quiet).clicked() {
+                open = false;
+            }
+            if d.saving {
+                muted(ui, p, "Saving…");
             }
         });
         open
@@ -2259,7 +2329,9 @@ fn transfer_row(ui: &mut Ui, p: &Palette, t: &TransferRow, out: &mut Vec<Action>
             frac(*done, t.size),
             p.warn,
         ),
-        TransferState::Failed { done, message } => (message.clone(), p.danger, frac(*done, t.size), p.danger),
+        TransferState::Failed { done, message } | TransferState::Stopped { done, message } => {
+            (message.clone(), p.danger, frac(*done, t.size), p.danger)
+        }
         TransferState::Removing { fraction } => (
             format!("Removing from Discord ({:.0}%)", fraction * 100.0),
             p.muted,
@@ -2327,6 +2399,11 @@ fn transfer_row(ui: &mut Ui, p: &Palette, t: &TransferRow, out: &mut Vec<Action>
                         }
                         if button(ui, p, "Try again", Tone::Primary).clicked() {
                             out.push(Action::Retry(id()));
+                        }
+                    }
+                    TransferState::Stopped { .. } => {
+                        if button(ui, p, "Cancel", Tone::Quiet).clicked() {
+                            out.push(Action::Cancel(id()));
                         }
                     }
                     TransferState::RemoveFailed { .. } => {

@@ -54,6 +54,9 @@ pub enum ApiError {
     NoVault,
     #[error("{0}")]
     Refused(String),
+    /// 403: not allowed, e.g. the account was removed from that server.
+    #[error("{0}")]
+    Forbidden(String),
     /// 404: the route or the thing asked for isn't there. An older server
     /// answers this for the shared-server routes.
     #[error("{0}")]
@@ -177,6 +180,8 @@ pub struct LibraryFile {
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Owner,
+    /// Also any role a newer server adds.
+    #[serde(other)]
     Member,
 }
 
@@ -260,7 +265,8 @@ pub struct InvitePreview {
 /// The invite code in a pasted link (`https://<host>/join/<code>`) or a bare
 /// code. `None` when it isn't one.
 pub fn invite_code(input: &str) -> Option<String> {
-    let s = input.trim();
+    // a link pasted from a sentence can bring its punctuation along
+    let s = input.trim().trim_end_matches(['.', ',', ')', ']']);
     let code = match s.find("/join/") {
         Some(at) => s[at + "/join/".len()..].split(['?', '#', '/']).next().unwrap_or(""),
         None => s,
@@ -537,7 +543,7 @@ impl ApiClient {
     /// Saves a finished upload into a shared server: `guild_id` names which of
     /// the account's vaults posted it, `folder` where it goes (`""`: the top
     /// level). Both are left out when not given, as an older server expects.
-    /// `Refused` (403): the account was removed from that server.
+    /// `Forbidden` (403): the account was removed from that server.
     pub async fn save_file_to(
         &self,
         s: &Session,
@@ -793,6 +799,7 @@ impl ApiClient {
             StatusCode::NOT_FOUND => ApiError::NotFound(if msg.is_empty() { format!("HTTP {status}") } else { msg }),
             StatusCode::CONFLICT if msg.contains("vault channel") => ApiError::NoVault,
             StatusCode::CONFLICT => ApiError::Conflict(msg),
+            StatusCode::FORBIDDEN => ApiError::Forbidden(if msg.is_empty() { format!("HTTP {status}") } else { msg }),
             s if s.is_server_error() => {
                 // the server went back to sleep between wake() and now
                 *self.awake_until.lock().await = None;
@@ -843,6 +850,12 @@ mod tests {
     }
 
     #[test]
+    fn a_role_a_newer_server_adds_reads_as_member() {
+        let roles: Vec<Role> = serde_json::from_str(r#"["owner", "member", "moderator"]"#).unwrap();
+        assert_eq!(roles, [Role::Owner, Role::Member, Role::Member]);
+    }
+
+    #[test]
     fn invite_codes_from_links_or_bare() {
         assert_eq!(invite_code("Ab3_x-9QzPq1").as_deref(), Some("Ab3_x-9QzPq1"));
         assert_eq!(
@@ -857,6 +870,11 @@ mod tests {
             invite_code("https://dv.example/join/Ab3_x-9QzPq1/").as_deref(),
             Some("Ab3_x-9QzPq1")
         );
+        assert_eq!(
+            invite_code("(see https://dv.example/join/Ab3_x-9QzPq1).").as_deref(),
+            Some("Ab3_x-9QzPq1")
+        );
+        assert_eq!(invite_code("Ab3_x-9QzPq1],").as_deref(), Some("Ab3_x-9QzPq1"));
         for bad in ["", "abc", "https://dv.example/join/", "../../etc", "has space", "a/b/c"] {
             assert_eq!(invite_code(bad), None, "{bad}");
         }

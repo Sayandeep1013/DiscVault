@@ -31,8 +31,8 @@ use vault_core::{
 
 use crate::{
     model::{
-        Account, AppUpdate, Direction, FileRow, Gate, InviteRow, JoinPreview, MemberRow, Secret, ServerTile, Status,
-        Step, TransferRow, TransferState,
+        Account, AppUpdate, DialogKind, Direction, FileRow, Gate, InviteRow, JoinPreview, MemberRow, Secret,
+        ServerTile, Status, Step, TransferRow, TransferState,
     },
     platform, store,
 };
@@ -98,6 +98,10 @@ pub enum Cmd {
         title: Option<String>,
         folder: Option<String>,
     },
+    RenameServer {
+        server: String,
+        name: String,
+    },
 }
 
 /// What changed, for the window to show.
@@ -130,8 +134,12 @@ pub enum Event {
     },
     Joined(String),
     Left(String),
-    /// What went wrong, for the dialog that asked.
-    DialogProblem(String),
+    Renamed(String),
+    /// What went wrong, for the dialog that asked (dropped if it closed).
+    DialogProblem {
+        kind: DialogKind,
+        message: String,
+    },
 }
 
 /// The window's end of the worker.
@@ -188,8 +196,16 @@ struct State {
     vault: Option<VaultInfo>,
     /// Every active vault, one per Discord server.
     vaults: Vec<VaultInfo>,
-    /// `None` on a DiscVault server without shared servers.
+    /// The servers as last read; `None` before the first read and on a
+    /// DiscVault server without shared servers.
     servers: Option<Vec<Server>>,
+    /// The DiscVault server has no shared servers (its `/servers` is a 404):
+    /// one vault, one implicit server. Set only from that answer.
+    older_server: bool,
+    /// Webhooks of vaults this account no longer has (it left that Discord
+    /// server, was removed, or changed channel), kept in memory only until
+    /// what they posted for cancelled uploads is removed.
+    retiring: Vec<WebhookUrl>,
     has_bot_vault: bool,
     library: Vec<LibraryFile>,
     gate: Option<Gate>,
@@ -329,7 +345,7 @@ impl Hands {
         let vault = match guild {
             Some(g) => vault_for_guild(&st.vaults, g)
                 .cloned()
-                .or_else(|| st.vault.clone().filter(|_| st.servers.is_none())),
+                .or_else(|| st.vault.clone().filter(|_| st.older_server)),
             None => st.vault.clone(),
         }?;
         let hook = vault.webhook.clone()?;
@@ -340,9 +356,10 @@ impl Hands {
     /// without shared servers.
     fn guild_of(&self, server: &str) -> Result<Option<String>, String> {
         let st = self.state();
-        let Some(list) = st.servers.as_ref() else {
+        if st.older_server {
             return Ok(None);
-        };
+        }
+        let list = st.servers.as_deref().unwrap_or_default();
         match list.iter().find(|s| s.id == server) {
             Some(s) if s.can_upload => Ok(Some(s.guild_id.clone())),
             Some(s) => Err(format!(
@@ -413,6 +430,7 @@ impl Hands {
             Cmd::PreviewInvite(code) => self.preview_invite(code).await,
             Cmd::AcceptInvite(code) => self.accept_invite(code).await,
             Cmd::EditFile { id, title, folder } => self.edit_file(id, title, folder).await,
+            Cmd::RenameServer { server, name } => self.rename_server(server, name).await,
         }
     }
 
@@ -443,6 +461,8 @@ impl Hands {
             let mut st = self.state();
             st.username = cache.username;
             st.library = cache.files;
+            // what to keep showing if the first read of the servers fails
+            st.servers = cache.servers;
         }
         self.gate(Gate::Ready);
         self.refresh().await;
@@ -610,11 +630,13 @@ impl Hands {
             let me = self.api.me(&s).await?;
             let vault = self.api.vault(&s).await?;
             let files = self.api.library(&s).await?;
-            // a DiscVault server without shared servers: one implicit server
+            // a DiscVault server without shared servers answers 404; any other
+            // failure keeps the servers as they were, and the rest still applies
             let servers = match self.api.servers(&s).await {
-                Ok(list) => Some(list),
-                Err(ApiError::NotFound(_)) => None,
-                Err(e) => return Err(e),
+                Ok(list) => ServersReply::List(list),
+                Err(ApiError::NotFound(_)) => ServersReply::Older,
+                Err(ApiError::SignedOut) => return Err(ApiError::SignedOut),
+                Err(e) => ServersReply::Failed(e),
             };
             Ok::<_, ApiError>((me, vault, files, servers))
         };
@@ -623,7 +645,7 @@ impl Hands {
         if self.state().epoch != epoch {
             return;
         }
-        let (me, vault, mut files, servers) = match fresh {
+        let (me, vault, mut files, servers_reply) = match fresh {
             Ok(all) => all,
             Err(ApiError::SignedOut) => {
                 self.end_sign_in().await;
@@ -652,11 +674,38 @@ impl Hands {
         };
         let vaults = vault.all();
         let has_vault = !vaults.is_empty();
-        // a member who only downloads has no vault, and still gets the library
-        let has_servers = servers.as_ref().is_some_and(|list| !list.is_empty());
         let hook_ids = |v: &[VaultInfo]| v.iter().map(|v| v.webhook_id.clone()).collect::<Vec<_>>();
-        let gate_now = {
+        let (gate_now, servers, servers_problem, gone, stop) = {
             let mut st = self.state();
+            let (servers, servers_problem) = match servers_reply {
+                ServersReply::List(list) => {
+                    st.older_server = false;
+                    (Some(list), None)
+                }
+                ServersReply::Older => {
+                    st.older_server = true;
+                    (None, None)
+                }
+                ServersReply::Failed(e) if st.older_server => (None, Some(e)),
+                // never None here: that would mean "an older server" to vault_for
+                ServersReply::Failed(e) => (Some(st.servers.clone().unwrap_or_default()), Some(e)),
+            };
+            // vaults about to disappear (left, removed, or a changed channel):
+            // their webhooks stay known in memory until their pieces are removed
+            let gone = gone_vaults(&st.vaults, st.vault.as_ref(), &vaults);
+            // uploads into a Discord server this account has no vault in anymore stop
+            let stop: Vec<String> = if st.older_server {
+                Vec::new()
+            } else {
+                let mut g: Vec<String> = gone
+                    .iter()
+                    .filter(|v| !vaults.iter().any(|n| n.guild_id == v.guild_id))
+                    .map(|v| v.guild_id.clone())
+                    .collect();
+                g.sort();
+                g.dedup();
+                g
+            };
             st.user_id = Some(me.user_id.clone());
             st.username = me.username.clone();
             st.has_bot_vault = vault.has_bot_vault;
@@ -670,8 +719,10 @@ impl Hands {
             st.vaults = vaults;
             st.servers = servers.clone();
             st.library = files.clone();
-            st.gate.clone()
+            (st.gate.clone(), servers, servers_problem, gone, stop)
         };
+        // a member who only downloads has no vault, and still gets the library
+        let has_servers = servers.as_ref().is_some_and(|list| !list.is_empty());
         let _ = store::save_cache(
             &self.dir,
             &store::Cache {
@@ -684,7 +735,11 @@ impl Hands {
         self.send(Event::Account(Some(account)));
         self.send(Event::Servers(tiles(servers.as_deref(), &files, has_vault)));
         self.send(Event::Files(rows(&files, Some(&me.user_id))));
-        self.status(Status::Quiet);
+        match servers_problem {
+            Some(e) => self.problem(format!("Couldn't read your servers: {e}")),
+            None => self.status(Status::Quiet),
+        }
+        self.retire(gone, stop).await;
         // never interrupt a browser wait for the channel
         let busy_choosing = matches!(
             gate_now,
@@ -834,16 +889,26 @@ impl Hands {
         let (name, size) = (job.title.clone(), job.size);
         let Some((session, vault, hook)) = self.vault_for(Some(&job.guild_id)) else {
             self.end(&row);
-            self.row(
-                &row,
-                &name,
-                size,
-                Direction::Up,
+            // shared servers, and no vault in that Discord server anymore: it
+            // can't go on, and its webhook isn't known to remove what it posted
+            let gone = {
+                let st = self.state();
+                !st.older_server && st.servers.is_some() && !st.vaults.iter().any(|v| v.guild_id == job.guild_id)
+            };
+            let done = done_bytes(&job);
+            let state = if gone {
+                TransferState::Stopped {
+                    done,
+                    message: "You're no longer in this server, or its vault channel was turned off. Cancel drops it."
+                        .into(),
+                }
+            } else {
                 TransferState::Failed {
-                    done: done_bytes(&job),
+                    done,
                     message: "Choose a vault channel first: Settings, Vault channel.".into(),
-                },
-            );
+                }
+            };
+            self.row(&row, &name, size, Direction::Up, state);
             return;
         };
         control.done.store(done_bytes(&job), Ordering::SeqCst);
@@ -889,11 +954,13 @@ impl Hands {
             return;
         }
         // a server without shared servers is sent what it always got
-        let guild = if self.state().servers.is_some() {
-            Some(job.guild_id.clone())
-        } else {
+        let guild = if self.state().older_server {
             None
+        } else {
+            Some(job.guild_id.clone())
         };
+        // removed from that server, or left it: only Cancel is left
+        let mut stopped = false;
         let result = match result {
             Ok(up) => match self
                 .api
@@ -910,6 +977,10 @@ impl Hands {
                 Err(ApiError::Conflict(_)) => {
                     self.state().restart.insert(id.clone());
                     Err("Your library already has a file with this id. Try again starts it over.".to_owned())
+                }
+                Err(ApiError::Forbidden(_)) => {
+                    stopped = true;
+                    Err("You're no longer in this server. Cancel removes what was uploaded.".to_owned())
                 }
                 Err(e) => Err(format!(
                     "Uploaded, but couldn't add it to your library: {e} Try again finishes it."
@@ -941,6 +1012,13 @@ impl Hands {
                 self.refresh_library().await;
             }
             Err(_) if cancelled() => self.drop_upload(&id, Some(job)).await,
+            Err(message) if stopped => self.row(
+                &row,
+                &name,
+                size,
+                Direction::Up,
+                TransferState::Stopped { done, message },
+            ),
             Err(message) => self.row(
                 &row,
                 &name,
@@ -955,27 +1033,77 @@ impl Hands {
     /// removed. `known`: the job as the engine left it, when it just ran.
     async fn drop_upload(self: &Arc<Self>, id: &str, known: Option<UploadJob>) {
         let row = format!("up:{id}");
-        let job = self.state().uploads.remove(id).or(known);
+        // the job leaves the list only once its delete is queued, so a
+        // retiring webhook isn't forgotten in between
+        let job = self.state().uploads.get(id).cloned().or(known);
         self.state().restart.remove(id);
         upload::forget_job(&store::transfers_dir(&self.dir), id).await;
         self.gone(&row);
-        let Some(job) = job else { return };
-        let mut message_ids: Vec<String> = job.done.values().map(|p| p.message_id.clone()).collect();
-        message_ids.extend(job.posted.as_ref().map(|p| p.message_id.clone()));
-        if message_ids.is_empty() {
-            return;
+        let mut message_ids: Vec<String> = Vec::new();
+        if let Some(job) = &job {
+            message_ids.extend(job.done.values().map(|p| p.message_id.clone()));
+            message_ids.extend(job.posted.as_ref().map(|p| p.message_id.clone()));
         }
-        let pending = PendingDelete {
-            file_id: job.file_id.clone(),
-            title: job.title.clone(),
-            webhook_id: job.webhook_id.clone(),
-            total: message_ids.len(),
-            message_ids,
-            parked: false,
+        let queued = match job {
+            Some(job) if !message_ids.is_empty() => {
+                let pending = PendingDelete {
+                    file_id: job.file_id.clone(),
+                    title: job.title.clone(),
+                    webhook_id: job.webhook_id.clone(),
+                    total: message_ids.len(),
+                    message_ids,
+                    parked: false,
+                };
+                self.queue_delete(pending).await
+            }
+            _ => false,
         };
-        if self.queue_delete(pending).await {
+        self.state().uploads.remove(id);
+        if queued {
             self.run_deletes().await;
         }
+    }
+
+    /// Vaults this account no longer has: their webhooks are kept (in memory
+    /// only) until what they posted is removed, uploads into the Discord
+    /// servers in `stop` are cancelled (which removes their pieces), and the
+    /// queued deletes run while the webhooks are still known.
+    async fn retire(self: &Arc<Self>, gone: Vec<VaultInfo>, stop: Vec<String>) {
+        if gone.is_empty() && stop.is_empty() {
+            return;
+        }
+        let cancel: Vec<(String, String)> = {
+            let mut st = self.state();
+            for hook in gone.iter().filter_map(|v| v.webhook.clone()) {
+                if !st.retiring.iter().any(|h| h.id() == hook.id()) {
+                    st.retiring.push(hook);
+                }
+            }
+            let stopping = |id: &str| {
+                st.running
+                    .get(&format!("up:{id}"))
+                    .is_some_and(|c| c.cancel.load(Ordering::SeqCst))
+            };
+            st.uploads
+                .values()
+                .filter(|j| stop.contains(&j.guild_id) && !stopping(&j.file_id))
+                .map(|j| (j.file_id.clone(), j.title.clone()))
+                .collect()
+        };
+        for (id, _) in &cancel {
+            self.cancel(format!("up:{id}")).await;
+        }
+        match cancel.as_slice() {
+            [] => {}
+            [(_, title)] => self.note(format!(
+                "Stopped uploading {title}: you're no longer in its server. What reached Discord is being removed."
+            )),
+            many => self.note(format!(
+                "Stopped {} uploads: you're no longer in their server. What reached Discord is being removed.",
+                many.len()
+            )),
+        }
+        self.run_deletes().await;
     }
 
     // ------------------------------------------------------------ downloads
@@ -1158,12 +1286,12 @@ impl Hands {
         let hooks: Vec<WebhookUrl> = {
             let st = self.state();
             let mut hooks: Vec<WebhookUrl> = Vec::new();
-            for hook in st
+            let current = st
                 .vaults
                 .iter()
                 .chain(st.vault.iter())
-                .filter_map(|v| v.webhook.clone())
-            {
+                .filter_map(|v| v.webhook.clone());
+            for hook in current.chain(st.retiring.iter().cloned()) {
                 if !hooks.iter().any(|h| h.id() == hook.id()) {
                     hooks.push(hook);
                 }
@@ -1191,6 +1319,14 @@ impl Hands {
         };
         for hook in &hooks {
             self.run_deletes_with(queue, &client, hook).await;
+        }
+        {
+            // a retired webhook is forgotten once nothing of it is left to remove
+            let mut st = self.state();
+            let State { retiring, uploads, .. } = &mut *st;
+            retiring.retain(|h| {
+                queue.items.iter().any(|i| i.webhook_id == h.id()) || uploads.values().any(|j| j.webhook_id == h.id())
+            });
         }
         drop(q);
         self.state().deleting = false;
@@ -1346,14 +1482,17 @@ impl Hands {
 
     /// A refused or failed request, told to the dialog that made it. An ended
     /// sign-in ends everything, as in `refresh`.
-    async fn dialog_problem(self: &Arc<Self>, e: ApiError) {
+    async fn dialog_problem(self: &Arc<Self>, kind: DialogKind, e: ApiError) {
         if e == ApiError::SignedOut {
             self.end_sign_in().await;
             self.gate(Gate::Welcome(Step::Failed(
                 "Your sign-in on this PC ended. Sign in again.".into(),
             )));
         } else {
-            self.send(Event::DialogProblem(e.to_string()));
+            self.send(Event::DialogProblem {
+                kind,
+                message: e.to_string(),
+            });
         }
     }
 
@@ -1373,7 +1512,7 @@ impl Hands {
                 server,
                 members: member_rows(&list),
             }),
-            Err(e) => self.dialog_problem(e).await,
+            Err(e) => self.dialog_problem(DialogKind::Members, e).await,
         }
     }
 
@@ -1385,7 +1524,7 @@ impl Hands {
                 self.members(server).await;
                 self.refresh().await;
             }
-            Err(e) => self.dialog_problem(e).await,
+            Err(e) => self.dialog_problem(DialogKind::Members, e).await,
         }
     }
 
@@ -1395,19 +1534,37 @@ impl Hands {
             (st.session.clone(), st.user_id.clone())
         };
         let (Some(s), Some(me)) = (session, me) else {
-            self.send(Event::DialogProblem(
-                "DiscVault couldn't reach its server to check your account. Try again in a minute.".into(),
-            ));
+            self.send(Event::DialogProblem {
+                kind: DialogKind::Leave,
+                message: "DiscVault couldn't reach its server to check your account. Try again in a minute.".into(),
+            });
             return;
         };
         let name = self.server_name(&server);
         match self.api.remove_member(&s, &server, &me).await {
             Ok(()) => {
-                self.send(Event::Left(server));
+                self.send(Event::Left(server.clone()));
                 self.note(format!("You left {name}."));
+                // the server turns off this account's vaults in that Discord
+                // server: stop uploads into it and remove what they posted
+                // while their webhooks are still known
+                let (gone, guild) = {
+                    let st = self.state();
+                    let guild = st
+                        .servers
+                        .as_ref()
+                        .and_then(|list| list.iter().find(|s| s.id == server))
+                        .map(|s| s.guild_id.clone());
+                    let gone: Vec<VaultInfo> = match &guild {
+                        Some(g) => st.vaults.iter().filter(|v| &v.guild_id == g).cloned().collect(),
+                        None => Vec::new(),
+                    };
+                    (gone, guild)
+                };
+                self.retire(gone, guild.into_iter().collect()).await;
                 self.refresh().await;
             }
-            Err(e) => self.dialog_problem(e).await,
+            Err(e) => self.dialog_problem(DialogKind::Leave, e).await,
         }
     }
 
@@ -1418,7 +1575,7 @@ impl Hands {
                 server,
                 invites: invite_rows(&list),
             }),
-            Err(e) => self.dialog_problem(e).await,
+            Err(e) => self.dialog_problem(DialogKind::Invite, e).await,
         }
     }
 
@@ -1432,7 +1589,7 @@ impl Hands {
                 });
                 self.invites(server).await;
             }
-            Err(e) => self.dialog_problem(e).await,
+            Err(e) => self.dialog_problem(DialogKind::Invite, e).await,
         }
     }
 
@@ -1443,7 +1600,7 @@ impl Hands {
                 self.note("Invite turned off. Its link no longer works.");
                 self.invites(server).await;
             }
-            Err(e) => self.dialog_problem(e).await,
+            Err(e) => self.dialog_problem(DialogKind::Invite, e).await,
         }
     }
 
@@ -1458,7 +1615,10 @@ impl Hands {
                     files: p.file_count,
                 },
             }),
-            Err(e) => self.send(Event::DialogProblem(invite_problem(e))),
+            Err(e) => self.send(Event::DialogProblem {
+                kind: DialogKind::Join,
+                message: invite_problem(e),
+            }),
         }
     }
 
@@ -1470,8 +1630,11 @@ impl Hands {
                 self.note(format!("You joined {}.", server.name));
                 self.refresh().await;
             }
-            Err(ApiError::SignedOut) => self.dialog_problem(ApiError::SignedOut).await,
-            Err(e) => self.send(Event::DialogProblem(invite_problem(e))),
+            Err(ApiError::SignedOut) => self.dialog_problem(DialogKind::Join, ApiError::SignedOut).await,
+            Err(e) => self.send(Event::DialogProblem {
+                kind: DialogKind::Join,
+                message: invite_problem(e),
+            }),
         }
     }
 
@@ -1495,8 +1658,20 @@ impl Hands {
                 self.note(done);
                 self.refresh_library().await;
             }
-            Err(ApiError::SignedOut) => self.dialog_problem(ApiError::SignedOut).await,
+            Err(ApiError::SignedOut) => self.dialog_problem(DialogKind::Rename, ApiError::SignedOut).await,
             Err(e) => self.problem(format!("Couldn't change {name}: {e}")),
+        }
+    }
+
+    async fn rename_server(self: &Arc<Self>, server: String, name: String) {
+        let Some(s) = self.session() else { return };
+        match self.api.rename_server(&s, &server, &name).await {
+            Ok(renamed) => {
+                self.send(Event::Renamed(server));
+                self.note(format!("Renamed the server to {}.", renamed.name));
+                self.refresh().await;
+            }
+            Err(e) => self.dialog_problem(DialogKind::Rename, e).await,
         }
     }
 
@@ -1795,7 +1970,9 @@ pub fn tiles(servers: Option<&[Server]>, files: &[LibraryFile], can_upload: bool
                     implicit: false,
                 })
                 .collect();
-            if files.iter().any(|f| f.server_id.is_none()) {
+            // older files, and your own in a server you left or were removed from
+            let outside = |f: &LibraryFile| f.server_id.as_ref().is_none_or(|id| !list.iter().any(|s| &s.id == id));
+            if files.iter().any(outside) {
                 out.push(ServerTile {
                     id: String::new(),
                     name: "Other files".to_owned(),
@@ -1817,6 +1994,27 @@ pub fn tiles(servers: Option<&[Server]>, files: &[LibraryFile], can_upload: bool
             implicit: true,
         }],
     }
+}
+
+/// What `/servers` answered.
+enum ServersReply {
+    List(Vec<Server>),
+    /// 404: a DiscVault server without shared servers.
+    Older,
+    /// Anything else: keep what we had.
+    Failed(ApiError),
+}
+
+/// The vaults in `old` (the list and the newest one) whose webhook isn't in
+/// `new`, each once.
+fn gone_vaults(old: &[VaultInfo], newest: Option<&VaultInfo>, new: &[VaultInfo]) -> Vec<VaultInfo> {
+    let mut gone: Vec<VaultInfo> = Vec::new();
+    for v in old.iter().chain(newest) {
+        if !new.iter().any(|n| n.webhook_id == v.webhook_id) && !gone.iter().any(|g| g.webhook_id == v.webhook_id) {
+            gone.push(v.clone());
+        }
+    }
+    gone
 }
 
 pub fn member_rows(members: &[Member]) -> Vec<MemberRow> {
@@ -1971,6 +2169,57 @@ mod tests {
                 list[1].can_upload
             ),
             ("", "Other files", true, false)
+        );
+    }
+
+    fn vault(guild: &str, webhook: &str) -> VaultInfo {
+        VaultInfo {
+            guild_id: guild.into(),
+            channel_id: "1".into(),
+            webhook_id: webhook.into(),
+            connected_at: "2026-12-01".into(),
+            server_id: None,
+            webhook: None,
+        }
+    }
+
+    #[test]
+    fn vaults_that_go_away_are_found_once() {
+        let old = [vault("701", "501"), vault("702", "502")];
+        let newest = vault("702", "502");
+        let gone = gone_vaults(&old, Some(&newest), &[vault("702", "502")]);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].webhook_id, "501");
+        assert!(gone_vaults(&old, Some(&newest), &old).is_empty());
+        // a changed channel in the same Discord server: the old webhook goes
+        let gone = gone_vaults(&old, None, &[vault("701", "601"), vault("702", "502")]);
+        assert_eq!(gone[0].webhook_id, "501");
+    }
+
+    #[test]
+    fn files_of_a_server_you_left_sit_under_other_files() {
+        let server = Server {
+            id: "sp_1".into(),
+            guild_id: "701".into(),
+            name: "Film club".into(),
+            role: Role::Member,
+            can_upload: false,
+            member_count: 9,
+            file_count: 40,
+            total_bytes: 5,
+        };
+        let mut here = entry("h", "here.mkv", 5, PostedBy::Other, false, "2026-12-01T09:00:00Z");
+        here.server_id = Some("sp_1".into());
+        assert_eq!(
+            tiles(Some(std::slice::from_ref(&server)), &[here.clone()], true).len(),
+            1
+        );
+        let mut left = entry("l", "left.mkv", 5, PostedBy::OldVault, true, "2026-12-01T09:00:00Z");
+        left.server_id = Some("sp_gone".into());
+        let list = tiles(Some(&[server]), &[here, left], true);
+        assert_eq!(
+            list.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["Film club", "Other files"]
         );
     }
 

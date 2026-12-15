@@ -218,7 +218,7 @@ async fn members_remove_and_leave() {
     api.remove_member(&session(), "sp_aaaaaaaaaaaa", "2").await.unwrap();
     assert_eq!(
         api.remove_member(&session(), "sp_aaaaaaaaaaaa", "1").await.unwrap_err(),
-        ApiError::Refused("The owner can't leave.".into())
+        ApiError::Forbidden("The owner can't leave.".into())
     );
     // ids that aren't ids never reach a URL
     assert!(api.members(&session(), "../files").await.is_err());
@@ -324,7 +324,7 @@ async fn previews_and_accepts_an_invite() {
     );
     assert_eq!(
         api.accept_invite(&session(), "Rm0_removed0").await.unwrap_err(),
-        ApiError::Refused("You were removed from this server".into())
+        ApiError::Forbidden("You were removed from this server".into())
     );
 }
 
@@ -388,7 +388,7 @@ async fn moves_and_renames_a_file() {
     api.edit_file(&session(), "vv_a1", Some("Goa.mp4"), None).await.unwrap();
     assert!(matches!(
         api.edit_file(&session(), "vv_theirs", Some("x"), None).await,
-        Err(ApiError::Refused(_))
+        Err(ApiError::Forbidden(_))
     ));
     let bodies: Vec<Value> = asked(&server)
         .await
@@ -515,6 +515,29 @@ async fn a_plain_save_sends_no_guild_or_folder() {
     assert!(bodies[0].get("guildId").is_none() && bodies[0].get("folder").is_none());
     assert_eq!(bodies[1]["guildId"], "701");
     assert!(bodies[1].get("folder").is_none(), "the top level is left out");
+}
+
+/// Removed from the server while uploading: the save is refused with 403,
+/// which the app tells apart from other refusals.
+#[tokio::test]
+async fn a_save_into_a_server_you_left_is_forbidden() {
+    let server = awake_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/files"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({"error": "You were removed from this server"})))
+        .mount(&server)
+        .await;
+    let m = vault_core::Manifest::parse(include_str!(
+        "../../../../../packages/core/fixtures/manifests/web-made.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        api(&server)
+            .save_file_to(&session(), &m, None, Some("701"), "")
+            .await
+            .unwrap_err(),
+        ApiError::Forbidden("You were removed from this server".into())
+    );
 }
 
 // ------------------------------------------------------------ A4: fetch through the vault that posted it

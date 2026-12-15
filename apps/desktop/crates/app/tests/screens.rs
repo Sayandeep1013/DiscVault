@@ -8,8 +8,8 @@ use std::{cell::RefCell, sync::Arc};
 use discvault::{
     model::{
         Account, Action, AppUpdate, Dialog, Direction, EditDialog, FileRow, Gate, InviteDialog, InviteRow, JoinPreview,
-        JoinStep, MemberRow, MembersDialog, Model, Page, Secret, ServerTile, Status, Step, TransferRow, TransferState,
-        UploadDialog,
+        JoinStep, MemberRow, MembersDialog, Model, Page, RenameDialog, Secret, ServerTile, Status, Step, TransferRow,
+        TransferState, UploadDialog,
     },
     motion,
     skin::{self, Skin},
@@ -907,4 +907,69 @@ fn renaming_a_file() {
             folder: Some(String::new()),
         }]
     );
+}
+
+// ------------------------------------------------------------ review fixes: rename, stopped uploads
+
+fn rename(name: &str) -> Dialog {
+    Dialog::Rename(RenameDialog {
+        server: "sp_river".into(),
+        name: name.into(),
+        saving: false,
+        problem: None,
+    })
+}
+
+#[test]
+fn rename_server() {
+    check("rename_dialog", || with_dialog(rename("River's server")));
+}
+
+#[test]
+fn renaming_a_server() {
+    let mut m = servers();
+    assert!(click(&mut m, "Rename server").is_empty());
+    assert_eq!(m.dialog, Some(rename("River's server")));
+    let mut m = with_dialog(rename("  River's films "));
+    assert_eq!(
+        click(&mut m, "Save"),
+        vec![Action::RenameServer {
+            server: "sp_river".into(),
+            name: "River's films".into(),
+        }]
+    );
+    // 1 to 60 characters, as the server asks
+    for bad in ["   ".to_owned(), "x".repeat(61)] {
+        let mut m = with_dialog(rename(&bad));
+        assert!(click(&mut m, "Save").is_empty());
+        assert!(matches!(&m.dialog, Some(Dialog::Rename(d)) if d.problem.is_some()));
+    }
+    // only the owner renames
+    let mut m = in_server("sp_film");
+    let actions = RefCell::new(Vec::new());
+    let h = harness(&mut m, &actions);
+    assert!(h.query_by_label("Rename server").is_none());
+}
+
+#[test]
+fn a_stopped_upload_can_only_be_cancelled() {
+    let mut m = signed_in();
+    m.gate = Gate::Ready;
+    m.page = Page::Transfers;
+    m.transfers = vec![TransferRow {
+        id: "up:vv_x".into(),
+        name: "Film night.mkv".into(),
+        size: 2_000_000,
+        direction: Direction::Up,
+        state: TransferState::Stopped {
+            done: 1_000_000,
+            message: "You're no longer in this server. Cancel removes what was uploaded.".into(),
+        },
+    }];
+    {
+        let actions = RefCell::new(Vec::new());
+        let h = harness(&mut m, &actions);
+        assert!(h.query_by_label("Try again").is_none());
+    }
+    assert_eq!(click(&mut m, "Cancel"), vec![Action::Cancel("up:vv_x".into())]);
 }
