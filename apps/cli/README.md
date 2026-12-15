@@ -10,7 +10,9 @@ Requires Node.js 20+.
 
 ## Setup
 
-You need your own Discord bot and a private server:
+The CLI works through your own Discord bot and a private server. (The [website](https://discvault.onrender.com) and the [Windows app](https://github.com/Sayandeep1013/DiscVault/releases/latest) need no bot: you just pick a channel.)
+
+To set up the bot:
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications), add a bot, and copy its token.
 2. Invite the bot to your server with permission to read and send messages and attach files.
@@ -33,7 +35,7 @@ Install globally to drop the `npx`: `npm install -g discvault`.
 
 ## More
 
-Web dashboard, architecture and design notes: [github.com/Sayandeep1013/DiscVault](https://github.com/Sayandeep1013/DiscVault)
+Website, Windows app, architecture and design notes: [github.com/Sayandeep1013/DiscVault](https://github.com/Sayandeep1013/DiscVault)
 
 ## License
 

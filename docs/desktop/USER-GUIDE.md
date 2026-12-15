@@ -2,6 +2,8 @@
 
 DiscVault keeps your files in a channel of your own Discord server. Files are split into pieces of up to 9 MB, sent straight from your PC to Discord, and joined again, checked piece by piece, when you download them.
 
+![The DiscVault library](../../screenshots/readme/desktop-library.png)
+
 ## Install
 
 1. Open the [latest release](https://github.com/Sayandeep1013/DiscVault/releases/latest) and download **DiscVault-win-Setup.exe**.
@@ -24,6 +26,8 @@ DiscVault-win-Setup.exe --installto "D:\Apps\DiscVault"
 2. **Pick the channel.** Discord's own screen asks which server and channel DiscVault may post to. Choose a channel only you use, for example `#vault`. Tip: mute that channel in Discord.
 3. Done. The library opens.
 
+![The first screen: Sign in with Discord](../../screenshots/readme/desktop-welcome.png)
+
 ## Every day
 
 | To | Do |
@@ -31,12 +35,15 @@ DiscVault-win-Setup.exe --installto "D:\Apps\DiscVault"
 | Upload | Drag files onto the window, or **Upload files** |
 | Download | Select a file, **Download**, choose where |
 | Delete | Select a file, **Delete**. It's removed from Discord too, and can't be undone |
-| Pause, resume, cancel | **Transfers** page |
+| Pause, resume, cancel | **Transfers** page (the arrows button on the left) |
 | Find a file | The search box, or the type filters |
 
 Closing the window while an upload runs asks first. If you quit anyway, the upload carries on from where it stopped the next time you open DiscVault.
 
 ## Settings
+
+![Settings, with an update ready to install](../../screenshots/readme/desktop-settings-update.png)
+
 
 - **Look:** Blueprint or Discord.
 - **Pieces at once** (1 to 3): more is faster on a fast connection.
