@@ -114,6 +114,83 @@ pub fn windows_animates() -> bool {
     ok == 0 || on != 0
 }
 
+/// The names of the "DiscVault is running" mutex and the "show your window"
+/// event. Each `DISCVAULT_PROFILE` is its own app, so a test profile can run
+/// next to the real one (plan E2).
+#[cfg(windows)]
+fn instance_names() -> (String, String) {
+    let suffix = match std::env::var("DISCVAULT_PROFILE") {
+        Ok(p) if !p.trim().is_empty() => format!(".{}", p.trim()),
+        _ => String::new(),
+    };
+    (
+        format!("Local\\DiscVault.running{suffix}"),
+        format!("Local\\DiscVault.show{suffix}"),
+    )
+}
+
+/// Makes this the only DiscVault for this Windows user. Closing the window
+/// leaves the app running in the tray, so opening DiscVault again from the
+/// Start menu must bring that one back, not start a second copy that would
+/// pick up the same unfinished uploads.
+///
+/// Returns false when another copy is already running: it has been asked to
+/// show its window, and this process should end. Otherwise `on_show` is called
+/// (on its own thread) each time a later launch asks for the window.
+#[cfg(windows)]
+pub fn single_instance(on_show: impl Fn() + Send + 'static) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0},
+        System::Threading::{
+            CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+        },
+        UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY},
+    };
+    let (running, show) = instance_names();
+    let (running, show) = (wide(&running), wide(&show));
+    // SAFETY: the name is NUL-terminated and outlives the call. The handle is
+    // never closed: Windows drops the mutex when this process ends.
+    let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, running.as_ptr()) };
+    // SAFETY: reads this thread's last error, set by CreateMutexW just above.
+    let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if mutex.is_null() {
+        // can't tell; better two copies than none
+        return true;
+    }
+    if already {
+        // SAFETY: the name is NUL-terminated; the handle is closed below.
+        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, show.as_ptr()) };
+        if !event.is_null() {
+            // SAFETY: plain calls on a handle we own. This process was started by
+            // the user, so it may hand the right to come to the front to the other.
+            unsafe {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(event);
+                CloseHandle(event);
+            }
+        }
+        return false;
+    }
+    // SAFETY: an auto-reset event, not signalled; the name is NUL-terminated.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, show.as_ptr()) };
+    if event.is_null() {
+        return true;
+    }
+    // a HANDLE is a raw pointer, so it crosses to the thread as a number
+    let event = event as usize;
+    let _ = std::thread::Builder::new()
+        .name("show-window".into())
+        .spawn(move || loop {
+            // SAFETY: the event handle stays open for the life of the process.
+            let woke = unsafe { WaitForSingleObject(event as _, INFINITE) };
+            if woke != WAIT_OBJECT_0 {
+                return;
+            }
+            on_show();
+        });
+    true
+}
+
 /// Stand-in for Credential Manager: kept for this run only.
 #[cfg(not(windows))]
 static SESSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -142,6 +219,11 @@ pub fn keep_awake(_on: bool) {}
 
 #[cfg(not(windows))]
 pub fn windows_animates() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub fn single_instance(_on_show: impl Fn() + Send + 'static) -> bool {
     true
 }
 

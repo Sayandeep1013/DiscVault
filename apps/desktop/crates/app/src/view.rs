@@ -1184,6 +1184,17 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
                 out.push(Action::SetKeepAwake(awake));
             }
         });
+        section(ui, p, "Closing the window", |ui| {
+            let mut quits = m.prefs.close_quits;
+            if switch(ui, p, &mut quits, "Quit DiscVault when the window closes").changed() {
+                out.push(Action::SetCloseQuits(quits));
+            }
+            muted(
+                ui,
+                p,
+                "Off: DiscVault keeps running in the system tray, by the clock, so uploads and downloads carry on. Quit it from its icon there.",
+            );
+        });
         section(ui, p, "Vault channel", |ui| {
             ui.horizontal(|ui| {
                 let vault = m
@@ -1245,14 +1256,14 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
                     muted(
                         ui,
                         p,
-                        format!("DiscVault {version} is ready. It installs when your transfers finish and you restart DiscVault."),
+                        format!("DiscVault {version} is ready. It installs when your transfers finish and DiscVault starts again."),
                     );
                 }
                 AppUpdate::Ready(version) => {
                     muted(
                         ui,
                         p,
-                        format!("DiscVault {version} is ready. It installs the next time you open DiscVault, or now."),
+                        format!("DiscVault {version} is ready. It installs the next time DiscVault starts, or now."),
                     );
                 }
                 AppUpdate::Restarting => {

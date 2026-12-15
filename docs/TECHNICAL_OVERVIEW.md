@@ -452,7 +452,7 @@ The browser is the wrong place for a 30 GB file: tabs get closed, laptops sleep,
 
 ### 12.1 Why Rust and egui
 
-The plan called for an app that is idle at zero CPU, small, and testable in CI. egui (eframe 0.38, OpenGL) repaints only on input or progress; the release exe is 10.9 MB. Tauri was rejected because its WebView2 UI brings its own browser processes. A known limit: egui does no complex text shaping (Arabic, Indic scripts), so Windows' own fonts are loaded as fallbacks to at least show CJK and emoji.
+The plan called for an app that is idle at zero CPU, small, and testable in CI. egui (eframe 0.38) repaints only on input or progress; the release exe is 10.9 MB (0.1.1). From 0.1.2 it draws with `wgpu` on the power-saving GPU: through Vulkan when that GPU is AMD's, Direct3D 12 otherwise (`graphics.rs` `choose`). 0.1.0 and 0.1.1 used OpenGL. On a 144 Hz Radeon laptop the whole screen flickered while the app was open, with OpenGL and with Direct3D 12 when the app idled; AMD's Direct3D 12 driver also kept a CPU core at 100% while the app was idle, even in the tray. Through Vulkan neither happens (README, "Known issues"; log in `docs/desktop/evidence/2026-12-15-flicker-tray-resume.md`). Test switches, read once at start: `DISCVAULT_GPU` (`low`, `high`, `software` for WARP), `DISCVAULT_COMPOSED=1` (a DirectComposition swap chain with a transparent window, which keeps Windows from flipping the window straight to the screen), `DISCVAULT_STEADY_FPS=N` (redraw N times a second instead of on demand). `WGPU_BACKEND`, `WGPU_POWER_PREF` and `WGPU_DX12_PRESENTATION_SYSTEM` still apply. Each start writes what it used, and the GPUs it saw, to `graphics.txt` in the data folder. Tauri was rejected because its WebView2 UI brings its own browser processes. A known limit: egui does no complex text shaping (Arabic, Indic scripts), so Windows' own fonts are loaded as fallbacks to at least show CJK and emoji.
 
 ### 12.2 Structure
 
@@ -496,7 +496,7 @@ Velopack packs the app on each `desktop-vX.Y.Z` tag (`.github/workflows/release.
 | CPU, idle | 0 % |
 | 1 GiB upload | 3.0 MiB/s, at most 44 MiB of memory, about 4 % of one core |
 | 1 GiB download | 7.1 MiB/s, at most 61 MiB |
-| Memory, idle, with the window | 163 MiB, of which about 139 MB is the GPU driver's OpenGL and shader compiler DLLs; the engine alone idles at 24 MiB |
+| Memory, idle, with the window | 163 MiB, of which about 139 MB is the GPU driver's OpenGL and shader compiler DLLs; the engine alone idles at 24 MiB (0.1.1, OpenGL; not yet measured with Direct3D 12) |
 
 ---
 

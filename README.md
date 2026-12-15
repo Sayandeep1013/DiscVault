@@ -24,7 +24,8 @@ DiscVault cuts each file into 9 MiB pieces, posts them to a channel you own, and
 
 - Sign in with Discord in your browser, pick your vault channel on Discord's own screen, then drag files in. No bot, no tokens.
 - Files go straight from your PC to Discord, with no size limit; DiscVault's server never carries them.
-- Pause, resume and cancel. An upload cut short (closed window, lost connection) carries on where it stopped.
+- Pause, resume and cancel. An upload or download cut short (quit, restart, lost connection) carries on where it stopped.
+- Closing the window keeps DiscVault running in the system tray, so a transfer isn't lost by accident. Quit it from the tray icon, or turn on "Quit DiscVault when the window closes" in Settings.
 - Two looks: Blueprint and Discord. Idle, it uses no CPU.
 - Installs per user without admin rights, shows up in Windows search, and updates itself from GitHub Releases.
 
@@ -110,6 +111,23 @@ Plain `vX.Y.Z` tags are the CLI's.
 - Anyone who has a piece's Discord link can open that piece. Don't store files that must stay secret; encryption is a planned option.
 - If the channel or its messages are deleted in Discord, the files go with them.
 - The app isn't code-signed yet, so Windows shows "Windows protected your PC" on first install: **More info**, then **Run anyway**.
+
+## Known issues
+
+### Screen flickered while the Windows app was open (fixed in 0.1.2)
+
+**What happened:** on some laptops with AMD Radeon graphics, the whole screen flickered while DiscVault 0.1.0 or 0.1.1 was open, and once in a while went black for a moment. Other apps were fine. It was seen on a laptop whose 144 Hz screen is driven by the AMD graphics built into the processor, with a second NVIDIA GPU.
+
+**Why:** DiscVault draws only when something changes, so its frame rate jumps between 0 and 144. On that laptop, AMD's OpenGL driver (0.1.1) and AMD's Direct3D 12 driver both made the screen flicker when the app went idle like that; drawing at a steady rate, or on the NVIDIA GPU, stopped it. AMD's Direct3D 12 driver also kept a processor core at 100% whenever the app was idle, even in the tray.
+
+**Fix:** from 0.1.2 the app draws through Vulkan on AMD graphics (Direct3D 12 on Intel and NVIDIA). On the same laptop: no flicker, no processor use while idle. The full log is in [docs/desktop/evidence/2026-12-15-flicker-tray-resume.md](docs/desktop/evidence/2026-12-15-flicker-tray-resume.md).
+
+**If you still see flicker on 0.1.2 or later:**
+1. Update the AMD graphics driver from AMD's website.
+2. Run DiscVault on the other GPU: Windows Settings, System, Display, Graphics, add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\` for a normal install), choose **High performance**, then quit DiscVault from its tray icon and start it again.
+3. [Open an issue](https://github.com/Sayandeep1013/DiscVault/issues) with your laptop model, graphics driver version and the file `%APPDATA%\DiscVault\graphics.txt` (it says how DiscVault drew).
+
+If you set **High performance** to get around the flicker on 0.1.1, you can set it back to **Let Windows decide** on 0.1.2.
 
 ## License
 

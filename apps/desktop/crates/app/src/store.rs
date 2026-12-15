@@ -89,6 +89,41 @@ pub fn forget_cache(dir: &Path) {
     let _ = std::fs::remove_file(cache_file(dir));
 }
 
+/// A download that hasn't finished. Its pieces so far are in `<dest>.part`;
+/// kept here so it comes back in Transfers, ready to resume, after DiscVault
+/// was closed or the PC restarted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDownload {
+    pub file_id: String,
+    pub dest: PathBuf,
+    /// The DiscVault account that started it, so it never comes back for another.
+    pub owner: Option<String>,
+}
+
+fn downloads_file(dir: &Path) -> PathBuf {
+    dir.join("downloads.json")
+}
+
+/// Empty when there is no file or it can't be read.
+pub fn load_downloads(dir: &Path) -> Vec<SavedDownload> {
+    std::fs::read_to_string(downloads_file(dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_downloads(dir: &Path, list: &[SavedDownload]) -> Result<(), String> {
+    if list.is_empty() {
+        return match std::fs::remove_file(downloads_file(dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+    write_whole(&downloads_file(dir), &text)
+}
+
 /// Writes a temporary file and renames it over the old one, so a crash never
 /// leaves half a file.
 fn write_whole(path: &Path, text: &str) -> Result<(), String> {
@@ -140,5 +175,22 @@ mod tests {
         assert_eq!(load_cache(dir.path()), Some(c));
         forget_cache(dir.path());
         assert_eq!(load_cache(dir.path()), None);
+    }
+
+    #[test]
+    fn unfinished_downloads_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_downloads(dir.path()).is_empty(), "nothing saved yet");
+        let list = vec![SavedDownload {
+            file_id: "vv_movie".into(),
+            dest: PathBuf::from("G:/Watchmen.mp4"),
+            owner: Some("u1".into()),
+        }];
+        save_downloads(dir.path(), &list).unwrap();
+        assert_eq!(load_downloads(dir.path()), list);
+        // an empty list removes the file, and removing it twice is fine
+        save_downloads(dir.path(), &[]).unwrap();
+        save_downloads(dir.path(), &[]).unwrap();
+        assert!(!dir.path().join("downloads.json").exists());
     }
 }

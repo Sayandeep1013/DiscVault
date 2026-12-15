@@ -226,6 +226,28 @@ impl Hands {
         self.send(Event::TransferGone(id.to_owned()));
     }
 
+    /// Writes the unfinished downloads to disk, so they come back after a
+    /// restart. Called whenever the list changes.
+    fn save_downloads(&self) {
+        let list = {
+            let st = self.state();
+            let mut list: Vec<_> = st
+                .downloads
+                .iter()
+                .map(|(id, dest)| store::SavedDownload {
+                    file_id: id.clone(),
+                    dest: dest.clone(),
+                    owner: st.user_id.clone(),
+                })
+                .collect();
+            list.sort_by(|a, b| a.file_id.cmp(&b.file_id));
+            list
+        };
+        if let Err(e) = store::save_downloads(&self.dir, &list) {
+            tracing::warn!("couldn't save the download list: {e}");
+        }
+    }
+
     fn hooks(&self) -> Arc<WebhookClient> {
         let mut st = self.state();
         let n = st.pieces_at_once as usize;
@@ -259,6 +281,7 @@ impl Hands {
             }
             Cmd::Download { id, dest } => {
                 self.state().downloads.insert(id.clone(), dest);
+                self.save_downloads();
                 self.download(id).await;
             }
             Cmd::Delete(id) => self.delete(id).await,
@@ -342,12 +365,56 @@ impl Hands {
             let me = self.clone();
             tokio::spawn(async move { me.run_upload(id).await });
         }
-        match waiting {
-            0 => {}
-            1 => self.note("1 upload was interrupted. Resume it in Transfers."),
-            n => self.note(format!("{n} uploads were interrupted. Resume them in Transfers.")),
+        let downloads = self.restore_downloads(me.as_deref());
+        match (waiting, downloads) {
+            (0, 0) => {}
+            (1, 0) => self.note("1 upload was interrupted. Resume it in Transfers."),
+            (n, 0) => self.note(format!("{n} uploads were interrupted. Resume them in Transfers.")),
+            (0, 1) => self.note("1 download was interrupted. Resume it in Transfers."),
+            (0, n) => self.note(format!("{n} downloads were interrupted. Resume them in Transfers.")),
+            (u, d) => self.note(format!(
+                "{} transfers were interrupted. Resume them in Transfers.",
+                u + d
+            )),
         }
         self.run_deletes().await;
+    }
+
+    /// Brings back this account's unfinished downloads as paused rows: Resume
+    /// keeps the checked pieces already in `<dest>.part` and fetches the rest.
+    /// Downloads of files no longer in the library, or of another account, are
+    /// dropped from the list. Returns how many came back.
+    fn restore_downloads(&self, me: Option<&str>) -> usize {
+        let mut back = 0;
+        for saved in store::load_downloads(&self.dir) {
+            let mine = match (me, saved.owner.as_deref()) {
+                (Some(me), Some(owner)) => me == owner,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            let file = self
+                .state()
+                .library
+                .iter()
+                .find(|f| f.manifest.file_id == saved.file_id)
+                .cloned();
+            let Some(file) = file.filter(|_| mine) else { continue };
+            let size = file.manifest.size;
+            let done = std::fs::metadata(DownloadEngine::part_path(&saved.dest))
+                .map(|m| m.len().min(size))
+                .unwrap_or(0);
+            self.state().downloads.insert(saved.file_id.clone(), saved.dest);
+            self.row(
+                &format!("down:{}", saved.file_id),
+                &file.manifest.title,
+                size,
+                Direction::Down,
+                TransferState::Paused { done },
+            );
+            back += 1;
+        }
+        self.save_downloads();
+        back
     }
 
     async fn sign_in(self: &Arc<Self>) {
@@ -539,7 +606,7 @@ impl Hands {
     /// The sign-in is over (signed out, or the server ended it): every transfer
     /// stops and is thrown away, and nothing of this account stays on the PC.
     async fn end_sign_in(self: &Arc<Self>) {
-        let (rows_running, uploads) = {
+        let (rows_running, uploads, downloads) = {
             let st = self.state();
             for c in st.running.values() {
                 c.cancel.store(true, Ordering::SeqCst);
@@ -548,6 +615,7 @@ impl Hands {
             (
                 st.running.keys().cloned().collect::<Vec<_>>(),
                 st.uploads.keys().cloned().collect::<Vec<_>>(),
+                st.downloads.keys().cloned().collect::<Vec<_>>(),
             )
         };
         platform::forget_session();
@@ -566,6 +634,11 @@ impl Hands {
         for id in uploads {
             upload::forget_job(&store::transfers_dir(&self.dir), &id).await;
             self.gone(&format!("up:{id}"));
+        }
+        // the list is empty now; a paused download's `.part` stays where the user put it
+        let _ = store::save_downloads(&self.dir, &[]);
+        for id in downloads {
+            self.gone(&format!("down:{id}"));
         }
         for row in rows_running {
             self.gone(&row);
@@ -772,6 +845,7 @@ impl Hands {
         let (Some(file), Some(dest), Some(session)) = (file, dest, session) else {
             if !self.state().running.contains_key(&row) {
                 let dest = self.state().downloads.remove(&id);
+                self.save_downloads();
                 if let Some(dest) = dest {
                     let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
                 }
@@ -802,7 +876,7 @@ impl Hands {
                 bytes_per_sec: 0,
             },
         );
-        let speed = Speed::new(control.done.load(Ordering::SeqCst));
+        let speed = Speed::from_first_report();
         let progress = |p: vault_core::download::Progress| {
             control.done.store(p.bytes_done, Ordering::SeqCst);
             self.row(
@@ -824,6 +898,7 @@ impl Hands {
         match result {
             Ok(path) => {
                 self.state().downloads.remove(&id);
+                self.save_downloads();
                 self.gone(&row);
                 let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                 self.note(format!("Downloaded {name} to {folder}."));
@@ -832,6 +907,7 @@ impl Hands {
             Err(_) if control.cancel.load(Ordering::SeqCst) => {
                 let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
                 self.state().downloads.remove(&id);
+                self.save_downloads();
                 self.gone(&row);
             }
             Err(DownloadError::Paused) => {
@@ -1067,6 +1143,7 @@ impl Hands {
             self.drop_upload(id, None).await;
         } else if let Some(id) = row.strip_prefix("down:") {
             let dest = self.state().downloads.remove(id);
+            self.save_downloads();
             if let Some(dest) = dest {
                 let _ = tokio::fs::remove_file(DownloadEngine::part_path(&dest)).await;
             }
@@ -1171,7 +1248,7 @@ impl Hands {
                 }
                 self.send(Event::Update(AppUpdate::Ready(version.clone())));
                 self.note(format!(
-                    "DiscVault {version} is ready. It installs the next time you open DiscVault, or now: Settings, Restart to update."
+                    "DiscVault {version} is ready. It installs the next time DiscVault starts, or now: Settings, Restart to update."
                 ));
             }
             Ok(Err(e)) => {
@@ -1219,10 +1296,10 @@ impl Hands {
         match started {
             Ok(Ok(())) => self.send(Event::Update(AppUpdate::Restarting)),
             Ok(Err(e)) => self.problem(format!(
-                "Couldn't start the update ({}). It installs the next time you open DiscVault.",
+                "Couldn't start the update ({}). It installs the next time DiscVault starts.",
                 short_error(&e.to_string())
             )),
-            Err(_) => self.problem("Couldn't start the update. It installs the next time you open DiscVault."),
+            Err(_) => self.problem("Couldn't start the update. It installs the next time DiscVault starts."),
         }
     }
 }
@@ -1244,24 +1321,33 @@ fn is_permanent(e: &DeleteError) -> bool {
 
 /// Speed since a transfer (re)started, once it has run for a second.
 struct Speed {
-    since: Instant,
-    from: u64,
+    /// When counting began, and the bytes already done then.
+    start: std::sync::OnceLock<(Instant, u64)>,
 }
 
 impl Speed {
     fn new(from: u64) -> Self {
+        let start = std::sync::OnceLock::new();
+        let _ = start.set((Instant::now(), from));
+        Self { start }
+    }
+
+    /// Counts from the first progress it is shown. A resumed download first
+    /// reports the pieces it kept from its `.part` file; counting those as just
+    /// fetched showed hundreds of MB/s and "2 s left".
+    fn from_first_report() -> Self {
         Self {
-            since: Instant::now(),
-            from,
+            start: std::sync::OnceLock::new(),
         }
     }
 
     fn at(&self, done: u64) -> u64 {
-        let secs = self.since.elapsed().as_secs_f64();
+        let (since, from) = *self.start.get_or_init(|| (Instant::now(), done));
+        let secs = since.elapsed().as_secs_f64();
         if secs < 1.0 {
             0
         } else {
-            (done.saturating_sub(self.from) as f64 / secs) as u64
+            (done.saturating_sub(from) as f64 / secs) as u64
         }
     }
 }
@@ -1391,5 +1477,14 @@ mod tests {
     fn speed_waits_a_second() {
         let s = Speed::new(0);
         assert_eq!(s.at(5_000_000), 0);
+    }
+
+    #[test]
+    fn a_resumed_download_counts_from_what_it_kept() {
+        let s = Speed::from_first_report();
+        assert_eq!(s.at(2_000_000_000), 0, "the kept bytes set the start");
+        let (since, from) = *s.start.get().unwrap();
+        assert_eq!(from, 2_000_000_000);
+        assert!(since.elapsed().as_secs_f64() < 1.0);
     }
 }

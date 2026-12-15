@@ -4,16 +4,22 @@
 
 use std::{
     path::PathBuf,
+    sync::{
+        mpsc::{self, Receiver},
+        Arc, OnceLock,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use eframe::egui;
 
 use crate::{
+    graphics,
     model::{Action, AppUpdate, Direction, Gate, Model, Page, Status, TransferState},
     platform,
     skin::{self, Skin},
     store::{self, Settings},
+    tray::{self, Ask, Tray},
     view,
     worker::{Cmd, Event, Worker},
 };
@@ -22,12 +28,31 @@ use crate::{
 const UPDATE_EVERY_SECS: u64 = 24 * 60 * 60;
 
 pub fn run() -> eframe::Result {
+    // Opening DiscVault while it runs in the tray brings that copy's window
+    // back; this second process ends here without opening one of its own.
+    let (asks_tx, asks) = mpsc::channel::<Ask>();
+    let wake: Arc<OnceLock<egui::Context>> = Arc::default();
+    let (tx, waker) = (asks_tx.clone(), wake.clone());
+    let first = platform::single_instance(move || {
+        let _ = tx.send(Ask::Open);
+        if let Some(ctx) = waker.get() {
+            ctx.request_repaint();
+        }
+    });
+    if !first {
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: graphics::wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("DiscVault")
             .with_inner_size([1040.0, 680.0])
             .with_min_inner_size([760.0, 520.0])
             .with_drag_and_drop(true)
+            // only for the flicker tests: DirectComposition needs a see-through window
+            .with_transparent(graphics::switches().composed)
             .with_icon(std::sync::Arc::new(egui::IconData {
                 rgba: include_bytes!("../assets/icon/window-64.rgba").to_vec(),
                 width: 64,
@@ -38,8 +63,10 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "DiscVault",
         options,
-        Box::new(|cc| {
-            let mut window = Window::new(&cc.egui_ctx)?;
+        Box::new(move |cc| {
+            let _ = wake.set(cc.egui_ctx.clone());
+            graphics::record(&store::data_dir(), cc.wgpu_render_state.as_ref());
+            let mut window = Window::new(&cc.egui_ctx, &asks_tx, asks)?;
             // Fonts set during a frame only arrive in the next one, and the first
             // frame already draws with the look's named families: set them now.
             skin::apply(&cc.egui_ctx, window.model.prefs.skin);
@@ -60,10 +87,19 @@ struct Window {
     awake: bool,
     /// The user said quit, uploads or not.
     quitting: bool,
+    /// The icon by the clock; `None` if Windows wouldn't add it, and then
+    /// closing the window quits as it did before 0.1.2.
+    tray: Option<Tray>,
+    /// From the tray menu, and from a second launch of DiscVault.
+    asks: Receiver<Ask>,
 }
 
 impl Window {
-    fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    fn new(
+        ctx: &egui::Context,
+        asks_tx: &mpsc::Sender<Ask>,
+        asks: Receiver<Ask>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let dir = store::data_dir();
         let mut model = Model::new();
         let saved = store::load_settings(&dir);
@@ -83,6 +119,8 @@ impl Window {
             last_update_check,
             awake: false,
             quitting: false,
+            tray: Tray::new(ctx, asks_tx),
+            asks,
         };
         if now_secs().saturating_sub(window.last_update_check) >= UPDATE_EVERY_SECS {
             window.check_for_updates(false);
@@ -193,6 +231,10 @@ impl Window {
                 self.model.prefs.reduce_motion = on;
                 self.save_settings();
             }
+            Action::SetCloseQuits(on) => {
+                self.model.prefs.close_quits = on;
+                self.save_settings();
+            }
             Action::ChooseDownloads => {
                 let picked = rfd::FileDialog::new()
                     .set_title("Downloads folder")
@@ -228,6 +270,15 @@ impl Window {
         self.worker.send(Cmd::Upload(paths));
     }
 
+    /// Brings the window back from the tray, or from the taskbar.
+    fn show_window(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
     fn running_uploads(&self) -> usize {
         self.model
             .transfers
@@ -238,10 +289,75 @@ impl Window {
 }
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Runs before every frame, and also while the window is hidden in the
+    /// tray (then without drawing), whenever the worker or the tray wakes it.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(event) = self.worker.events.try_recv() {
             self.apply(event);
+        }
+
+        // keep the PC awake while anything moves (plan 4.4 step 6)
+        let want_awake = self.model.prefs.keep_awake && self.model.active_transfers() > 0;
+        if want_awake != self.awake {
+            platform::keep_awake(want_awake);
+            self.awake = want_awake;
+        }
+
+        let active = self.model.active_transfers();
+        if let Some(tray) = &mut self.tray {
+            tray.set_tooltip(tray::tooltip(active));
+        }
+
+        while let Ok(ask) = self.asks.try_recv() {
+            match ask {
+                Ask::Open => self.show_window(ctx),
+                // quitting from the tray mid-upload asks first, in the window
+                Ask::Quit => match self.running_uploads() {
+                    0 => {
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    n => {
+                        self.show_window(ctx);
+                        self.model.quit_prompt = Some(n);
+                    }
+                },
+            }
+        }
+
+        // Closing the window hides it in the tray, where transfers carry on.
+        // With "Quit DiscVault when the window closes" on (or no tray), closing
+        // mid-upload asks first; the upload resumes next time. Handled here, not
+        // in `ui`: a minimized window can be closed from the taskbar, and then
+        // eframe runs only `logic`.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            if self.tray.is_some() && !self.model.prefs.close_quits {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                let n = self.running_uploads();
+                if n > 0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.show_window(ctx);
+                    self.model.quit_prompt = Some(n);
+                }
+            }
+        }
+
+        if self.model.update == AppUpdate::Restarting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Opaque, also when the flicker tests make the window see-through.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if let Some(fps) = graphics::switches().steady_fps {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / fps));
         }
         if self.applied != Some(self.model.prefs.skin) {
             skin::apply(&ctx, self.model.prefs.skin);
@@ -262,26 +378,6 @@ impl eframe::App for Window {
         self.model.dropping = hovering && self.model.gate == Gate::Ready;
         if !dropped.is_empty() {
             self.upload(dropped);
-        }
-
-        // keep the PC awake while anything moves (plan 4.4 step 6)
-        let want_awake = self.model.prefs.keep_awake && self.model.active_transfers() > 0;
-        if want_awake != self.awake {
-            platform::keep_awake(want_awake);
-            self.awake = want_awake;
-        }
-
-        // closing mid-upload asks first; the upload resumes next time
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            let n = self.running_uploads();
-            if n > 0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.model.quit_prompt = Some(n);
-            }
-        }
-
-        if self.model.update == AppUpdate::Restarting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         for action in view::draw(ui, &mut self.model) {

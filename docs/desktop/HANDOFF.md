@@ -1,6 +1,15 @@
 # Handoff: where the desktop app and the webhook-vault website stand
 
-Last updated 15 Dec 2026. Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
+Last updated 15 Dec 2026 (afternoon). Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
+
+## Update, 15 Dec 2026 (afternoon): 0.1.2 in PR #28, not released
+
+- **PR #28** (`fix/desktop-flicker-dx12`, open, CI green at `1050f76`): wgpu instead of OpenGL, tray icon and close-to-tray, single instance, unfinished downloads saved in `downloads.json` and resumed after a restart, right speed after a resume, Settings switch "Quit DiscVault when the window closes", flicker test switches and `graphics.txt`.
+- **Drawing:** Vulkan on AMD graphics, Direct3D 12 on the rest (`graphics.rs` `choose`). AMD's Direct3D 12 driver kept a CPU core at 100% whenever the app was idle, even in the tray; Vulkan idles at 0.
+- **Tested live on the owner's PC:** close to tray, tray menu, second start brings back the first, a 3 GB download closed, quit at 81%, resumed, SHA-256 identical to the original.
+- **Flicker: not solved yet.** Owner: Direct3D 12 on demand flickers (once the whole screen went black); steady 60 fps did not. Next: the owner watches `claude-workspace\discvault-flicker-kit\tour.bat` (Vulkan on demand / 20 fps / 60 fps / Direct3D 12) and names the numbers that flicker. If Vulkan on demand still flickers, the likely fix is a steady low frame rate only while the window is in front.
+- **Not to do without the owner:** merge #28, push the `desktop-v0.1.2` tag.
+- Full log: `evidence/2026-12-15-flicker-tray-resume.md`.
 
 ## Update, 15 Dec 2026 (night): released, installed, updates itself
 
