@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS space_members (
   space_id    TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role        TEXT NOT NULL DEFAULT 'member',   -- 'owner' | 'member'
-  status      TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'removed'
+  status      TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'removed' | 'left'
   joined_at   TEXT NOT NULL,
   PRIMARY KEY (space_id, user_id)
 );
@@ -77,6 +77,10 @@ ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
   `created_at` in that guild, and the name is `guild_name`, or "<username>'s server" when that is empty.
 - Then insert an `active` member row (role `member`, or `owner` for the owner) for every `(user, guild)` in
   `bot_configs`, `ON CONFLICT DO NOTHING`.
+
+**Leaving** sets `status = 'left'` (not a deleted row, which the start-up backfill would bring back). A member who
+left comes back through an invite or by connecting a vault in that guild; a removed one never does. Leaving also
+turns off your webhook vaults in that guild.
 
 **The access rule, in one place.** `memberSpaceIds(userId)` returns the spaces with an active member row.
 Every listing, link, download and delete check uses it. `userHasGuild` becomes "an active member of the space
@@ -163,18 +167,18 @@ decides yes or no.
 ## 8. Work items
 
 ### Server (website backend)
-- [ ] S1 Tables, backfill, `memberSpaceIds`, access rule switched over. *Check: vitest (CI): backfill makes one owner per guild; a removed member sees no files but their own; `userHasGuild` follows membership.*
-- [ ] S2 Pick the channel keeps one active vault per guild; makes or joins the space; removed stays removed. *Check: vitest (CI).*
-- [ ] S3 `/servers`, members, leave and remove. *Check: vitest (CI): owner-only actions refuse members with 403; the owner can't leave.*
-- [ ] S4 Invites: create, list, revoke, preview, accept (expiry, max uses, revoked, removed member, already a member). *Check: vitest (CI); the code is never stored or logged.*
-- [ ] S5 Files: `folder`, `uploader`, `serverId`, `canEdit`; `POST` with `guildId`/`folder`; `PATCH`; owner delete. *Check: vitest (CI); the existing v2 tests still pass.*
-- [ ] S6 `/vault` `vaults[]`. *Check: vitest (CI): a browser session never gets `webhookUrl`.*
+- [x] S1 Tables, backfill, `memberSpaceIds`, access rule switched over. (CI run 49650797945: `servers-sql`, `servers`, `db-listing`, `sessions` tests.) *Check: vitest (CI): backfill makes one owner per guild; a removed member sees no files but their own; `userHasGuild` follows membership.*
+- [x] S2 Pick the channel keeps one active vault per guild; makes or joins the space; removed stays removed. (CI run 49650797945: `servers-sql`.) *Check: vitest (CI).*
+- [x] S3 `/servers`, members, leave and remove. (CI run 49650797945: `servers`.) *Check: vitest (CI): owner-only actions refuse members with 403; the owner can't leave.*
+- [x] S4 Invites: create, list, revoke, preview, accept (expiry, max uses, revoked, removed member, already a member). (CI run 49650797945: `invites`, `servers-sql`.) *Check: vitest (CI); the code is never stored or logged.*
+- [x] S5 Files: `folder`, `uploader`, `serverId`, `canEdit`; `POST` with `guildId`/`folder`; `PATCH`; owner delete. (CI run 49650797945: `files-sharing`, `folders`; existing v2 tests pass.) *Check: vitest (CI); the existing v2 tests still pass.*
+- [x] S6 `/vault` `vaults[]`. (CI run 49650797945: `servers`.) *Check: vitest (CI): a browser session never gets `webhookUrl`.*
 
 ### Website
-- [ ] W1 A server rail on the library page (Discord-like), a catalogue per server: folders, breadcrumb, search, uploader, size, date. *Check: component tests (CI) and a live look.*
-- [ ] W2 Server settings: rename, members (remove), invites (create, copy, revoke). *Check: component tests (CI).*
-- [ ] W3 `/join/[code]`: preview, sign-in and back, accept, open the server. *Check: live with the spare account.*
-- [ ] W4 Move or rename a file (folder picker). *Check: component test (CI).*
+- [ ] W1 A server rail on the library page (Discord-like), a catalogue per server: folders, breadcrumb, search, uploader, size, date. *Check: component tests (CI) and a live look.* Component tests pass (CI run 49650797945: `servers-ui`); the live look is still to do.
+- [x] W2 Server settings: rename, members (remove), invites (create, copy, revoke). (CI run 49650797945: `servers-ui`.) *Check: component tests (CI).*
+- [ ] W3 `/join/[code]`: preview, sign-in and back, accept, open the server. *Check: live with the spare account.* Built; unit tests pass (CI run 49650797945: `join-signin`, `servers-ui`); the live check is still to do.
+- [x] W4 Move or rename a file (folder picker). (CI run 49650797945: `servers-ui`, `files-sharing`.) *Check: component test (CI).*
 
 ### Desktop app
 - [ ] A1 `vault-core` API client for the new routes and fields (serde, unknown fields ignored). *Check: wiremock tests (CI).*
