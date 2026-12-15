@@ -54,6 +54,7 @@ vi.mock("@/lib/db", () => ({
   createLoginCode: vi.fn(async () => {}),
   getBotConfig: vi.fn(async () => botConfig),
   getAllBotConfigs: vi.fn(async () => (botConfig ? [botConfig] : [])),
+  botConfigForGuild: vi.fn(async () => null),
   getDecryptedBotToken: vi.fn(async () => (botConfig ? BOT_TOKEN : null)),
   botConfigToDiscVaultConfig: vi.fn(async () => ({ botToken: BOT_TOKEN })),
   getActiveWebhookVault: vi.fn(async () => vault),

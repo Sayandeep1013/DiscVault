@@ -20,15 +20,20 @@ export interface FakeState {
     deleted: boolean; createdAt: string; manifest: Manifest; manifestMessageId: string | null;
   }>;
   saved: Array<{ manifest: Manifest; meta: Record<string, unknown> }>;
+  /** Bot connections (kind 'bot' rows of bot_configs) */
+  bots: Array<{ userId: string; guildId: string; manifestChannelId: string; createdAt: string }>;
+  /** How often a route asked for the caller's bots (the download route's Discord scan does) */
+  botLookups: number;
 }
 
 export const state: FakeState = {
-  users: new Map(), spaces: [], members: [], invites: [], vaults: [], files: [], saved: [],
+  users: new Map(), spaces: [], members: [], invites: [], vaults: [], files: [], saved: [], bots: [], botLookups: 0,
 };
 
 export function reset(): void {
   state.users = new Map();
-  for (const k of ["spaces", "members", "invites", "vaults", "files", "saved"] as const) state[k].length = 0;
+  for (const k of ["spaces", "members", "invites", "vaults", "files", "saved", "bots"] as const) state[k].length = 0;
+  state.botLookups = 0;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -59,6 +64,11 @@ function serverFor(userId: string, s: FakeState["spaces"][number]) {
   };
 }
 
+const botConfig = (b: FakeState["bots"][number]) => ({
+  id: `bc_${b.userId}_${b.guildId}`, userId: b.userId, guildId: b.guildId, guildName: "", botUsername: "bot",
+  vaultChannelIds: [`c${b.guildId}`], manifestChannelId: b.manifestChannelId, lastSyncedAt: null,
+});
+
 function fileRow(f: FakeState["files"][number]) {
   return {
     id: f.id, ownerId: f.ownerId, guildId: f.guildId, webhookId: f.webhookId, manifestChannelId: "c1",
@@ -74,8 +84,18 @@ export const fakeDb = {
     return u ? { user_id: userId!, username: u.username, avatar: u.avatar, source: source ?? "web" } : null;
   },
   getBotConfig: async () => null,
-  getAllBotConfigs: async () => [],
-  botConfigToDiscVaultConfig: async () => ({ botToken: "BOT" }),
+  getAllBotConfigs: async (userId: string) => {
+    state.botLookups++;
+    return state.bots.filter((b) => b.userId === userId).map(botConfig);
+  },
+  botConfigForGuild: async (guildId: string, uploaderId: string | null) => {
+    const s = spaceOfGuild(guildId);
+    const ok = state.bots
+      .filter((b) => b.guildId === guildId && (b.userId === uploaderId || (!!s && isActive(s.id, b.userId))))
+      .sort((a, b) => (a.userId === uploaderId ? -1 : b.userId === uploaderId ? 1 : a.createdAt < b.createdAt ? -1 : 1));
+    return ok[0] ? botConfig(ok[0]) : null;
+  },
+  botConfigToDiscVaultConfig: async (c: { userId: string }) => ({ botToken: `BOT-${c.userId}` }),
 
   memberSpaceIds: async (userId: string) =>
     state.members.filter((m) => m.userId === userId && m.status === "active").map((m) => m.spaceId),
@@ -160,23 +180,21 @@ export const fakeDb = {
       fileCount: state.files.filter((f) => f.guildId === s.guildId && !f.deleted).length,
     };
   },
-  claimInviteUse: async (codeHash: string) => {
+  // One statement in db.ts: join, and count a use only when the membership changed
+  acceptInvite: async (codeHash: string, userId: string) => {
     const i = state.invites.find((x) => x.codeHash === codeHash && live(x));
     if (!i) return null;
-    i.uses++;
-    return i.spaceId;
-  },
-  joinSpace: async (spaceId: string, userId: string) => {
-    const m = member(spaceId, userId);
+    const m = member(i.spaceId, userId);
+    let joined = false;
     if (!m) {
-      state.members.push({ spaceId, userId, role: "member", status: "active", joinedAt: nowIso() });
-      return true;
-    }
-    if (m.status === "left") {
+      state.members.push({ spaceId: i.spaceId, userId, role: "member", status: "active", joinedAt: nowIso() });
+      joined = true;
+    } else if (m.status === "left") {
       m.status = "active";
-      return true;
+      joined = true;
     }
-    return false;
+    if (joined) i.uses++;
+    return { spaceId: i.spaceId, joined };
   },
 
   getActiveWebhookVault: async (userId: string) => activeVaults(userId)[0] ?? null,
@@ -238,6 +256,11 @@ export function vault(userId: string, guildId: string, webhookId: string, create
     id: `wh_${webhookId}`, userId, guildId, channelId: `c${guildId}`, webhookId, active: true, createdAt,
     token: `SECRET-${webhookId}`,
   });
+}
+
+/** A bot connected by `userId` in guild `guildId` */
+export function bot(userId: string, guildId: string, createdAt = "2026-12-01T00:00:00.000Z"): void {
+  state.bots.push({ userId, guildId, manifestChannelId: `m${guildId}`, createdAt });
 }
 
 export function file(id: string, ownerId: string, guildId: string, webhookId: string | null, folder = ""): void {

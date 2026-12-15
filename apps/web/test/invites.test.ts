@@ -160,6 +160,23 @@ describe("POST /api/v2/invites/:code/accept", () => {
     expect(state.invites[0]!.uses).toBe(0);
   });
 
+  it("a double click (two accepts at once) joins once and counts one use", async () => {
+    const { code } = (await create({ maxUses: 1 })).body.invite;
+    const both = await Promise.all([accept(code, "newcomer"), accept(code, "newcomer")]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    expect(state.invites[0]!.uses).toBe(1);
+    expect(state.members.filter((m) => m.userId === "newcomer")).toHaveLength(1);
+  });
+
+  it("the join and the use are one step: a use is counted only when the membership changed", async () => {
+    const { code } = (await create({ maxUses: 2 })).body.invite;
+    expect((await accept(code, "kicked")).status).toBe(403);
+    expect((await accept(code, "friend")).status).toBe(200);
+    expect(state.invites[0]!.uses).toBe(0); // neither spent one
+    expect((await accept(code, "newcomer")).status).toBe(200);
+    expect(state.invites[0]!.uses).toBe(1);
+  });
+
   it("a removed member is refused with 403 and not let back in", async () => {
     const { code } = (await create()).body.invite;
     expect(await json(await accept(code, "kicked"))).toEqual({ status: 403, body: { error: "You were removed from this server" } });

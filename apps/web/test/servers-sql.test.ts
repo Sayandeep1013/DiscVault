@@ -79,6 +79,90 @@ describe("S1 backfill", () => {
     expect(calls.some((c) => /ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT ''/.test(c.sql))).toBe(true);
     vi.restoreAllMocks();
   });
+
+  it("a failed backfill is tried again on a later db() call, at most every 30 s, until it works", async () => {
+    vi.resetModules();
+    const fresh = await import("@/lib/db");
+    let t = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => t);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let fail = true;
+    answer = (sql) => {
+      if (fail && sql.includes("DISTINCT ON (guild_id)")) throw new Error("boom");
+      return [];
+    };
+    calls.length = 0;
+    const tries = () => calls.filter((c) => c.sql.includes("DISTINCT ON (guild_id)")).length;
+    await fresh.memberSpaceIds("u1");
+    expect(tries()).toBe(1); // at start-up: failed
+    t += 10_000;
+    await fresh.memberSpaceIds("u1");
+    expect(tries()).toBe(1); // too soon to try again
+    t += fresh.BACKFILL_RETRY_MS;
+    await fresh.memberSpaceIds("u1");
+    expect(tries()).toBe(2); // tried again: failed again
+    fail = false;
+    t += fresh.BACKFILL_RETRY_MS;
+    await fresh.memberSpaceIds("u1");
+    expect(tries()).toBe(3); // worked
+    expect(calls.some((c) => flat(c.sql).includes("GROUP BY s.id, b.user_id, s.owner_id"))).toBe(true);
+    t += fresh.BACKFILL_RETRY_MS * 10;
+    await fresh.memberSpaceIds("u1");
+    expect(tries()).toBe(3); // and never again
+    vi.restoreAllMocks();
+  });
+
+  it("connecting a vault while the backfill is failing tries it first; the server goes to whoever connected first", async () => {
+    vi.resetModules();
+    const fresh = await import("@/lib/db");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let fail = true;
+    answer = (sql) => {
+      if (fail && sql.includes("DISTINCT ON (guild_id)")) throw new Error("boom");
+      return sql.includes("SELECT id, owner_id FROM spaces") ? [{ id: "sp_1", owner_id: "u0" }] : [];
+    };
+    await fresh.memberSpaceIds("u1"); // start-up: the backfill fails
+    calls.length = 0;
+    fail = false;
+    await fresh.saveWebhookVault("u1", { webhookId: "555", encryptedToken: "enc", guildId: "g1", channelId: "c1" });
+    const sqls = calls.map((c) => flat(c.sql).trim());
+    const backfillAt = sqls.findIndex((s) => s.includes("DISTINCT ON (guild_id)"));
+    const makeAt = sqls.findIndex((s) => s.startsWith("INSERT INTO spaces") && !s.includes("DISTINCT ON"));
+    expect(backfillAt).toBeGreaterThanOrEqual(0);
+    expect(makeAt).toBeGreaterThan(backfillAt);
+    // the earliest connected user in that guild owns a new server, the caller only when there is none
+    expect(sqls[makeAt]).toContain(
+      "WHERE u.id = COALESCE( (SELECT b.user_id FROM bot_configs b JOIN users bu ON bu.id = b.user_id WHERE b.guild_id = $2::text ORDER BY b.created_at ASC LIMIT 1), $3::text)"
+    );
+    expect(sqls[makeAt]).toContain("g.guild_name <> ''");
+    // the owner (u0, not the caller) gets their member row
+    const ownerRow = calls.find((c) => c.sql.includes("'owner', 'active'") && c.params[1] === "u0");
+    expect(ownerRow?.params.slice(0, 2)).toEqual(["sp_1", "u0"]);
+    expect(flat(ownerRow!.sql)).toContain("ON CONFLICT (space_id, user_id) DO NOTHING");
+    vi.restoreAllMocks();
+  });
+});
+
+describe("renames survive a second save of the same file", () => {
+  const manifest = {
+    version: 1, fileId: "f1", title: "Original name", originalFilename: "a.bin", size: 1, mimeType: "x",
+    chunkSize: 1, totalChunks: 1, fileSha256: "", createdAt: "2026-12-16T00:00:00.000Z", chunks: [],
+  } as never;
+
+  it("saveFile and saveVaultFile keep files.title inside manifest_json on conflict, and never touch the folder", async () => {
+    answer = () => [{ id: "f1" }];
+    await db.saveFile(manifest, { ownerId: "u1", guildId: "g1" } as never);
+    await db.saveVaultFile(manifest, { ownerId: "u1", guildId: "g1", channelId: "c1", webhookId: "555", manifestMessageId: null });
+    const both = calls.filter((c) => c.sql.includes("INSERT INTO files")).map((c) => flat(c.sql));
+    expect(both).toHaveLength(2);
+    for (const sql of both) {
+      const onConflict = sql.split("DO UPDATE SET")[1]!;
+      expect(onConflict).toContain("manifest_json = jsonb_set(EXCLUDED.manifest_json::jsonb, '{title}', to_jsonb(files.title))::text");
+      expect(onConflict).not.toContain("manifest_json = EXCLUDED.manifest_json");
+      expect(onConflict).not.toMatch(/\bfolder\b/);
+      expect(onConflict).not.toMatch(/\btitle = /);
+    }
+  });
 });
 
 describe("S1 the access rule", () => {
@@ -131,7 +215,7 @@ describe("S2 Pick the channel", () => {
     expect(off.params).toEqual(["u1", "g1", "wh_555"]);
   });
 
-  it("makes the server when missing, with the user as owner and '<username>'s server' as its name", async () => {
+  it("makes the server when missing, named '<username>'s server' when the guild has no name", async () => {
     await db.saveWebhookVault("u1", v);
     const make = find(/^INSERT INTO spaces/);
     expect(make.sql).toContain("u.username || '''s server'");
@@ -143,11 +227,11 @@ describe("S2 Pick the channel", () => {
   it("joins as owner when the user owns the server, else as member", async () => {
     answer = (sql) => (sql.includes("SELECT id, owner_id FROM spaces") ? [{ id: "sp_1", owner_id: "u1" }] : []);
     await db.saveWebhookVault("u1", v);
-    expect(find(/^INSERT INTO space_members/).params.slice(0, 3)).toEqual(["sp_1", "u1", "owner"]);
+    expect(find(/^INSERT INTO space_members .*RETURNING status/).params.slice(0, 3)).toEqual(["sp_1", "u1", "owner"]);
     calls.length = 0;
     answer = (sql) => (sql.includes("SELECT id, owner_id FROM spaces") ? [{ id: "sp_1", owner_id: "u9" }] : []);
     await db.saveWebhookVault("u1", v);
-    expect(find(/^INSERT INTO space_members/).params.slice(0, 3)).toEqual(["sp_1", "u1", "member"]);
+    expect(find(/^INSERT INTO space_members .*RETURNING status/).params.slice(0, 3)).toEqual(["sp_1", "u1", "member"]);
   });
 
   it("a removed member stays removed: the vault is saved, the member row is not reactivated", async () => {
@@ -158,7 +242,7 @@ describe("S2 Pick the channel", () => {
     };
     expect(await db.saveWebhookVault("u1", v)).toEqual({ serverId: "sp_1", status: "removed" });
     expect(calls.some((c) => c.sql.includes("INSERT INTO bot_configs"))).toBe(true);
-    const join = find(/^INSERT INTO space_members/);
+    const join = find(/^INSERT INTO space_members .*RETURNING status/);
     expect(join.sql).toContain("ON CONFLICT (space_id, user_id) DO UPDATE SET status = 'active', joined_at = EXCLUDED.joined_at WHERE space_members.status = 'left'");
   });
 
@@ -168,6 +252,19 @@ describe("S2 Pick the channel", () => {
     for (const re of [/^SELECT b\.\* FROM bot_configs b/, /^SELECT DISTINCT ON \(b\.guild_id\)/]) {
       expect(find(re).sql).toContain("NOT EXISTS (SELECT 1 FROM space_members xm JOIN spaces xs ON xs.id = xm.space_id WHERE xs.guild_id = b.guild_id AND xm.user_id = b.user_id AND xm.status <> 'active')");
     }
+  });
+});
+
+describe("D4 a bot that can reach a file in a guild", () => {
+  it("the uploader's first, else an active member's; a removed member's bot is never picked", async () => {
+    answer = () => [{ id: "bc", user_id: "u2", guild_id: "g1", guild_name: "", bot_username: "", vault_channel_ids: "[]", manifest_channel_id: "m", last_synced_at: null }];
+    expect(await db.botConfigForGuild("g1", "u2")).toMatchObject({ userId: "u2", guildId: "g1" });
+    const q = find(/^SELECT b\.\* FROM bot_configs b WHERE b\.guild_id = \$1 AND b\.kind = 'bot'/);
+    expect(q.sql).toContain("(b.user_id = $2 OR EXISTS (SELECT 1 FROM space_members am JOIN spaces asp ON asp.id = am.space_id WHERE asp.guild_id = $1 AND am.user_id = b.user_id AND am.status = 'active'))");
+    expect(q.sql).toContain("ORDER BY (b.user_id = $2) DESC, b.created_at ASC LIMIT 1");
+    expect(q.params).toEqual(["g1", "u2"]);
+    answer = () => [];
+    expect(await db.botConfigForGuild("g1", null)).toBeNull();
   });
 });
 
@@ -196,19 +293,20 @@ describe("S4 invites at the database", () => {
     expect(JSON.stringify(calls)).not.toContain(code);
   });
 
-  it("a use is counted atomically, only while the invite is live", async () => {
-    answer = () => [{ space_id: "sp_1" }];
-    expect(await db.claimInviteUse("h")).toBe("sp_1");
-    const q = find(/^UPDATE space_invites i SET uses = i\.uses \+ 1/);
-    expect(q.sql).toContain("i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > $2) AND (i.max_uses IS NULL OR i.uses < i.max_uses)");
+  it("accepting is one statement: the live invite is locked, the join comes first, and a use counts only when it changed something", async () => {
+    answer = () => [{ space_id: "sp_1", joined: true, used: "1" }];
+    expect(await db.acceptInvite("h", "u2")).toEqual({ spaceId: "sp_1", joined: true });
+    expect(calls).toHaveLength(1);
+    const q = find(/^WITH inv AS/);
+    expect(q.sql).toContain("i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at > $3::text) AND (i.max_uses IS NULL OR i.uses < i.max_uses) FOR UPDATE");
+    // brings back someone who left, never someone removed or already active
+    expect(q.sql).toContain("ON CONFLICT (space_id, user_id) DO UPDATE SET status = 'active', joined_at = EXCLUDED.joined_at WHERE space_members.status = 'left' RETURNING space_id");
+    expect(q.sql).toContain("UPDATE space_invites u SET uses = u.uses + 1 FROM inv WHERE u.code_hash = inv.code_hash AND EXISTS (SELECT 1 FROM joined)");
+    expect(q.params.slice(0, 2)).toEqual(["h", "u2"]);
+    answer = () => [{ space_id: "sp_1", joined: false, used: "0" }];
+    expect(await db.acceptInvite("h", "u2")).toEqual({ spaceId: "sp_1", joined: false });
     answer = () => [];
-    expect(await db.claimInviteUse("h")).toBeNull();
-  });
-
-  it("joining by invite brings back someone who left, never someone removed", async () => {
-    answer = () => [];
-    expect(await db.joinSpace("sp_1", "u2")).toBe(false);
-    expect(find(/^INSERT INTO space_members/).sql).toContain("WHERE space_members.status = 'left'");
+    expect(await db.acceptInvite("h", "u2")).toBeNull();
   });
 
   it("codes are 12 URL-safe characters and differ each time", () => {

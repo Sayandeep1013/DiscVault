@@ -40,6 +40,7 @@ vi.mock("@/lib/db", () => ({
     owner === "u1" && id === "444" ? SECRET : owner === "u1" && id === "555" ? CURRENT_SECRET : null),
   getAllBotConfigs: vi.fn(async () => botGuilds.map((guildId) => ({ guildId }))),
   botConfigToDiscVaultConfig: vi.fn(async () => ({ botToken: "BOT-TOKEN" })),
+  botConfigForGuild: vi.fn(async () => null), // no other member's bot in that server
 }));
 vi.mock("@discvault/discord-adapter", () => ({
   createDiscordClient: () => ({

@@ -16,6 +16,7 @@ let botConfig: Record<string, unknown> | null;
 let saveResult: "saved" | "conflict";
 let botSaveResult: "saved" | "conflict";
 let existing: Record<string, unknown> | null;
+let membership: { spaceId: string; role: "owner" | "member" | null; status: "active" | "removed" | "left" | null } | null;
 const botSaves: Array<{ manifest: Record<string, unknown>; meta: Record<string, unknown> }> = [];
 const saves: Array<{ manifest: Record<string, unknown>; meta: Record<string, unknown> }> = [];
 const botUploads: string[] = [];
@@ -42,6 +43,7 @@ vi.mock("@/lib/db", () => ({
     return botSaveResult;
   }),
   getFileRow: vi.fn(async () => existing),
+  getGuildMembership: vi.fn(async () => membership),
 }));
 vi.mock("@discvault/discord-adapter", () => ({
   createDiscordClient: () => ({}),
@@ -90,6 +92,7 @@ beforeEach(() => {
   saveResult = "saved";
   botSaveResult = "saved";
   existing = null;
+  membership = { spaceId: "sp_1", role: "member", status: "active" };
   calls = [];
   answers = [];
   for (const a of [saves, botSaves, botUploads, logs]) a.length = 0;
@@ -388,6 +391,47 @@ describe("POST /api/upload/finalize, bot server: no file id takeover", () => {
     }
     expect(botUploads).toHaveLength(0);
     expect(botSaves).toHaveLength(0);
+  });
+});
+
+describe("website uploads after being removed from a server, or leaving it (D7)", () => {
+  const piece = () => pieceReq(new Uint8Array(20).fill(7), { "x-file-size": "20" });
+  const finalize = () => finalizeReq({
+    fileId: FILE_ID, filename: "notes.txt", title: "notes.txt", size: 2,
+    chunks: [{ index: 0, messageId: "900", channelId: "b1", guildId: "g9", chunkSha256: "a".repeat(64) }],
+  });
+
+  it.each<["removed" | "left", string]>([
+    ["removed", "You were removed from this server"],
+    ["left", "You left this server. Join it again through an invite to upload there."],
+  ])("bot path, %s: 403 for pieces and finalize, nothing posted or saved", async (status, message) => {
+    botConfig = { guildId: "g9" };
+    membership = { spaceId: "sp_9", role: "member", status };
+    expect(await (await chunkRoute.POST(piece())).json()).toEqual({ error: message });
+    const res = await finalizeRoute.POST(finalize());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: message });
+    expect(botUploads).toHaveLength(0);
+    expect(botSaves).toHaveLength(0);
+    const { getGuildMembership } = await import("@/lib/db");
+    expect(vi.mocked(getGuildMembership)).toHaveBeenCalledWith("u1", "g9"); // the bot's guild
+  });
+
+  it("webhook path: the same rule", async () => {
+    membership = { spaceId: "sp_1", role: "member", status: "removed" };
+    const res = await chunkRoute.POST(piece());
+    expect(res.status).toBe(403);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("an active member, or a guild with no server yet, uploads as before", async () => {
+    botConfig = { guildId: "g9" };
+    for (const m of [{ spaceId: "sp_9", role: "member" as const, status: "active" as const }, null]) {
+      membership = m;
+      botUploads.length = 0;
+      expect((await chunkRoute.POST(piece())).status, JSON.stringify(m)).toBe(200);
+      expect(botUploads).toHaveLength(1);
+    }
   });
 });
 
