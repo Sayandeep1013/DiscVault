@@ -740,8 +740,11 @@ fn sidebar(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
             }
 
             if let Some(s) = &server {
-                ui.add_space(14.0);
-                text(ui, "This server", p.body(12.5), p.muted);
+                // a hairline, then the server's own rows: kept short, so the
+                // account block under them has room even with every kind of file
+                ui.add_space(6.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+                ui.painter().hline(r.x_range(), r.center().y, p.hairline());
                 if s.owner && action_row(ui, p, "Invite people").clicked() {
                     m.dialog = Some(Dialog::Invite(InviteDialog::new(&s.id)));
                     out.push(Action::LoadInvites(s.id.clone()));
@@ -790,7 +793,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 /// A row in the sidebar that opens something: the server's members, invites.
 fn action_row(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let hot = response.hovered() || response.has_focus();
     let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
