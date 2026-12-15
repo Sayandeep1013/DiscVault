@@ -152,3 +152,7 @@ Owner's kit results (they ran two variants; the rest was too tedious to do by ha
 | 2-steady-60 (AMD, Direct3D 12, steady 60 fps) | no active flicker noticed while using it |
 
 System log, last 3 hours: no display driver reset (no 4101/141/117, nothing from `amdkmdag` or `dxgkrnl`). The black moment was not a driver crash. A steady frame rate calming it points at the screen reacting to DiscVault going idle (FreeSync refresh-rate drops, or panel self-refresh), not at how frames are drawn.
+
+CI for `92646ed` was cancelled by the next push. The run after it (`2a6eeda`) failed lint: the test built `wgpu::AdapterInfo` field by field and missed `limit_bucket`. Fixed in `1050f76` with `AdapterInfo::new`. CI run 49489345926 green (lint, tests, build), exe 14.85 MB.
+
+Kit round 2: `claude-workspace\discvault-flicker-kit\` now holds that build and `tour.bat`/`tour.ps1`. It runs four variants for 90 s each and shows the number in a console, so the owner only watches: 1 Vulkan on demand (new default), 2 Vulkan steady 20 fps, 3 Vulkan steady 60 fps, 4 Direct3D 12 on demand. It writes CPU, memory and the adapter per variant to `results\tour-<time>.txt`. Not run yet: waiting for the owner.
