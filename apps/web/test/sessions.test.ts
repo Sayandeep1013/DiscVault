@@ -60,7 +60,10 @@ describe("bot paths never read webhook vaults", () => {
     await db.getDecryptedBotToken("u").catch(() => null);
     await db.removeBotConfig("u", "g");
     // The library listing reads every vault kind on purpose (S6): test/db-listing.test.ts
-    const reads = calls.filter((c) => /FROM bot_configs|JOIN bot_configs/.test(c.sql) && !/^\s*(CREATE|ALTER)/.test(c.sql));
+    // The start-up servers backfill reads every vault kind too (test/servers.test.ts)
+    const reads = calls.filter(
+      (c) => /FROM bot_configs|JOIN bot_configs/.test(c.sql) && !/^\s*(CREATE|ALTER|INSERT INTO space)/.test(c.sql)
+    );
     expect(reads.length).toBe(5);
     for (const r of reads) expect(r.sql).toMatch(/kind = 'bot'/);
   });
@@ -78,11 +81,16 @@ describe("vault files", () => {
     expect(insert.sql).toMatch(/RETURNING id/);
   });
 
-  it("listing returns each file once", async () => {
+  it("listing returns each file once, by server membership", async () => {
     const db = await import("@/lib/db");
     await db.listVaultFiles("u1");
     const q = calls.find((c) => c.sql.includes("FROM files f"))!;
-    expect(q.sql).toMatch(/EXISTS \(SELECT 1 FROM bot_configs/);
-    expect(q.sql).not.toMatch(/JOIN bot_configs/);
+    // D3: access is an active member row, not having a vault in the guild
+    expect(q.sql).toMatch(/EXISTS \(SELECT 1 FROM space_members/);
+    expect(q.sql).toMatch(/status = 'active'/);
+    expect(q.sql).not.toMatch(/bot_configs/);
+    // only one-row joins (a guild has one server, a file one uploader)
+    expect(q.sql).toMatch(/LEFT JOIN spaces sp ON sp\.guild_id = f\.guild_id/);
+    expect(q.sql).toMatch(/LEFT JOIN users u ON u\.id = f\.owner_id/);
   });
 });
