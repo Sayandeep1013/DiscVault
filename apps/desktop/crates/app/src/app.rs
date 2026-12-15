@@ -14,6 +14,7 @@ use std::{
 use eframe::egui;
 
 use crate::{
+    graphics,
     model::{Action, AppUpdate, Direction, Gate, Model, Page, Status, TransferState},
     platform,
     skin::{self, Skin},
@@ -25,27 +26,6 @@ use crate::{
 
 /// Look for a new version at most once a day (plan A8).
 const UPDATE_EVERY_SECS: u64 = 24 * 60 * 60;
-
-/// How the window is drawn: wgpu on Direct3D 12, on the power-saving GPU.
-///
-/// The app used OpenGL before 0.1.2. On a laptop whose screen is driven by AMD
-/// Radeon graphics (144 Hz), AMD's OpenGL driver made the whole screen flicker
-/// while the window was open. Direct3D is what browsers and most Windows apps
-/// draw with, so it avoids that driver path. `LowPower` keeps a laptop with two
-/// GPUs on the built-in one instead of waking the gaming GPU for a file list.
-/// `WGPU_BACKEND` and `WGPU_POWER_PREF` still override both, for testing.
-fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
-    use eframe::egui_wgpu::{wgpu, WgpuSetup, WgpuSetupCreateNew};
-
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
-    setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
-    eframe::egui_wgpu::WgpuConfiguration {
-        wgpu_setup: WgpuSetup::CreateNew(setup),
-        // keep eframe's own choice of surface settings (low latency, vsync)
-        ..eframe::NativeOptions::default().wgpu_options
-    }
-}
 
 pub fn run() -> eframe::Result {
     // Opening DiscVault while it runs in the tray brings that copy's window
@@ -65,12 +45,14 @@ pub fn run() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        wgpu_options: wgpu_options(),
+        wgpu_options: graphics::wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("DiscVault")
             .with_inner_size([1040.0, 680.0])
             .with_min_inner_size([760.0, 520.0])
             .with_drag_and_drop(true)
+            // only for the flicker tests: DirectComposition needs a see-through window
+            .with_transparent(graphics::switches().composed)
             .with_icon(std::sync::Arc::new(egui::IconData {
                 rgba: include_bytes!("../assets/icon/window-64.rgba").to_vec(),
                 width: 64,
@@ -83,6 +65,7 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let _ = wake.set(cc.egui_ctx.clone());
+            graphics::record(&store::data_dir(), cc.wgpu_render_state.as_ref());
             let mut window = Window::new(&cc.egui_ctx, &asks_tx, asks)?;
             // Fonts set during a frame only arrive in the next one, and the first
             // frame already draws with the look's named families: set them now.
@@ -366,8 +349,16 @@ impl eframe::App for Window {
         }
     }
 
+    /// Opaque, also when the flicker tests make the window see-through.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(fps) = graphics::switches().steady_fps {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / fps));
+        }
         if self.applied != Some(self.model.prefs.skin) {
             skin::apply(&ctx, self.model.prefs.skin);
             self.applied = Some(self.model.prefs.skin);

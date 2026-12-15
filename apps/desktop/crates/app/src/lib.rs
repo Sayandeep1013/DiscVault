@@ -2,6 +2,7 @@
 //! looks (`skin`) and the window (`app`).
 
 mod app;
+mod graphics;
 pub mod model;
 pub mod motion;
 pub mod platform;
