@@ -193,9 +193,9 @@ decides yes or no.
 - [x] S6 `/vault` `vaults[]`. (CI run 49650797945: `servers`.) *Check: vitest (CI): a browser session never gets `webhookUrl`.*
 
 ### Website
-- [ ] W1 A server rail on the library page (Discord-like), a catalogue per server: folders, breadcrumb, search, uploader, size, date. *Check: component tests (CI) and a live look.* Component tests pass (CI run 49650797945: `servers-ui`); the live look is still to do.
+- [x] W1 A server rail on the library page (Discord-like), a catalogue per server: folders, breadcrumb, search, uploader, size, date. *Check: component tests (CI) and a live look.* Component tests pass (CI run 49650797945: `servers-ui`); the live look was done on 16 Dec (`evidence/2026-12-16-live-L1.md`).
 - [x] W2 Server settings: rename, members (remove), invites (create, copy, revoke). (CI run 49650797945: `servers-ui`.) *Check: component tests (CI).*
-- [ ] W3 `/join/[code]`: preview, sign-in and back, accept, open the server. *Check: live with the spare account.* Built; unit tests pass (CI run 49650797945: `join-signin`, `servers-ui`); the live check is still to do.
+- [x] W3 `/join/[code]`: preview, sign-in and back, accept, open the server. *Check: live with the spare account.* Built; unit tests pass (CI run 49650797945: `join-signin`, `servers-ui`); live on 16 Dec: preview, Join, then the server opened (`evidence/2026-12-16-live-L1.md`).
 - [x] W4 Move or rename a file (folder picker). (CI run 49650797945: `servers-ui`, `files-sharing`.) *Check: component test (CI).*
 
 ### Desktop app
@@ -210,4 +210,4 @@ decides yes or no.
 - [ ] T1 Telegram spike. *Check: evidence file; owner decision recorded here.*
 
 ### Live
-- [ ] L1 Spare account owns a server, invites a second account; the second downloads a file it doesn't own (SHA-256 equal); the owner removes it; the removed account loses the server. *Check: evidence file.*
+- [x] L1 Spare account owns a server, invites a second account; the second downloads a file it doesn't own (SHA-256 equal); the owner removes it; the removed account loses the server. *Check: evidence file.* Passed 16 Dec: `evidence/2026-12-16-live-L1.md`.
