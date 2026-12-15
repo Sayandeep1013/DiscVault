@@ -1,6 +1,8 @@
 # DiscVault — Technical Overview
 ### A developer's walkthrough from problem to production
 
+*Updated 15 Dec 2026. Sections 1-9 tell how the bot-based web app and CLI were built (May-Oct 2026), with the parts that have since changed brought up to date. Sections 10-12 cover what came after: vault channels without a bot, the Discord relay and the Windows app. The desktop plan, with every check and its evidence, is in [`docs/desktop/PLAN.md`](desktop/PLAN.md).*
+
 ---
 
 ## 1. The Problem
@@ -13,7 +15,7 @@ The key constraints were:
 - **Reliable enough** — not production-grade, but not fragile either
 - **Private** — files should not be publicly accessible
 
-The observation: Discord already supports file attachments up to **10MB per message** on free servers. If you could split a large file into 10MB pieces and upload each piece as a Discord message, the total storage is theoretically unlimited — bounded only by Discord's message history.
+The observation: Discord already supports file attachments up to **10 MiB per message** on servers without boosts. If you could split a large file into 10MB pieces and upload each piece as a Discord message, the total storage is theoretically unlimited — bounded only by Discord's message history.
 
 This is the core idea behind DiscVault.
 
@@ -46,14 +48,17 @@ The project is a **pnpm monorepo** with this structure:
 DiscVault/
 ├── packages/
 │   ├── core/              # Chunker, SHA-256 hashing, manifest schema, file rebuilder
-│   └── discord-adapter/   # Discord REST API client — upload and download chunks
+│   └── discord-adapter/   # Discord REST API client — upload and download chunks (bot path)
 ├── apps/
 │   ├── cli/               # Command-line tool: discvault upload / download / list
-│   └── web/               # Next.js web dashboard + API backend
+│   ├── web/               # Next.js website + API backend
+│   ├── desktop/           # Windows app, Rust (its own Cargo workspace, section 12)
+│   └── discord-relay/     # Cloudflare Worker for the server's own Discord calls (section 11)
+├── docs/                  # This overview; docs/desktop: plan, user guide, evidence
 └── render.yaml            # Deployment config for Render.com
 ```
 
-The monorepo pattern means the core logic — chunking, hashing, manifests — is written once and shared across both the CLI and the web app. Neither duplicates logic.
+The monorepo pattern means the core logic — chunking, hashing, manifests — is written once and shared across both the CLI and the web app. The Rust app can't import TypeScript, so it reimplements the same manifest JSON, piece names and piece size, and its tests read the same sample manifests as the TypeScript tests (`packages/core/fixtures`): a file stored from any client opens in the others.
 
 ---
 
@@ -111,14 +116,17 @@ The manifest is a JSON document — the "map" of the entire upload:
       "discordChannelId": "...",
       "discordMessageId": "1506858873716347090",
       "attachmentName": "vv_jec3xKgmF5.part000000.bin",
-      "chunkSha256": "b2e1..."
+      "chunkSha256": "b2e1...",
+      "attachmentId": "1506858873590000000"
     },
     ...
   ]
 }
 ```
 
-After a successful upload, this manifest is posted as a JSON file attachment to a dedicated `manifests` Discord channel. This makes it discoverable by anyone with bot access to the same server — the manifest channel is the shared library.
+After a successful upload, this manifest is posted as a JSON file attachment to Discord: to the dedicated `manifests` channel on the bot path, to the vault channel itself on the webhook path. On the bot path this makes it discoverable by anyone with bot access to the same server: the manifest channel is the shared library. A webhook can't read a channel, so for vault channels the server's database is the record that lists files, and the posted manifest is a human-readable backup.
+
+`attachmentId` was added in Dec 2026 (optional, so old manifests still parse). With the channel, message and attachment ids, a fresh download link can be asked for without reading the message first.
 
 ### 4.4 File Rebuilder
 
@@ -176,6 +184,8 @@ Solution: `p-limit` with concurrency of 3, spread across multiple vault channels
 ### 5.4 Downloading
 
 Downloads hit the Discord CDN directly via `fetch()`. CDN URLs are returned from reading the message. Each chunk is verified against its stored SHA-256 before being accepted.
+
+Discord's attachment links expire (they carry a signature with an expiry time), so links are never stored: every client fetches a fresh one right before it reads a piece.
 
 ---
 
@@ -248,7 +258,7 @@ Fix: rename the TypeScript interface fields to match the actual SQL column names
 
 **Problem:** A browser can't load a 30GB file into memory. `fetch()` can stream a file body, but Next.js's `request.formData()` buffers the entire body before returning.
 
-**Solution:** Send the file as a raw binary body (`Content-Type: application/octet-stream`) with filename/title as request headers. Read `request.body` as a `ReadableStream<Uint8Array>` on the server, re-chunk it in 9MB pieces with a custom rechunker:
+**First solution:** Send the file as a raw binary body (`Content-Type: application/octet-stream`) with filename/title as request headers. Read `request.body` as a `ReadableStream<Uint8Array>` on the server, re-chunk it in 9MB pieces with a custom rechunker:
 
 ```typescript
 async function* rechunk(stream, chunkSize = 9MB) {
@@ -269,6 +279,8 @@ async function* rechunk(stream, chunkSize = 9MB) {
 Server RAM usage: O(chunk_size) = ~9MB regardless of file size.
 
 Progress is streamed back to the browser as **Server-Sent Events** in the same response body.
+
+**Today:** the one long streamed request failed in browsers with `ERR_HTTP2_PROTOCOL_ERROR`, so since May 2026 the browser does the cutting. `File.slice()` reads one 9 MB window at a time (it never loads the file), WebCrypto hashes it, and each piece is its own `POST /api/upload/chunk`, three in flight at once. A failed piece is retried on its own (network errors, 5xx and 429 only). When every piece is up, `POST /api/upload/finalize` saves the manifest. The server still holds at most one piece per request in memory.
 
 ### 7.3 Streaming Download — The Crash
 
@@ -296,7 +308,7 @@ const stream = new ReadableStream({
 return new Response(stream, { headers: { "Content-Disposition": ... } });
 ```
 
-On the client: instead of `fetch()` + `blob()`, use a plain anchor tag click:
+On the client: instead of `fetch()` + `blob()`, use a plain anchor tag click (since Dec 2026, after a quick `?check=1` request, below):
 ```typescript
 const a = document.createElement("a");
 a.href = `/api/download/${fileId}`;
@@ -304,6 +316,8 @@ a.click();
 ```
 
 This hands control to the browser's native download manager, which streams to disk without any JavaScript memory allocation.
+
+**Failing before the download starts (Dec 2026).** Once the browser's download manager has the response, a failure can only show as a broken download. So the route now reaches the first piece before it answers, and the library button first asks `/api/download/<id>?check=1`. If Discord refuses, the card says why ("Discord is turning away DiscVault's server for a short while… Try again in about 24 minutes") and no download starts.
 
 ### 7.4 Filename Encoding Bug
 
@@ -327,6 +341,10 @@ The `filename*=UTF-8''` prefix tells the browser this is UTF-8 URL-encoded, whic
 - **Bot** — used for uploading/downloading chunks. Created by each user for their own Discord server.
 
 This separation means DiscVault never needs admin access to your server. Your bot lives in your server under your control.
+
+**Since Dec 2026 most people need no bot at all** (section 10): signing in can also ask Discord for a webhook to one channel the user picks. The bot stays as "Advanced" for existing vaults, the CLI and sharing with friends.
+
+**Sessions** are random 32-byte tokens, stored **hashed** (SHA-256) since Dec 2026, so a database leak doesn't hand out live sign-ins. The Windows app signs in through the system browser with a loopback redirect and PKCE (section 12) and gets a 90-day device session that renews on use.
 
 **Bot token encryption:** AES-256-GCM. Each token gets a unique 96-bit IV. The 128-bit GCM auth tag is stored alongside to detect tampering. The decryption key lives only in the server's `ENCRYPTION_KEY` environment variable.
 
@@ -365,10 +383,14 @@ The migration required:
 ```sql
 users         -- Discord user ID, username, avatar
 sessions      -- Random 32-byte hex token, user_id, expiry, source (web/cli)
-bot_configs   -- Per-user: encrypted bot token, guild ID, channel IDs
-files         -- Manifest cache (fast local lookup)
+bot_configs   -- Per-user vault: kind 'bot' (encrypted bot token, guild ID, channel IDs)
+              --   or kind 'webhook' (webhook id, encrypted webhook token, active flag)
+files         -- Manifests (for vault channels, the only list), webhook_id of the poster
 upload_state  -- Per-chunk upload progress (for resume)
+login_codes   -- One-time codes for the desktop sign-in (2 minutes)
 ```
+
+A webhook vault is a row in `bot_configs` with `kind = 'webhook'`, not a new table: listing, sharing and download code already joined on `bot_configs.guild_id`, so they kept working. After **Change channel** the old webhook stays, marked inactive, so files in the old channel stay downloadable and deletable.
 
 ---
 
@@ -386,6 +408,8 @@ pnpm --filter @discvault/discord-adapter build && \
 pnpm --filter @discvault/web build
 ```
 
+Pushing to `main` deploys. CI (GitHub Actions) builds the web app and runs its tests on every pull request.
+
 **Node.js version issue:** Render's default Node.js 26.2.0 is too new for `better-sqlite3` (used by the CLI package) — the V8 API changed and the native binding wouldn't compile. Fixed by adding `.nvmrc` pinning Node to `20` (LTS), which has prebuilt binaries.
 
 ### 9.2 Free tier constraints
@@ -396,21 +420,100 @@ pnpm --filter @discvault/web build
 | Spin-down | Mitigated by UptimeRobot pinging `/api/health` every 5 minutes |
 | Bandwidth | 100GB/month free — fine for small groups |
 | Database | Neon free Postgres — 512MB, no data expiry |
+| Shared IP addresses | Discord sometimes blocks Render's shared outgoing addresses. The server's own Discord calls go through a relay (section 11) |
+| Cold start | The Windows app pings `/api/health` first and shows "Waking up DiscVault…" for up to 90 s |
 
 ---
 
-## 10. What Was Intentionally Left Out (for now)
+## 10. Vault Channels Without a Bot (Dec 2026)
 
-- **Encryption at upload time** — planned: AES-256-GCM per file, key embedded in share link fragment (`#key=...`) so it never reaches the server
-- **CLI as npm package** (`npm install -g discvault`) — next step
-- **Desktop app (Tauri)** — for 30GB+ files without browser constraints
-- **Mobile app (Expo/React Native)** — for browsing and smaller downloads
-- **Analytics** — lightweight usage tracking
+Making your own bot meant the Discord developer portal, a token, permissions and channel IDs: too much for most people. Discord's OAuth2 has a scope, `webhook.incoming`, that shows the user Discord's own screen: pick a server and a channel, press Authorize. DiscVault gets back a webhook for that one channel.
+
+A webhook can post, fetch and delete **its own** messages in that channel, and nothing else. A live test (`docs/desktop/evidence/2026-12-14-webhook-and-theme.md`) showed upload, fresh link, byte-identical download and delete all work through a webhook alone. Webhooks also have their own rate-limit buckets, so a bot's limits and penalties don't apply.
+
+What changed because of it:
+
+- **Who does what.** A file records which webhook posted it. The current webhook's files are fetched and deleted by the Windows app directly. Files from an older webhook (after Change channel) or from a bot go through the server, which holds those credentials.
+- **Website uploads.** Browsers can't call Discord webhooks (CORS), so the website relays vault-channel uploads through the server, one piece per request, capped at 100 MB per file to protect the free server. The Windows app posts straight to Discord with no cap.
+- **Quiet posts.** Pieces go out with `flags: 4096` (suppress notifications): a 50 GB file is about 5,700 messages.
+- **Secrets.** A webhook link carries its token in the path, so only the webhook id is ever logged, and tests check that errors never contain the token.
+
+## 11. The Discord Relay (`apps/discord-relay`)
+
+Discord sometimes refuses requests from Render's shared outgoing IP addresses, which made sign-in fail now and then.
+
+The fix is a tiny Cloudflare Worker. The server sends its own few Discord calls (OAuth code exchange, who signed in, webhook note, link and delete) to the Worker with a shared secret header, and the Worker forwards them. Only listed routes pass; nothing is stored or logged; file bytes never go through it. Without `DISCORD_RELAY_URL` set, the server calls Discord directly.
+
+The bot path doesn't use the relay, which surfaced a second lesson: when Discord rate-limits a bot (`scope: user`, sometimes for most of an hour), `@discordjs/rest` throws a `RateLimitError` instead of answering 429. Every bot call then failed with a bare 502 and no reason. The server now maps that error to the same message as everywhere else: "Discord is turning away DiscVault's server for a short while. Your account is fine. Try again in about N minutes."
+
+## 12. The Windows App (`apps/desktop`)
+
+The browser is the wrong place for a 30 GB file: tabs get closed, laptops sleep, and the website must relay vault-channel uploads. The Windows app posts pieces straight from the PC to Discord through the user's webhook, so DiscVault's server only ever sees manifests.
+
+### 12.1 Why Rust and egui
+
+The plan called for an app that is idle at zero CPU, small, and testable in CI. egui (eframe 0.38, OpenGL) repaints only on input or progress; the release exe is 10.9 MB. Tauri was rejected because its WebView2 UI brings its own browser processes. A known limit: egui does no complex text shaping (Arabic, Indic scripts), so Windows' own fonts are loaded as fallbacks to at least show CJK and emoji.
+
+### 12.2 Structure
+
+```
+apps/desktop/crates/
+  vault-core/   no UI: manifest (same JSON as packages/core), piece names, SHA-256,
+                a webhook client that redacts its token and follows Discord's rate limits,
+                the API client, and the upload / download / delete engines
+  app/          eframe app: screens, two looks (Blueprint and Discord), settings,
+                Windows Credential Manager, keep-awake, updates
+```
+
+The UI thread only draws. A tokio runtime with two workers does network and file work and sends progress back over a channel, asking for at most 10 repaints a second while something moves.
+
+### 12.3 Sign-in without an embedded browser
+
+The app opens the system browser at `/api/auth/desktop/start` with a free loopback port, a random state and a PKCE challenge. After Discord, the server redirects to `http://127.0.0.1:<port>/callback` with a one-time code; the app trades it, with the PKCE verifier, for a device session. The session lives in Windows Credential Manager, never in a file.
+
+### 12.4 Transfers that survive
+
+- **Resume.** Each upload's state is saved after every piece (`transfers/<fileId>.json`). After a crash or a quit, the app checks the file's size, modified time and first-piece hash; if the file changed it offers Start over instead.
+- **Downloads** write `name.part`, verify each piece, and rename at the end; they resume from the last verified piece.
+- **Deletes** go into a saved queue (`deletes.json`) so a delete cut short by a quit finishes next time. Pieces already gone count as done.
+- **Rate limits.** The client waits `retry_after` and carries on; in a live run of 25 files it waited 9 times (11 s in all) without showing an error.
+
+### 12.5 Testing
+
+- `vault-core` is tested against a fake Discord and a fake DiscVault server (wiremock): rate limits, expired links, a killed delete resuming, secrets never appearing in errors.
+- Every screen is rendered to PNG in CI with `egui_kittest`, in both looks, and compared with reviewed baselines (`crates/app/tests/snapshots`).
+- Two drivers run the real engine against the real site: `e2e` (sign in, upload, download, compare SHA-256, delete, cancel, sign out) and `limits` (edge sizes, odd names, 25 files at once, a 1 GiB file with memory and CPU measured). Results are in `docs/desktop/evidence/`.
+
+### 12.6 Install and updates
+
+Velopack packs the app on each `desktop-vX.Y.Z` tag (`.github/workflows/release.yml`): `DiscVault-win-Setup.exe` installs per user without admin rights, adds a Start menu entry (so Windows search finds it) and an uninstall entry. Once a day the app reads GitHub Releases, downloads a newer version in the background, and installs it on the next start or at **Restart to update**. Plain `vX.Y.Z` tags belong to the CLI, so the app only looks at `desktop-v` releases.
+
+### 12.7 Measured (15 Dec 2026)
+
+| | |
+|---|---|
+| Exe size | 10.9 MB |
+| CPU, idle | 0 % |
+| 1 GiB upload | 3.0 MiB/s, at most 44 MiB of memory, about 4 % of one core |
+| 1 GiB download | 7.1 MiB/s, at most 61 MiB |
+| Memory, idle, with the window | 163 MiB, of which about 139 MB is the GPU driver's OpenGL and shader compiler DLLs; the engine alone idles at 24 MiB |
+
+---
+
+## 13. What Was Intentionally Left Out (for now)
+
+- **Encryption at upload time** — planned: AES-256-GCM per file, key kept on the user's side, opt-in (losing the key loses the files)
+- **Code signing** for the Windows app — until then Windows shows a SmartScreen warning on first install
+- **Mac and Linux builds** of the desktop app — the engine has no Windows-only code; the app shell does
+- **Mobile app** — for browsing and smaller downloads
+- **Sharing a vault channel with friends** — friends can still share through bring-your-own-bot invite codes
 - **Redundancy/parity** — if a Discord message is deleted, the chunk is gone forever; Reed-Solomon parity chunks would fix this
 
+Done since the first version of this document: the CLI on npm (`npx discvault`), the desktop app (in Rust rather than Tauri, section 12), and bot-free setup (section 10).
+
 ---
 
-## 11. Key Takeaways
+## 14. Key Takeaways
 
 1. **Streaming is non-negotiable for large files.** Any approach that buffers the entire file — client-side, server-side, or in the Discord API call — will OOM crash at scale. Every layer of the pipeline must stream.
 
@@ -421,3 +524,7 @@ pnpm --filter @discvault/web build
 4. **Discord is an experimental backend.** It works, but it's not designed for this. Rate limits, CDN URL expiry, message deletion, and potential ToS changes are all real risks. The architecture abstracts Discord behind a storage adapter interface so it can be swapped out.
 
 5. **Browser APIs have surprising limits.** A 2.3GB `Blob` in JavaScript crashes Chrome. The solution — letting the browser's native download manager handle the stream — is not intuitive but is the right architectural choice.
+
+6. **Say why it failed.** The worst bugs of Dec 2026 weren't crashes but silence: an upload that showed only "Failed", a download that broke off with no reason. Every failure now says what happened and what to do.
+
+7. **Test against the real thing too.** Fakes caught most bugs, but only live runs against Discord found the webhook check the relay refused, rate limits that last an hour, and two old files whose pieces Discord no longer has.

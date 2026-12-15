@@ -10,6 +10,8 @@ Last updated 15 Dec 2026. Read this first, then `PLAN.md` (the list with check l
 - **Ticked:** E1, S6, W1, R1, R3. W2's 20 MB round trip passed on the bot path. Limits (R4) 8/8 on the desktop; the website's 100 MB cap still needs a webhook-only account.
 - **Open:** A5, A7 (need a person at the window), E2, E3 (idle memory 163 MiB against 80 MB, almost all the AMD graphics driver: owner decision), R2, W2's 150 MB refusal.
 - Details and numbers: `evidence/2026-12-15-live-checks.md`.
+- **README and docs refreshed** (15 Dec): new screenshots in `screenshots/readme/` (website pages taken live; library and upload pictures use sample files, the same as the desktop screen tests), `docs/TECHNICAL_OVERVIEW.md` sections 10-12 (vault channels, relay, Windows app).
+- **CLI releases:** publish them with `gh release create ... --latest=false`. The README and the user guide link to `releases/latest` for the Windows installer, so the newest release marked Latest must stay a desktop one.
 
 ## Update, 15 Dec 2026: merged and live
 
