@@ -6,7 +6,7 @@ import type { ChunkMeta } from "@discvault/core";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { Routes } from "discord-api-types/v10";
 import pLimit from "p-limit";
-import { botConfigToDiscVaultConfig, getAllBotConfigs, getWebhookToken, type FileRow } from "./db";
+import { botConfigForGuild, botConfigToDiscVaultConfig, getAllBotConfigs, getWebhookToken, type FileRow } from "./db";
 import { DiscordBusyError, busyFromRateLimit } from "./discord-http";
 import { DELETE_UNREACHABLE_MESSAGE, DELETE_WEBHOOK_GONE_MESSAGE, busyMessage } from "./messages";
 import { checkWebhook, redact, webhookFetch } from "./webhook";
@@ -118,7 +118,12 @@ export async function reach(row: FileRow, userId: string, opts: { forDelete?: bo
       },
     };
   }
-  const cfg = (await getAllBotConfigs(userId)).find((c) => c.guildId === row.guildId);
+  // The caller's own bot in that server, else the uploader's, else any active
+  // member's (D4): an invite-only member can still fetch, and the server's owner
+  // can still delete. The routes check access to the file before this runs.
+  const cfg =
+    (await getAllBotConfigs(userId)).find((c) => c.guildId === row.guildId) ??
+    (row.guildId ? await botConfigForGuild(row.guildId, row.ownerId) : null);
   if (!cfg) throw new PieceError("That file's server is no longer connected.", 409);
   const rest = createDiscordClient({ botToken: (await botConfigToDiscVaultConfig(cfg)).botToken });
   return {

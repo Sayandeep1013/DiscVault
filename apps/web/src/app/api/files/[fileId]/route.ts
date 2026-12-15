@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { getFileRow, markFileDeleted } from "@/lib/db";
+import { NOT_UPLOADER_OR_OWNER_MESSAGE, canEditFile } from "@/lib/access";
 import { PieceError, deletePieces, messagesOf, reach, type Reach } from "@/lib/file-pieces";
 import { DELETE_UNREACHABLE_MESSAGE } from "@/lib/messages";
 import { redact } from "@/lib/webhook";
@@ -8,7 +9,7 @@ import { redact } from "@/lib/webhook";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-// Deletes a file the user owns: hidden from every library at once, then its
+// Deletes a file the user uploaded, or one in a server they own: hidden from every library at once, then its
 // piece and manifest messages are removed from Discord in the background, by
 // whoever posted them: a bot in that server, or the webhook of one of the
 // owner's vault channels (current or older). The website has no saved delete
@@ -23,8 +24,8 @@ export async function DELETE(
 
   const row = await getFileRow(fileId);
   if (!row || row.deleted) return NextResponse.json({ error: "File not found" }, { status: 404 });
-  if (row.ownerId !== ctx.userId) {
-    return NextResponse.json({ error: "Only the person who uploaded this file can delete it." }, { status: 403 });
+  if (!canEditFile(ctx.userId, row)) {
+    return NextResponse.json({ error: NOT_UPLOADER_OR_OWNER_MESSAGE }, { status: 403 });
   }
 
   // Before hiding it: make sure the pieces can still be removed from Discord

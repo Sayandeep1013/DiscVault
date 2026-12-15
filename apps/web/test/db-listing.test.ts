@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// S6 listing join: the library query counts every vault a user has in a server
-// (bot, current webhook, older webhook), lists each file once, and names a
+// Listing: the library query lists each file once, shows the files of servers
+// where the user is an active member plus their own (sharing S1), and names a
 // webhook vault plainly. Postgres is replaced; the SQL is checked as sent.
 
 const queries: Array<{ sql: string; params: unknown[] }> = [];
@@ -36,13 +36,17 @@ beforeEach(() => {
 });
 
 describe("listFilesForUser", () => {
-  it("joins on any vault kind, once per file", async () => {
+  it("follows server membership, plus the user's own files, once per file", async () => {
     await listFilesForUser("u1");
     const q = queries.find((x) => x.sql.includes("FROM files f"))!;
     expect(q.params).toEqual(["u1"]);
     expect(q.sql).not.toMatch(/kind\s*=\s*'bot'/);
-    expect(q.sql).not.toMatch(/\bJOIN\b/); // a JOIN would repeat a file per matching vault
-    expect(q.sql).toMatch(/EXISTS \(SELECT 1 FROM bot_configs b WHERE b\.user_id = \$1 AND b\.guild_id = f\.guild_id\)/);
+    // only joins that match one row per file: a guild has one server, a file one uploader
+    expect(q.sql.match(/\bJOIN\b/g)?.length).toBe(3);
+    expect(q.sql).toMatch(/LEFT JOIN spaces sp ON sp\.guild_id = f\.guild_id/);
+    expect(q.sql).toMatch(/LEFT JOIN users u ON u\.id = f\.owner_id/);
+    expect(q.sql).toMatch(/f\.owner_id = \$1 OR EXISTS \(SELECT 1 FROM space_members am JOIN spaces asp/);
+    expect(q.sql).toMatch(/am\.status = 'active'/);
     expect(q.sql).toMatch(/deleted_at IS NULL/);
   });
 
@@ -57,6 +61,20 @@ describe("listFilesForUser", () => {
       ["wh", "Your vault channel", "g1", true],
       ["bot", "Friends", "g2", false],
       ["old", "g3", "g3", false],
+    ]);
+  });
+
+  it("names the server by its DiscVault name, and its owner may change any file in it", async () => {
+    listingRows = [
+      { manifest_json: m("a"), owner_id: "u2", guild_id: "g1", webhook_id: "555", guild_name: "Old name", folder: "Movies/2024",
+        space_id: "sp_1", space_name: "Film club", space_owner_id: "u1", uploader_name: "friend" },
+      { manifest_json: m("b"), owner_id: "u2", guild_id: "g2", webhook_id: null, guild_name: null, folder: "",
+        space_id: "sp_2", space_name: "Theirs", space_owner_id: "u2", uploader_name: "friend" },
+    ];
+    const files = await listFilesForUser("u1");
+    expect(files.map((f) => [f._serverName, f._serverId, f._folder, f._uploader, f._canEdit, f._canDelete])).toEqual([
+      ["Film club", "sp_1", "Movies/2024", { id: "u2", name: "friend" }, true, true],
+      ["Theirs", "sp_2", "", { id: "u2", name: "friend" }, false, false],
     ]);
   });
 });

@@ -8,9 +8,13 @@ import { DimensionLine } from "@/components/Blueprint";
 interface FileCardProps {
   manifest: FileEntry;
   onDeleted: (fileId: string) => void;
+  /** Opens Move or rename; shown when the user may change the file */
+  onEdit?: (file: FileEntry) => void;
+  /** Shown while searching, so a match deep in a folder says where it is */
+  showFolder?: boolean;
 }
 
-export default function FileCard({ manifest, onDeleted }: FileCardProps) {
+export default function FileCard({ manifest, onDeleted, onEdit, showFolder = false }: FileCardProps) {
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -77,6 +81,11 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
         <h2 className="lettering text-xl font-semibold leading-tight text-blueprint-cyan truncate" title={manifest.title}>
           {manifest.title}
         </h2>
+        {showFolder && (
+          <div className="text-[11px] text-blueprint-muted truncate mt-0.5" title={manifest._folder || "Top level"}>
+            In {manifest._folder ? manifest._folder.split("/").join(" / ") : "the top level"}
+          </div>
+        )}
         {manifest.originalFilename !== manifest.title && (
           <div className="text-xs text-blueprint-muted truncate mt-0.5" title={manifest.originalFilename}>
             {manifest.originalFilename}
@@ -92,17 +101,24 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
           <dt className="lettering text-[10px] uppercase text-blueprint-muted shrink-0">File ID</dt>
           <dd className="font-mono text-[12px] text-blueprint-cyan truncate">{manifest.fileId}</dd>
         </div>
-        <div className="px-2 py-1.5 border-r border-blueprint-border min-w-0">
-          <dt className="lettering text-[10px] uppercase text-blueprint-muted">Server</dt>
-          <dd className="truncate text-blueprint-cyanDim" title={manifest._serverName}>{manifest._serverName || "Unknown"}</dd>
-        </div>
+        {manifest._uploader !== undefined ? (
+          <div className="px-2 py-1.5 border-r border-blueprint-border min-w-0">
+            <dt className="lettering text-[10px] uppercase text-blueprint-muted">Uploaded by</dt>
+            <dd className="truncate text-blueprint-cyanDim" title={manifest._uploader?.name}>{manifest._uploader?.name ?? "Unknown"}</dd>
+          </div>
+        ) : (
+          <div className="px-2 py-1.5 border-r border-blueprint-border min-w-0">
+            <dt className="lettering text-[10px] uppercase text-blueprint-muted">Server</dt>
+            <dd className="truncate text-blueprint-cyanDim" title={manifest._serverName}>{manifest._serverName || "Unknown"}</dd>
+          </div>
+        )}
         <div className="px-2 py-1.5 min-w-0">
           <dt className="lettering text-[10px] uppercase text-blueprint-muted">Added</dt>
           <dd className="truncate text-blueprint-cyanDim">{formatDate(manifest.createdAt)}</dd>
         </div>
       </dl>
 
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button
           onClick={download}
           disabled={downloading}
@@ -117,6 +133,15 @@ export default function FileCard({ manifest, onDeleted }: FileCardProps) {
         >
           {copied ? "Copied" : "Copy ID"}
         </button>
+        {manifest._canEdit && onEdit && (
+          <button
+            onClick={() => onEdit(manifest)}
+            className="lettering px-3 py-2 text-sm border border-blueprint-border text-blueprint-cyanDim hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors"
+            title="Move it to another folder or change its title"
+          >
+            Move
+          </button>
+        )}
         {manifest._canDelete && (
           <button
             onClick={() => void remove()}
