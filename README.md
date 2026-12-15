@@ -111,6 +111,24 @@ Plain `vX.Y.Z` tags are the CLI's.
 - If the channel or its messages are deleted in Discord, the files go with them.
 - The app isn't code-signed yet, so Windows shows "Windows protected your PC" on first install: **More info**, then **Run anyway**.
 
+## Known issues
+
+### Screen flickers while the Windows app is open (fixed in 0.1.2)
+
+**What happened:** on some laptops with AMD Radeon graphics, the whole screen flickered for as long as DiscVault 0.1.0 or 0.1.1 was open. Other apps were fine. It was seen on a laptop whose 144 Hz screen is driven by the AMD graphics built into the processor, with a second NVIDIA GPU.
+
+**Why:** up to 0.1.1 the app drew its window with OpenGL. On Windows, OpenGL goes through the graphics card maker's own driver, and AMD's OpenGL driver is known to flicker on some laptops, likely together with FreeSync (variable refresh rate). DiscVault only redraws when something changes, so its frame rate jumps between 0 and 144, and with variable refresh the screen's refresh rate jumps with it. Browsers and most Windows apps draw with Direct3D, which is why they didn't flicker. Running DiscVault on the NVIDIA GPU stopped the flicker, which points at AMD's OpenGL path.
+
+**Fix:** from 0.1.2 the app draws with Direct3D 12 (through `wgpu`), the same way other Windows apps do. On laptops with two GPUs it stays on the power-saving one. Installed copies update by themselves; to update straight away, open Settings, About, **Restart to update**.
+
+**If you still see flicker on 0.1.2 or later:**
+1. Update the AMD graphics driver from AMD's website.
+2. As a test, turn off FreeSync (or Variable Refresh Rate) in AMD Software, under Display.
+3. Or run DiscVault on the other GPU: Windows Settings, System, Display, Graphics, add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\` for a normal install), choose **High performance**, then restart DiscVault.
+4. If none of that helps, [open an issue](https://github.com/Sayandeep1013/DiscVault/issues) with your laptop model and graphics driver version.
+
+If you set **High performance** to work around the flicker on 0.1.1, you can set it back to **Let Windows decide** once you have 0.1.2.
+
 ## License
 
 MIT

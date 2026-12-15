@@ -67,6 +67,10 @@ Windows Settings, Apps, Installed apps, **DiscVault**, Uninstall. Your files sta
 - Uploads from the website stop at 100 MB per file; the desktop app has no such limit.
 - Anyone with a piece's Discord link can open that piece. Don't store files that must stay secret.
 
+## If the screen flickers
+
+Versions 0.1.0 and 0.1.1 could make the whole screen flicker on some laptops with AMD Radeon graphics. 0.1.2 fixes it; see [Known issues in the README](../../README.md#known-issues) for the cause and what to try if it still happens.
+
 ## Check your download
 
 Each release lists the SHA-256 of its files. In PowerShell:

@@ -21,8 +21,31 @@ use crate::{
 /// Look for a new version at most once a day (plan A8).
 const UPDATE_EVERY_SECS: u64 = 24 * 60 * 60;
 
+/// How the window is drawn: wgpu on Direct3D 12, on the power-saving GPU.
+///
+/// The app used OpenGL before 0.1.2. On a laptop whose screen is driven by AMD
+/// Radeon graphics (144 Hz), AMD's OpenGL driver made the whole screen flicker
+/// while the window was open. Direct3D is what browsers and most Windows apps
+/// draw with, so it avoids that driver path. `LowPower` keeps a laptop with two
+/// GPUs on the built-in one instead of waking the gaming GPU for a file list.
+/// `WGPU_BACKEND` and `WGPU_POWER_PREF` still override both, for testing.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{wgpu, WgpuSetup, WgpuSetupCreateNew};
+
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+    setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    eframe::egui_wgpu::WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        // keep eframe's own choice of surface settings (low latency, vsync)
+        ..eframe::NativeOptions::default().wgpu_options
+    }
+}
+
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("DiscVault")
             .with_inner_size([1040.0, 680.0])
