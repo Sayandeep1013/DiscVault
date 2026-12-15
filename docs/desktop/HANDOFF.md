@@ -1,8 +1,16 @@
 # Handoff: where the desktop app and the webhook-vault website stand
 
-Last updated 15 Dec 2026 (afternoon). Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
+Last updated 15 Dec 2026 (evening). Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
 
-## Update, 15 Dec 2026 (afternoon): 0.1.2 in PR #28, not released
+## Update, 15 Dec 2026 (evening): flicker fixed, #28 merged, four looks for 0.1.2
+
+- **Flicker: fixed.** In the owner's tour, Vulkan did not flicker and Direct3D 12 did. 0.1.2 draws with Vulkan on AMD graphics (`graphics.rs` `choose`), which also ends the idle CPU spin of AMD's Direct3D 12 driver.
+- **PR #28 merged** as `fa82597`. Old branches deleted; the spare test builds, the flicker kit and the AMD `HKIDs` registry entries pointing at them were removed.
+- **Four looks** (branch `feat/desktop-looks`): **Graphite** (new default) copies the charcoal Windows 11 look that File Pilot and Argus share: colours measured from File Pilot's window, Argus's dark tokens, and files as a details list. **Midnight** is the website's first look (commit `6b6760e`: navy, dot grid, cyan, monospace). Blueprint and Discord are unchanged. `skin.rs` describes a look by what it does (`form`, `paper`, `rules`, `brackets`); screens branch on those.
+- **Next:** merge the looks PR once its snapshots have been reviewed, then push the tag `desktop-v0.1.2` (the owner OK'd the release once the looks are in). The installed copy in `D:\Apps\DiscVault` then updates itself (Settings, About, Restart to update).
+- Friends' guide: `USER-GUIDE.md` (rewritten for people setting up from nothing).
+
+## Update, 15 Dec 2026 (afternoon): 0.1.2 in PR #28 (since merged)
 
 - **PR #28** (`fix/desktop-flicker-dx12`, open, CI green at `1050f76`): wgpu instead of OpenGL, tray icon and close-to-tray, single instance, unfinished downloads saved in `downloads.json` and resumed after a restart, right speed after a resume, Settings switch "Quit DiscVault when the window closes", flicker test switches and `graphics.txt`.
 - **Drawing:** Vulkan on AMD graphics, Direct3D 12 on the rest (`graphics.rs` `choose`). AMD's Direct3D 12 driver kept a CPU core at 100% whenever the app was idle, even in the tray; Vulkan idles at 0.
