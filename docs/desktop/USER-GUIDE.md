@@ -40,7 +40,7 @@ DiscVault-win-Setup.exe --installto "D:\Apps\DiscVault"
 
 ### Closing the window
 
-Closing the window doesn't stop DiscVault. It keeps running as an icon in the system tray, by the clock (look under the **^** arrow if you don't see it), and uploads and downloads carry on. On that icon:
+Closing the window doesn't stop DiscVault. It keeps running as an icon in the system tray, by the clock (Windows 11 puts new icons under the **^** arrow; drag it onto the taskbar to keep it in sight), and uploads and downloads carry on. On that icon:
 
 - **Left click:** opens the window again. Opening DiscVault from the Start menu does the same; it never starts a second copy.
 - **Right click:** **Open DiscVault** or **Quit DiscVault**. Quitting while an upload runs asks first.
@@ -52,7 +52,7 @@ Prefer the old way? Settings, **Quit DiscVault when the window closes**. Then cl
 Nothing is lost: if you quit, the PC restarts or the power goes, everything comes back in **Transfers** the next time DiscVault starts.
 
 - **Uploads** carry on from the last piece Discord accepted.
-- **Downloads** carry on from the pieces already saved (in `name.part` next to where the file goes). Each saved piece is checked again first. Press **Resume**.
+- **Downloads** carry on from the pieces already saved (in `name.part` next to where the file goes). Press **Resume**. Each saved piece is checked again first, so for a big file the bar waits a minute before it moves.
 
 ## Settings
 
@@ -84,7 +84,7 @@ Windows Settings, Apps, Installed apps, **DiscVault**, Uninstall. Your files sta
 
 ## If the screen flickers
 
-Versions 0.1.0 and 0.1.1 could make the whole screen flicker on some laptops with AMD Radeon graphics. 0.1.2 fixes it; see [Known issues in the README](../../README.md#known-issues) for the cause and what to try if it still happens.
+On some laptops with AMD Radeon graphics the whole screen can flicker while DiscVault is open. 0.1.2 makes it less frequent but hasn't removed it yet. What stops it for now: Windows Settings, System, Display, Graphics, add `DiscVault.exe` and choose **High performance**. More in [Known issues in the README](../../README.md#known-issues).
 
 ## Check your download
 

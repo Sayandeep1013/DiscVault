@@ -114,21 +114,21 @@ Plain `vX.Y.Z` tags are the CLI's.
 
 ## Known issues
 
-### Screen flickers while the Windows app is open (fixed in 0.1.2)
+### Screen flickers while the Windows app is open (less in 0.1.2, not gone yet)
 
-**What happened:** on some laptops with AMD Radeon graphics, the whole screen flickered for as long as DiscVault 0.1.0 or 0.1.1 was open. Other apps were fine. It was seen on a laptop whose 144 Hz screen is driven by the AMD graphics built into the processor, with a second NVIDIA GPU.
+**What happens:** on some laptops with AMD Radeon graphics, the whole screen flickers while DiscVault is open. Other apps are fine. It was seen on a laptop whose 144 Hz screen is driven by the AMD graphics built into the processor, with a second NVIDIA GPU.
 
-**Why:** up to 0.1.1 the app drew its window with OpenGL. On Windows, OpenGL goes through the graphics card maker's own driver, and AMD's OpenGL driver is known to flicker on some laptops, likely together with FreeSync (variable refresh rate). DiscVault only redraws when something changes, so its frame rate jumps between 0 and 144, and with variable refresh the screen's refresh rate jumps with it. Browsers and most Windows apps draw with Direct3D, which is why they didn't flicker. Running DiscVault on the NVIDIA GPU stopped the flicker, which points at AMD's OpenGL path.
+**What is known:**
+- Running DiscVault on the NVIDIA GPU stops it.
+- Up to 0.1.1 the app drew with OpenGL, which on Windows goes through AMD's own OpenGL driver. From 0.1.2 it draws with Direct3D 12 (through `wgpu`), like most Windows apps. On that laptop the flicker became less constant, but didn't stop.
+- DiscVault only redraws when something changes, so its frame rate jumps between 0 and 144. The main suspects are FreeSync (variable refresh rate) following those jumps, and the way Windows hands the window to the display (overlay planes, "independent flip"). 0.1.2 has test switches to tell these apart; results will go here.
 
-**Fix:** from 0.1.2 the app draws with Direct3D 12 (through `wgpu`), the same way other Windows apps do. On laptops with two GPUs it stays on the power-saving one. Installed copies update by themselves; to update straight away, open Settings, About, **Restart to update**.
+**Until it is fixed, this stops it:** run DiscVault on the other GPU. Windows Settings, System, Display, Graphics, add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\` for a normal install), choose **High performance**, then quit DiscVault from its tray icon and start it again.
 
-**If you still see flicker on 0.1.2 or later:**
+**Also worth trying:**
 1. Update the AMD graphics driver from AMD's website.
-2. As a test, turn off FreeSync (or Variable Refresh Rate) in AMD Software, under Display.
-3. Or run DiscVault on the other GPU: Windows Settings, System, Display, Graphics, add `DiscVault.exe` (in `%LOCALAPPDATA%\DiscVault\current\` for a normal install), choose **High performance**, then restart DiscVault.
-4. If none of that helps, [open an issue](https://github.com/Sayandeep1013/DiscVault/issues) with your laptop model and graphics driver version.
-
-If you set **High performance** to work around the flicker on 0.1.1, you can set it back to **Let Windows decide** once you have 0.1.2.
+2. Turn off FreeSync (or Variable Refresh Rate) in AMD Software, under Display.
+3. If you still see it, [open an issue](https://github.com/Sayandeep1013/DiscVault/issues) with your laptop model, graphics driver version and the file `%APPDATA%\DiscVault\graphics.txt` (it says which GPU DiscVault used).
 
 ## License
 

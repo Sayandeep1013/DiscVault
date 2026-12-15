@@ -876,7 +876,7 @@ impl Hands {
                 bytes_per_sec: 0,
             },
         );
-        let speed = Speed::new(control.done.load(Ordering::SeqCst));
+        let speed = Speed::from_first_report();
         let progress = |p: vault_core::download::Progress| {
             control.done.store(p.bytes_done, Ordering::SeqCst);
             self.row(
@@ -1321,24 +1321,33 @@ fn is_permanent(e: &DeleteError) -> bool {
 
 /// Speed since a transfer (re)started, once it has run for a second.
 struct Speed {
-    since: Instant,
-    from: u64,
+    /// When counting began, and the bytes already done then.
+    start: std::sync::OnceLock<(Instant, u64)>,
 }
 
 impl Speed {
     fn new(from: u64) -> Self {
+        let start = std::sync::OnceLock::new();
+        let _ = start.set((Instant::now(), from));
+        Self { start }
+    }
+
+    /// Counts from the first progress it is shown. A resumed download first
+    /// reports the pieces it kept from its `.part` file; counting those as just
+    /// fetched showed hundreds of MB/s and "2 s left".
+    fn from_first_report() -> Self {
         Self {
-            since: Instant::now(),
-            from,
+            start: std::sync::OnceLock::new(),
         }
     }
 
     fn at(&self, done: u64) -> u64 {
-        let secs = self.since.elapsed().as_secs_f64();
+        let (since, from) = *self.start.get_or_init(|| (Instant::now(), done));
+        let secs = since.elapsed().as_secs_f64();
         if secs < 1.0 {
             0
         } else {
-            (done.saturating_sub(self.from) as f64 / secs) as u64
+            (done.saturating_sub(from) as f64 / secs) as u64
         }
     }
 }
@@ -1468,5 +1477,14 @@ mod tests {
     fn speed_waits_a_second() {
         let s = Speed::new(0);
         assert_eq!(s.at(5_000_000), 0);
+    }
+
+    #[test]
+    fn a_resumed_download_counts_from_what_it_kept() {
+        let s = Speed::from_first_report();
+        assert_eq!(s.at(2_000_000_000), 0, "the kept bytes set the start");
+        let (since, from) = *s.start.get().unwrap();
+        assert_eq!(from, 2_000_000_000);
+        assert!(since.elapsed().as_secs_f64() < 1.0);
     }
 }

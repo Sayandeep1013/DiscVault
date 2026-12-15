@@ -1,0 +1,79 @@
+# Flicker, tray and download resume, 2026-12-15 (owner's laptop)
+
+A running log, written as the work happened, so any step can be traced back.
+No secrets in this file. Times are IST (UTC+5:30).
+
+## Machine
+
+- AMD Radeon (integrated) drives the built-in 1920x1080 144 Hz panel, driver 31.0.21924.61.
+- NVIDIA GeForce GTX 1650 Ti (dedicated), driver 32.0.16.2147.
+- Windows 11 Home 10.0.26300.
+- Installed DiscVault 0.1.1 in `D:\Apps\DiscVault`, data in `G:\CDriveOffload\DiscVault` (junction from `%APPDATA%\DiscVault`).
+
+## 1. Flicker: what was found and tried
+
+| When | What | Result |
+|---|---|---|
+| 11:14 | 0.1.1 running (pid 16056): idle CPU 0 s over 5 s | not a repaint loop |
+| 11:14 | DLLs in the 0.1.1 process | `atio6axx.dll` (AMD OpenGL), so OpenGL on the AMD GPU |
+| ~11:20 | Owner set DiscVault to High performance (NVIDIA) in Windows Graphics settings | flicker stopped ("might have stopped") |
+| 11:30-11:50 | PR #28: eframe `glow` replaced by `wgpu` (DX12 only, `LowPower`) | CI green, exe 13.85 MB |
+| ~12:00 | Owner ran the CI build (`6736d7e`) with Graphics back on "Let Windows decide" | **flicker still there, less constant than with OpenGL** |
+
+## 2. Tray and download resume
+
+| When | What | Result |
+|---|---|---|
+| 11:24 | Owner closed 0.1.1 mid-download of the Watchmen movie | `G:\Watchmen.Ultimate.Cut.2009.1080p.BrRip.x264.YIFY.mp4.part`, 2,025 MB left behind; 0.1.1 keeps no record of downloads |
+| 11:50-12:20 | PR #28: tray icon, single instance, `downloads.json`, Settings switch | CI green (run 49477176548), exe 14.0 MB |
+
+## 3. Tray, checked by Claude on the owner's PC (owner away, gave permission)
+
+Build: CI run 49477176548 (`6736d7e`), `claude-workspace\discvault-0.1.2-test\DiscVault.exe`. Driven with agent-desktop 2.6 (UI Automation), state folder `claude-workspace\agent-desktop-home` (the default one under `~\.agent-desktop` was refused: "private file DACL grants an untrusted principal").
+
+Rows are in order. They happened between about 12:10 and 12:22 (exact minutes not taken; the clock read 12:23 at the next row).
+
+| # | What | Result |
+|---|---|---|
+| 1 | The owner's test copy (pid 8648, started 12:11) was hidden; `agent-desktop restore` showed it from outside the app | window showed the old frame, clicks did nothing (UIA, and physical ones at unverified coordinates). Not a path a user can take (a hidden window has no taskbar button). Process responding, CPU idle, 393 MB working set (0.1.1 on OpenGL: 163 MB) |
+| 2 | Second launch while 8648 ran | second process exited at once (code 0); 8648's window came to the front: **single instance works** |
+| 3 | 8648 stopped (checked first: no unfinished uploads in `transfers\`), fresh start pid 14804 | UIA clicks on the rail work |
+| 4 | Close button | window hidden, process still running: **close to tray works** |
+| 5 | Second launch | window back, focused |
+| 6 | UIA click on a rail tab after the round trip | ignored, also after minimize/restore and a resize |
+| 7 | Physical mouse click on the same tab, coordinates from the UIA bounds (display scale 1.25) | **works**: page changed. So the window is not frozen for a person; only UIA "invoke" missed |
+
+UIA "invoke" clicks also missed once on a fresh start (§4, 12:28), so they are unreliable in general, not after a hide only. Follow-up for screen-reader users, not a release blocker. Everything below used physical clicks.
+
+## 4. Download resume, end to end (Claude, real profile, signed in)
+
+Movie in the library: manifest `vv_QGcDbulaWA`, 3,007,601,065 bytes, 319 pieces of 9 MiB, fileSha256 `a026879b…5029`. Left over from 11:24: `G:\Watchmen…YIFY.mp4.part`, 2,123,366,400 bytes (225 pieces).
+
+| When | What | Result |
+|---|---|---|
+| 12:23:11 | Library, Watchmen, Download | Save dialog opens, name filled in |
+| 12:23:32 | Path typed with UIA "set value", Save | **the dialog kept its own folder**: download started in `C:\Users\sayan\Downloads` (C: is off limits on this PC). `downloads.json` listed that path |
+| 12:23:52 | Cancel on the transfer | `.part` on C: deleted, `downloads.json` removed, Transfers empty: **cancel cleans up** |
+| 12:24:41 | Download again, path typed as keystrokes, Enter | `downloads.json` now lists `G:\…YIFY.mp4`, owner = the signed-in Discord id |
+| 12:24:55-12:25:40 | `.part` size flat at 2,123,366,400 for ~50 s | the kept pieces are hash-checked first (2 GB read) |
+| 12:25 | Transfers page | "70% of 3.01 GB, **434 MB/s, 2 s left**": wrong speed, see below |
+| 12:25:45 | `.part` 2,189,426,688 | **new pieces appended after the kept ones**; ~2-3 MB/s from Discord |
+| 12:26:48 | Close button mid-download | window gone, process alive |
+| 12:27:00-12:27:32 | `.part` 2,330,984,448 → 2,387,607,552 | **download carries on with the window closed** |
+| 12:28 | Tray: icon sits in the overflow (^) on Windows 11 until pinned; right-click | menu "Open DiscVault" / "Quit DiscVault" |
+| 12:28:23 | Quit DiscVault (no uploads running, so no prompt) | process gone within 4 s; `.part` 2,453,667,840; `downloads.json` kept |
+| 12:28:44 | Started the diagnostics build (CI run 49482285702, `eabcfca`) | status "1 download was interrupted. Resume it in Transfers."; Transfers: "Paused at 81% of 3.01 GB", Resume / Cancel. `graphics.txt`: AMD Radeon, Dx12, switches default |
+| 12:29:11 | Resume | 82% within 10 s; speed shown wrong again ("243 MB/s, 2 s left") |
+| 12:31:35 | Finished | `G:\Watchmen…YIFY.mp4` 3,007,601,065 bytes, no `.part`, `downloads.json` removed |
+| 12:32 | SHA-256 of the download, of the original in `G:\shows\…`, and the manifest | all three `a026879b7e08fbe0b033fc6fa1e5b558d7da424b94e8e30465789280eb5e5029`: **byte-identical** |
+
+Result: an interrupted download (window closed, app quit, restart) resumes where it stopped and the file comes out whole.
+
+### Bug found: speed and time left after resuming
+
+A resumed download first reports the pieces it kept from the `.part` file, and the speed meter counted those 2 GB as fetched in the first second. Fix in `worker.rs`: the download meter (`Speed::from_first_report`) starts counting from the first progress report, so the kept pieces set the baseline. Unit test `a_resumed_download_counts_from_what_it_kept`. Uploads were not affected (they start from the bytes already sent).
+
+### Not a bug, but worth telling people
+
+- The tray icon starts in the Windows 11 overflow (^), so a closed window seems to "vanish". The user guide now says where to find it and how to pin it.
+- Typing a full path into the file name box works with real keystrokes; UIA "set value" left the dialog in its own folder.
