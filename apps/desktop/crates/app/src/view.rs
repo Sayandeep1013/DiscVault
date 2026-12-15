@@ -14,8 +14,8 @@ use crate::{
     motion::{self, mix},
     skin::{Palette, Skin},
     widgets::{
-        button, button_sized, dimension_line, glyph, grid_paper, one_line, progress_line, switch, vault_drawing, Glyph,
-        Tone,
+        brackets, button, button_sized, dimension_line, glyph, grid_paper, one_line, progress_line, switch,
+        vault_drawing, Glyph, Tone,
     },
 };
 
@@ -51,8 +51,7 @@ fn muted(ui: &mut Ui, p: &Palette, s: impl Into<String>) -> egui::Response {
 }
 
 fn page_title(ui: &mut Ui, p: &Palette, s: &str) {
-    let size = if p.skin == Skin::Blueprint { 32.0 } else { 24.0 };
-    text(ui, s, p.title(size), p.text);
+    text(ui, s, p.title(p.heading), p.text);
 }
 
 // ---------------------------------------------------------------- before the library
@@ -77,7 +76,7 @@ fn gate_screen(ui: &mut Ui, p: &Palette, screen: &str, add: impl FnOnce(&mut Ui)
 fn working_line(ui: &mut Ui, p: &Palette, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 3.0), Sense::hover());
     let painter = ui.painter();
-    let track = if p.grid {
+    let track = if p.drafting() {
         p.line_strong.gamma_multiply(0.25)
     } else {
         p.line_strong
@@ -89,7 +88,7 @@ fn working_line(ui: &mut Ui, p: &Palette, width: f32) {
     painter.rect_filled(
         Rect::from_min_size(pos2(x, rect.top()), vec2(dash, rect.height())),
         CornerRadius::same(1),
-        if p.grid { p.text } else { p.accent },
+        p.accent,
     );
 }
 
@@ -97,12 +96,13 @@ fn welcome(ui: &mut Ui, p: &Palette, step: &Step, out: &mut Vec<Action>) {
     let (rect, _) = ui.allocate_exact_size(vec2(320.0, 230.0), Sense::hover());
     vault_drawing(ui.painter(), rect.center() - vec2(16.0, 14.0), 150.0, p);
     ui.add_space(14.0);
-    // Segoe UI runs wider than Barlow Condensed; Discord's own headings are smaller too
-    let size = match p.skin {
-        Skin::Blueprint => 34.0,
-        Skin::Discord => 28.0,
-    };
-    text(ui, "Keep big files in your own Discord server", p.title(size), p.text);
+    // each look sets its own size: Segoe UI and Consolas run wider than Barlow Condensed
+    text(
+        ui,
+        "Keep big files in your own Discord server",
+        p.title(p.display),
+        p.text,
+    );
     ui.add_space(2.0);
     text(
         ui,
@@ -236,22 +236,21 @@ fn step_card(
     add: impl FnOnce(&mut Ui, &mut Vec<Action>),
     out: &mut Vec<Action>,
 ) {
-    card_frame(p).show(ui, |ui| {
+    let card = card_frame(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                match p.skin {
-                    Skin::Blueprint => {
-                        ui.painter()
-                            .circle_stroke(r.center(), 12.0, Stroke::new(1.5, p.line_strong));
-                    }
-                    Skin::Discord => {
-                        ui.painter().circle_filled(r.center(), 13.0, p.accent);
-                    }
-                }
+                let ink = if p.drafting() {
+                    ui.painter()
+                        .circle_stroke(r.center(), 12.0, Stroke::new(1.5, p.line_strong));
+                    p.text
+                } else {
+                    ui.painter().circle_filled(r.center(), 13.0, p.accent);
+                    p.on_accent
+                };
                 ui.painter()
-                    .text(r.center(), Align2::CENTER_CENTER, number, p.strong(14.0), p.text);
+                    .text(r.center(), Align2::CENTER_CENTER, number, p.strong(14.0), ink);
                 text(ui, title, p.strong(17.0), p.text);
             });
             text(ui, body, p.body(15.0), p.muted);
@@ -259,17 +258,25 @@ fn step_card(
             add(ui, out);
         });
     });
+    if p.brackets {
+        brackets(ui.painter(), card.response.rect, p.accent);
+    }
 }
 
 fn card_frame(p: &Palette) -> Frame {
     match p.skin {
-        Skin::Blueprint => Frame::new()
+        Skin::Blueprint | Skin::Midnight => Frame::new()
             .fill(p.main)
             .stroke(Stroke::new(1.0, p.line_strong))
             .corner_radius(p.r())
             .inner_margin(Margin::same(18)),
         Skin::Discord => Frame::new()
             .fill(p.raised)
+            .corner_radius(p.r())
+            .inner_margin(Margin::same(18)),
+        Skin::Graphite => Frame::new()
+            .fill(p.raised)
+            .stroke(p.hairline())
             .corner_radius(p.r())
             .inner_margin(Margin::same(18)),
     }
@@ -341,20 +348,17 @@ fn drop_veil(ui: &mut Ui, m: &Model, p: &Palette) {
     painter.rect_filled(screen, CornerRadius::ZERO, p.main.gamma_multiply(0.86 * shown));
     let zone = screen.shrink(24.0);
     let edge = Stroke::new(2.0, p.line_strong.gamma_multiply(shown));
-    match p.skin {
-        Skin::Blueprint => {
-            let pts = [
-                zone.left_top(),
-                zone.right_top(),
-                zone.right_bottom(),
-                zone.left_bottom(),
-                zone.left_top(),
-            ];
-            painter.extend(Shape::dashed_line(&pts, edge, 10.0, 6.0));
-        }
-        Skin::Discord => {
-            painter.rect_stroke(zone, p.r(), edge, StrokeKind::Inside);
-        }
+    if p.drafting() {
+        let pts = [
+            zone.left_top(),
+            zone.right_top(),
+            zone.right_bottom(),
+            zone.left_bottom(),
+            zone.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(&pts, edge, 10.0, 6.0));
+    } else {
+        painter.rect_stroke(zone, p.r(), edge, StrokeKind::Inside);
     }
     // the arrow rises into place as the veil appears
     let c = zone.center() - vec2(0.0, (1.0 - shown) * -10.0);
@@ -378,25 +382,27 @@ fn rail(ui: &mut Ui, m: &mut Model, p: &Palette) {
     egui::Panel::left("rail")
         .exact_size(72.0)
         .resizable(false)
-        .show_separator_line(p.grid)
+        .show_separator_line(p.rules)
         .frame(Frame::new().fill(p.rail))
         .show(ui, |ui| {
             ui.add_space(12.0);
             let (r, _) = ui.allocate_exact_size(vec2(72.0, 52.0), Sense::hover());
             let mark = Rect::from_center_size(r.center(), vec2(46.0, 46.0));
-            match p.skin {
-                Skin::Blueprint => {
-                    ui.painter()
-                        .rect_stroke(mark, p.r(), Stroke::new(1.5, p.line_strong), StrokeKind::Inside);
-                    ui.painter()
-                        .rect_stroke(mark.shrink(4.0), p.r(), p.hairline(), StrokeKind::Inside);
-                }
-                Skin::Discord => {
-                    ui.painter().rect_filled(mark, CornerRadius::same(16), p.accent);
-                }
-            }
+            let ink = if p.drafting() {
+                let edge = if p.brackets { p.accent } else { p.line_strong };
+                ui.painter()
+                    .rect_stroke(mark, p.r(), Stroke::new(1.5, edge), StrokeKind::Inside);
+                ui.painter()
+                    .rect_stroke(mark.shrink(4.0), p.r(), p.hairline(), StrokeKind::Inside);
+                p.text
+            } else {
+                // Discord's rounded square, Windows 11's tighter corners in Graphite
+                ui.painter()
+                    .rect_filled(mark, CornerRadius::same(p.radius * 2), p.accent);
+                p.on_accent
+            };
             ui.painter()
-                .text(mark.center(), Align2::CENTER_CENTER, "DV", p.title(19.0), p.text);
+                .text(mark.center(), Align2::CENTER_CENTER, "DV", p.title(19.0), ink);
             let (r, _) = ui.allocate_exact_size(vec2(72.0, 14.0), Sense::hover());
             ui.painter().hline(
                 (r.center().x - 16.0)..=(r.center().x + 16.0),
@@ -426,8 +432,8 @@ fn rail_item(ui: &mut Ui, p: &Palette, g: Glyph, label: &str, selected: bool, ba
     let icon = Rect::from_center_size(rect.center(), vec2(46.0, 46.0));
     let painter = ui.painter();
     let ink = match p.skin {
-        Skin::Blueprint => {
-            let fill = mix(mix(p.rail, p.hover, lit), p.line_strong, on_colour);
+        Skin::Blueprint | Skin::Midnight => {
+            let fill = mix(mix(p.rail, p.hover, lit), p.accent, on_colour);
             let mut edge = p.hairline();
             edge.color = edge.color.gamma_multiply(1.0 - on_colour);
             painter.rect(icon, p.r(), fill, edge, StrokeKind::Inside);
@@ -456,18 +462,30 @@ fn rail_item(ui: &mut Ui, p: &Palette, g: Glyph, label: &str, selected: bool, ba
             }
             mix(p.text, p.on_accent, on_colour.max(lit))
         }
+        Skin::Graphite => {
+            // Windows 11's navigation: a faint fill under the pointer or the
+            // current page, and a short accent pill on its left edge
+            let fill = p.hover.gamma_multiply(lit.max(on_colour));
+            painter.rect_filled(icon, p.r(), fill);
+            let h = motion::lerp(0.0, 18.0, on);
+            if h > 0.5 {
+                let pill = Rect::from_center_size(pos2(icon.left() + 1.5, icon.center().y), vec2(3.0, h));
+                painter.rect_filled(pill, CornerRadius::same(2), p.link);
+            }
+            mix(p.muted, p.text, lit.max(on_colour))
+        }
     };
     glyph(painter, g, icon.center(), 22.0, ink);
     // the badge grows in when transfers start and shrinks away when they end
     let shown = motion::toggle(ui, response.id.with("badge"), badge > 0, motion::ENTER);
     if shown > 0.01 {
         let c = pos2(icon.right() - 4.0, icon.bottom() - 4.0);
-        let fill = if p.grid { p.warn } else { p.danger };
+        let fill = if p.drafting() { p.warn } else { p.danger };
         let r = 9.0 * shown;
         painter.circle_filled(c, r, fill);
         painter.circle_stroke(c, r, Stroke::new(2.5 * shown, p.rail));
         if badge > 0 && shown > 0.6 {
-            let ink = if p.grid { p.on_accent } else { Color32::WHITE };
+            let ink = if p.drafting() { p.on_accent } else { p.on_danger };
             painter.text(c, Align2::CENTER_CENTER, badge.min(9).to_string(), p.strong(11.0), ink);
         }
     }
@@ -478,13 +496,14 @@ fn sidebar(ui: &mut Ui, m: &mut Model, p: &Palette) {
     egui::Panel::left("sidebar")
         .exact_size(248.0)
         .resizable(false)
-        .show_separator_line(p.grid)
+        .show_separator_line(p.rules)
         .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(12, 14)))
         .show(ui, |ui| {
-            match p.skin {
-                Skin::Blueprint => text(ui, "DiscVault", p.title(24.0), p.text),
-                Skin::Discord => text(ui, "DiscVault", p.strong(16.0), p.text),
-            };
+            if p.drafting() {
+                text(ui, "DiscVault", p.title(24.0), p.text);
+            } else {
+                text(ui, "DiscVault", p.strong(16.0), p.text);
+            }
             ui.add_space(4.0);
             let label = text(ui, "Find a file", p.body(12.5), p.muted);
             ui.add(
@@ -526,12 +545,18 @@ fn sidebar(ui: &mut Ui, m: &mut Model, p: &Palette) {
                 let y = motion::follow(ui, Id::unique("filter-highlight"), row.top(), motion::MOVE);
                 let at = Rect::from_min_size(pos2(row.left(), y), row.size());
                 let mut shapes = vec![Shape::rect_filled(at, CornerRadius::same(p.radius.min(4)), p.hover)];
-                if p.grid {
-                    shapes.push(Shape::rect_filled(
+                match p.skin {
+                    Skin::Blueprint | Skin::Midnight => shapes.push(Shape::rect_filled(
                         Rect::from_min_size(at.min, vec2(3.0, at.height())),
                         CornerRadius::ZERO,
-                        p.text,
-                    ));
+                        p.accent,
+                    )),
+                    Skin::Graphite => shapes.push(Shape::rect_filled(
+                        Rect::from_center_size(pos2(at.left() + 1.5, at.center().y), vec2(3.0, 16.0)),
+                        CornerRadius::same(2),
+                        p.link,
+                    )),
+                    Skin::Discord => {}
                 }
                 ui.painter().set(slot, Shape::Vec(shapes));
             }
@@ -571,65 +596,67 @@ fn filter_row(ui: &mut Ui, p: &Palette, label: &str, count: usize, selected: boo
 fn account_block(ui: &mut Ui, m: &Model, p: &Palette) {
     let Some(account) = &m.account else { return };
     let vault = account.vault.as_deref().unwrap_or("No vault channel yet");
-    match p.skin {
-        Skin::Blueprint => {
-            // a drawing's title block
-            let rows = [
-                ("Account", account.username.clone()),
-                ("Vault", vault.to_owned()),
-                (
-                    "Stored",
-                    format!("{} in {} files", human_size(m.total_size()), m.files.len()),
-                ),
-            ];
-            let h = 26.0 * rows.len() as f32;
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-            let painter = ui.painter();
-            painter.rect_stroke(
-                rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, p.line_strong),
-                StrokeKind::Inside,
-            );
-            let split = rect.left() + 64.0;
-            painter.vline(split, rect.y_range(), p.hairline());
-            for (i, (k, v)) in rows.iter().enumerate() {
-                let top = rect.top() + 26.0 * i as f32;
-                if i > 0 {
-                    painter.hline(rect.x_range(), top, p.hairline());
-                }
-                let y = top + 13.0;
-                painter.text(
-                    pos2(rect.left() + 8.0, y),
-                    Align2::LEFT_CENTER,
-                    *k,
-                    p.body(12.0),
-                    p.muted,
-                );
-                let g = one_line(ui, v, p.mono(12.0), p.text, rect.right() - split - 14.0);
-                painter.galley(pos2(split + 8.0, y - g.size().y / 2.0), g, p.text);
+    if p.drafting() {
+        // a drawing's title block
+        let rows = [
+            ("Account", account.username.clone()),
+            ("Vault", vault.to_owned()),
+            (
+                "Stored",
+                format!("{} in {} files", human_size(m.total_size()), m.files.len()),
+            ),
+        ];
+        let h = 26.0 * rows.len() as f32;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, p.line_strong),
+            StrokeKind::Inside,
+        );
+        let split = rect.left() + 64.0;
+        painter.vline(split, rect.y_range(), p.hairline());
+        for (i, (k, v)) in rows.iter().enumerate() {
+            let top = rect.top() + 26.0 * i as f32;
+            if i > 0 {
+                painter.hline(rect.x_range(), top, p.hairline());
             }
+            let y = top + 13.0;
+            painter.text(
+                pos2(rect.left() + 8.0, y),
+                Align2::LEFT_CENTER,
+                *k,
+                p.body(12.0),
+                p.muted,
+            );
+            let g = one_line(ui, v, p.mono(12.0), p.text, rect.right() - split - 14.0);
+            painter.galley(pos2(split + 8.0, y - g.size().y / 2.0), g, p.text);
         }
-        Skin::Discord => {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-            let painter = ui.painter();
+    } else {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        let painter = ui.painter();
+        // Discord's darker user panel; a raised card in Graphite, whose rail and sidebar match
+        if p.skin == Skin::Graphite {
+            painter.rect(rect, p.r(), p.raised, p.hairline(), StrokeKind::Inside);
+        } else {
             painter.rect_filled(rect, p.r(), p.rail);
-            let c = pos2(rect.left() + 26.0, rect.center().y);
-            painter.circle_filled(c, 16.0, p.accent);
-            let initial = account
-                .username
-                .chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .to_string();
-            painter.text(c, Align2::CENTER_CENTER, initial, p.strong(15.0), Color32::WHITE);
-            let w = rect.right() - c.x - 30.0;
-            let name = one_line(ui, &account.username, p.strong(14.0), p.text, w);
-            painter.galley(pos2(c.x + 24.0, rect.top() + 9.0), name, p.text);
-            let v = one_line(ui, vault, p.body(12.0), p.muted, w);
-            painter.galley(pos2(c.x + 24.0, rect.top() + 28.0), v, p.muted);
         }
+        let c = pos2(rect.left() + 26.0, rect.center().y);
+        painter.circle_filled(c, 16.0, p.accent);
+        let initial = account
+            .username
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
+        painter.text(c, Align2::CENTER_CENTER, initial, p.strong(15.0), p.on_accent);
+        let w = rect.right() - c.x - 30.0;
+        let name = one_line(ui, &account.username, p.strong(14.0), p.text, w);
+        painter.galley(pos2(c.x + 24.0, rect.top() + 9.0), name, p.text);
+        let v = one_line(ui, vault, p.body(12.0), p.muted, w);
+        painter.galley(pos2(c.x + 24.0, rect.top() + 28.0), v, p.muted);
     }
 }
 
@@ -637,10 +664,10 @@ fn status_line(ui: &mut Ui, m: &Model, p: &Palette) {
     egui::Panel::bottom("status")
         .exact_size(30.0)
         .resizable(false)
-        .show_separator_line(p.grid)
+        .show_separator_line(p.rules)
         .frame(
             Frame::new()
-                .fill(if p.grid { p.sidebar } else { p.rail })
+                .fill(if p.drafting() { p.sidebar } else { p.rail })
                 .inner_margin(Margin::symmetric(16, 6)),
         )
         .show(ui, |ui| {
@@ -740,13 +767,19 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
         }
         return;
     }
+    if p.skin == Skin::Graphite {
+        details(ui, m, p, &rows, out);
+    } else {
+        tiles(ui, m, p, &rows, out);
+    }
+}
+
+/// Files as tiles: drawing sheets in the drafting looks, attachment cards in Discord.
+fn tiles(ui: &mut Ui, m: &mut Model, p: &Palette, rows: &[FileRow], out: &mut Vec<Action>) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         // as many tiles as fit at their smallest, then shared out to fill the row
         const GAP: f32 = 16.0;
-        let smallest = match p.skin {
-            Skin::Blueprint => 228.0,
-            Skin::Discord => 300.0,
-        };
+        let smallest = if p.drafting() { 228.0 } else { 300.0 };
         let avail = ui.available_width() - 1.0;
         let across = ((avail + GAP) / (smallest + GAP)).floor().max(1.0);
         let width = ((avail - GAP * (across - 1.0)) / across)
@@ -762,9 +795,10 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
                 let is_selected = m.selected.as_deref() == Some(f.id.as_str());
                 let delay = (i as f32 * 0.025).min(0.15);
                 let appear = motion::enter(ui, Id::unique("tiles"), shown_for, motion::ENTER, delay);
-                let response = match p.skin {
-                    Skin::Blueprint => sheet(ui, p, f, is_selected, width, appear),
-                    Skin::Discord => attachment_card(ui, p, f, is_selected, width, appear),
+                let response = if p.drafting() {
+                    sheet(ui, p, f, is_selected, width, appear)
+                } else {
+                    attachment_card(ui, p, f, is_selected, width, appear)
                 };
                 if response.double_clicked() {
                     out.push(Action::Download(f.id.clone()));
@@ -776,6 +810,122 @@ fn library(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
     });
 }
 
+/// Graphite: files as a details list, the way File Pilot shows a folder.
+/// Click a row to choose it, double-click to download, as with the tiles.
+fn details(ui: &mut Ui, m: &mut Model, p: &Palette, rows: &[FileRow], out: &mut Vec<Action>) {
+    const ROW: f32 = 32.0;
+    let width = ui.available_width();
+    let cols = Columns::new(width);
+    let (head, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    let painter = ui.painter();
+    let label = |x: f32, s: &str, align: Align2| {
+        painter.text(pos2(x, head.center().y), align, s, p.body(13.0), p.muted);
+    };
+    label(head.left() + cols.name, "Name", Align2::LEFT_CENTER);
+    if let Some(x) = cols.kind {
+        label(head.left() + x, "Type", Align2::LEFT_CENTER);
+    }
+    if let Some(x) = cols.added {
+        label(head.left() + x, "Added", Align2::LEFT_CENTER);
+    }
+    label(head.left() + cols.pieces, "Pieces", Align2::RIGHT_CENTER);
+    label(head.left() + cols.size, "Size", Align2::RIGHT_CENTER);
+    painter.hline(head.x_range(), head.bottom(), p.hairline());
+
+    // choosing another kind of file brings the rows in one after another, as the tiles do
+    let shown_for = m.kind;
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, f) in rows.iter().enumerate() {
+            let selected = m.selected.as_deref() == Some(f.id.as_str());
+            let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+            response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &f.name));
+            if ui.is_rect_visible(rect) {
+                let delay = (i as f32 * 0.015).min(0.15);
+                let appear = motion::enter(ui, Id::unique("rows"), shown_for, motion::ENTER, delay);
+                let hot = response.hovered() || response.has_focus();
+                let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
+                let on = motion::fade(ui, response.id.with("on"), selected, motion::HOVER);
+                let mut painter = ui.painter().clone();
+                painter.multiply_opacity(appear);
+                let rest = if i % 2 == 1 { p.raised } else { p.main };
+                let fill = mix(mix(rest, p.hover, lit), mix(p.main, p.accent, 0.22), on);
+                let edge = Stroke::new(1.0, p.accent.gamma_multiply(on));
+                painter.rect(rect.shrink(1.0), CornerRadius::same(2), fill, edge, StrokeKind::Inside);
+                details_row(ui, &painter, p, f, rect, &cols);
+            }
+            if response.double_clicked() {
+                out.push(Action::Download(f.id.clone()));
+            } else if response.clicked() {
+                m.selected = if selected { None } else { Some(f.id.clone()) };
+            }
+        }
+    });
+}
+
+/// Where each column of the details list starts (left-aligned ones) or ends
+/// (the numbers, right-aligned). Narrow windows drop Type and Added.
+struct Columns {
+    name: f32,
+    name_width: f32,
+    kind: Option<f32>,
+    added: Option<f32>,
+    pieces: f32,
+    size: f32,
+}
+
+impl Columns {
+    fn new(width: f32) -> Self {
+        let size = width - 12.0;
+        let pieces = size - 104.0;
+        let roomy = width >= 620.0;
+        let added = roomy.then_some(pieces - 70.0 - 130.0);
+        let kind = roomy.then_some(pieces - 70.0 - 130.0 - 110.0);
+        let name_end = kind.unwrap_or(pieces - 70.0) - 16.0;
+        Self {
+            name: 38.0,
+            name_width: name_end - 38.0,
+            kind,
+            added,
+            pieces,
+            size,
+        }
+    }
+}
+
+fn details_row(ui: &Ui, painter: &egui::Painter, p: &Palette, f: &FileRow, rect: Rect, cols: &Columns) {
+    let y = rect.center().y;
+    let at = |x: f32| pos2(rect.left() + x, y);
+    glyph(painter, Glyph::File, at(19.0), 16.0, p.muted);
+    let name = one_line(ui, &f.name, p.body(14.5), p.text, cols.name_width);
+    painter.galley(at(cols.name) - vec2(0.0, name.size().y / 2.0), name, p.text);
+    if let Some(x) = cols.kind {
+        let (kind, ink) = if f.elsewhere {
+            ("Older channel".to_owned(), p.warn)
+        } else {
+            (format!("{} file", type_tag(&f.name)), p.muted)
+        };
+        painter.text(at(x), Align2::LEFT_CENTER, kind, p.body(13.0), ink);
+    }
+    if let Some(x) = cols.added {
+        painter.text(at(x), Align2::LEFT_CENTER, &f.added, p.mono(12.5), p.muted);
+    }
+    painter.text(
+        at(cols.pieces),
+        Align2::RIGHT_CENTER,
+        f.pieces.to_string(),
+        p.mono(12.5),
+        p.muted,
+    );
+    painter.text(
+        at(cols.size),
+        Align2::RIGHT_CENTER,
+        human_size(f.size),
+        p.mono(12.5),
+        p.text,
+    );
+}
+
 fn empty_library(ui: &mut Ui, p: &Palette) {
     let avail = ui.available_rect_before_wrap();
     let zone = Rect::from_min_size(
@@ -784,27 +934,27 @@ fn empty_library(ui: &mut Ui, p: &Palette) {
     );
     ui.allocate_rect(zone, Sense::hover());
     let painter = ui.painter();
-    match p.skin {
-        Skin::Blueprint => {
-            let s = Stroke::new(1.5, p.line_strong.gamma_multiply(0.8));
-            let pts = [
-                zone.left_top(),
-                zone.right_top(),
-                zone.right_bottom(),
-                zone.left_bottom(),
-                zone.left_top(),
-            ];
-            painter.extend(Shape::dashed_line(&pts, s, 10.0, 6.0));
+    if p.drafting() {
+        let s = Stroke::new(1.5, p.line_strong.gamma_multiply(0.8));
+        let pts = [
+            zone.left_top(),
+            zone.right_top(),
+            zone.right_bottom(),
+            zone.left_bottom(),
+            zone.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(&pts, s, 10.0, 6.0));
+        if p.brackets {
+            brackets(painter, zone, p.accent);
         }
-        Skin::Discord => {
-            painter.rect(
-                zone,
-                p.r(),
-                p.sidebar,
-                Stroke::new(2.0, p.line_strong),
-                StrokeKind::Inside,
-            );
-        }
+    } else {
+        painter.rect(
+            zone,
+            p.r(),
+            p.sidebar,
+            Stroke::new(if p.rules { 1.0 } else { 2.0 }, p.line_strong),
+            StrokeKind::Inside,
+        );
     }
     let c = zone.center();
     glyph(painter, Glyph::Up, c - vec2(0.0, 52.0), 34.0, p.muted);
@@ -843,11 +993,14 @@ fn sheet(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width: f32, appe
     let fill = mix(mix(p.main, p.raised, lit), p.hover, on);
     let edge = Stroke::new(
         motion::lerp(1.0, 2.0, on),
-        mix(p.line_strong.gamma_multiply(0.8), p.text, on),
+        mix(p.line_strong.gamma_multiply(0.8), p.accent, on),
     );
     painter.rect(rect, p.r(), fill, edge, StrokeKind::Inside);
     let inner = rect.shrink(6.0);
     painter.rect_stroke(inner, CornerRadius::ZERO, p.hairline(), StrokeKind::Inside);
+    if p.brackets {
+        brackets(painter, rect, mix(p.accent.gamma_multiply(0.7), p.accent, lit.max(on)));
+    }
 
     painter.text(
         inner.left_top() + vec2(10.0, 6.0),
@@ -930,7 +1083,7 @@ fn attachment_card(ui: &mut Ui, p: &Palette, f: &FileRow, selected: bool, width:
         p.accent,
     );
     let w = rect.width() - 64.0 - 44.0;
-    let link = Color32::from_rgb(0x00, 0xA8, 0xFC);
+    let link = p.link;
     let name = one_line(ui, &f.name, p.strong(15.0), link, w);
     painter.galley(pos2(rect.left() + 62.0, rect.top() + 15.0), name, link);
     let meta = if f.elsewhere {
@@ -997,7 +1150,7 @@ fn transfers(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         for t in &rows {
             transfer_row(ui, p, t, out);
-            if p.grid {
+            if p.drafting() {
                 let y = ui.cursor().top() - 4.0;
                 ui.painter().hline(ui.max_rect().x_range(), y, p.hairline());
             }
@@ -1007,9 +1160,14 @@ fn transfers(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
 
 fn transfer_row(ui: &mut Ui, p: &Palette, t: &TransferRow, out: &mut Vec<Action>) {
     let frame = match p.skin {
-        Skin::Blueprint => Frame::new().inner_margin(Margin::symmetric(4, 12)),
+        Skin::Blueprint | Skin::Midnight => Frame::new().inner_margin(Margin::symmetric(4, 12)),
         Skin::Discord => Frame::new()
             .fill(p.raised)
+            .corner_radius(p.r())
+            .inner_margin(Margin::symmetric(14, 12)),
+        Skin::Graphite => Frame::new()
+            .fill(p.raised)
+            .stroke(p.hairline())
             .corner_radius(p.r())
             .inner_margin(Margin::symmetric(14, 12)),
     };
@@ -1112,7 +1270,7 @@ fn transfer_row(ui: &mut Ui, p: &Palette, t: &TransferRow, out: &mut Vec<Action>
             });
         });
     });
-    if !p.grid {
+    if !p.drafting() {
         ui.add_space(8.0);
     }
 }
@@ -1133,8 +1291,8 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(640.0);
         section(ui, p, "Look", |ui| {
-            ui.horizontal(|ui| {
-                for skin in [Skin::Blueprint, Skin::Discord] {
+            ui.horizontal_wrapped(|ui| {
+                for skin in Skin::ALL {
                     if look_choice(ui, p, skin, m.prefs.skin == skin).clicked() && m.prefs.skin != skin {
                         out.push(Action::SetSkin(skin));
                     }
@@ -1276,7 +1434,7 @@ fn settings(ui: &mut Ui, m: &mut Model, p: &Palette, out: &mut Vec<Action>) {
 
 fn section(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(10.0);
-    if p.grid {
+    if p.rules {
         let y = ui.cursor().top();
         ui.painter().hline(ui.max_rect().x_range(), y, p.hairline());
         ui.add_space(10.0);
@@ -1287,79 +1445,107 @@ fn section(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(8.0);
 }
 
+/// One look in Settings: a tiny picture of the window in that look, and its name.
 fn look_choice(ui: &mut Ui, p: &Palette, skin: Skin, selected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(196.0, 140.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(148.0, 116.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, skin.label()));
     let painter = ui.painter();
     let hot = response.hovered() || response.has_focus();
-    let preview = Rect::from_min_size(rect.min, vec2(rect.width(), 108.0));
+    let preview = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
     let them = Palette::of(skin);
-    painter.rect_filled(preview, p.r(), them.main);
-    // a tiny version of the layout: rail, sidebar, two items
-    let rail = Rect::from_min_size(preview.min, vec2(18.0, preview.height()));
-    painter.rect_filled(rail, CornerRadius::ZERO, them.rail);
-    let side = Rect::from_min_size(pos2(rail.right(), preview.top()), vec2(46.0, preview.height()));
-    painter.rect_filled(side, CornerRadius::ZERO, them.sidebar);
-    if them.grid {
-        grid_paper(
-            &painter.with_clip_rect(preview),
-            Rect::from_min_max(pos2(side.right(), preview.top()), preview.max),
-            them,
-        );
+    let clip = painter.with_clip_rect(preview);
+    clip.rect_filled(preview, p.r(), them.main);
+    // a tiny version of the layout: rail, sidebar, the files
+    let rail = Rect::from_min_size(preview.min, vec2(16.0, preview.height()));
+    clip.rect_filled(rail, CornerRadius::ZERO, them.rail);
+    let side = Rect::from_min_size(pos2(rail.right(), preview.top()), vec2(38.0, preview.height()));
+    clip.rect_filled(side, CornerRadius::ZERO, them.sidebar);
+    if them.rules {
+        clip.vline(side.left(), side.y_range(), them.hairline());
+        clip.vline(side.right(), side.y_range(), them.hairline());
     }
-    for i in 0..2 {
-        let item = Rect::from_min_size(
-            pos2(side.right() + 10.0 + i as f32 * 62.0, preview.top() + 16.0),
-            vec2(54.0, 40.0),
-        );
-        match skin {
-            Skin::Blueprint => {
-                painter.rect_stroke(
-                    item,
-                    CornerRadius::same(1),
-                    Stroke::new(1.0, them.line_strong),
-                    StrokeKind::Inside,
+    let files = Rect::from_min_max(pos2(side.right(), preview.top()), preview.max);
+    grid_paper(&clip, files, them);
+    let area = files.shrink2(vec2(8.0, 12.0));
+    match skin {
+        Skin::Graphite => {
+            // a details list: striped rows, one chosen
+            for i in 0..5 {
+                let row = Rect::from_min_size(
+                    pos2(area.left(), area.top() + i as f32 * 12.0),
+                    vec2(area.width(), 11.0),
+                );
+                if i % 2 == 1 {
+                    clip.rect_filled(row, CornerRadius::ZERO, them.raised);
+                }
+                if i == 1 {
+                    clip.rect_stroke(
+                        row,
+                        CornerRadius::same(1),
+                        Stroke::new(1.0, them.accent),
+                        StrokeKind::Inside,
+                    );
+                }
+                clip.hline(
+                    (row.left() + 4.0)..=(row.left() + 4.0 + row.width() * 0.45),
+                    row.center().y,
+                    Stroke::new(2.0, them.muted),
                 );
             }
-            Skin::Discord => {
-                painter.rect_filled(item, CornerRadius::same(4), them.raised);
+        }
+        _ => {
+            let w = (area.width() - 8.0) / 2.0;
+            for i in 0..2 {
+                let item = Rect::from_min_size(pos2(area.left() + i as f32 * (w + 8.0), area.top()), vec2(w, 34.0));
+                if them.drafting() {
+                    clip.rect_stroke(
+                        item,
+                        CornerRadius::same(them.radius.min(1)),
+                        Stroke::new(1.0, them.line_strong),
+                        StrokeKind::Inside,
+                    );
+                    if them.brackets {
+                        let s = Stroke::new(1.5, them.accent);
+                        clip.line_segment([item.left_top(), item.left_top() + vec2(6.0, 0.0)], s);
+                        clip.line_segment([item.left_top(), item.left_top() + vec2(0.0, 6.0)], s);
+                    }
+                } else {
+                    clip.rect_filled(item, CornerRadius::same(4), them.raised);
+                }
             }
         }
     }
-    let dot = pos2(rail.center().x, preview.top() + 14.0);
+    let dot = pos2(rail.center().x, preview.top() + 12.0);
     match skin {
-        Skin::Blueprint => {
-            let mark = Rect::from_center_size(dot, vec2(11.0, 11.0));
-            painter.rect_stroke(
-                mark,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, them.line_strong),
-                StrokeKind::Inside,
-            );
+        Skin::Blueprint | Skin::Midnight => {
+            let mark = Rect::from_center_size(dot, vec2(10.0, 10.0));
+            let edge = if them.brackets { them.accent } else { them.line_strong };
+            clip.rect_stroke(mark, CornerRadius::ZERO, Stroke::new(1.0, edge), StrokeKind::Inside);
         }
         Skin::Discord => {
-            painter.circle_filled(dot, 6.0, them.accent);
+            clip.circle_filled(dot, 5.5, them.accent);
+        }
+        Skin::Graphite => {
+            clip.rect_filled(
+                Rect::from_center_size(dot, vec2(10.0, 10.0)),
+                CornerRadius::same(2),
+                them.accent,
+            );
         }
     }
     let lit = motion::fade(ui, response.id.with("hot"), hot, motion::HOVER);
     let on = motion::fade(ui, response.id.with("on"), selected, motion::ENTER);
-    let chosen = if p.grid { p.text } else { p.accent };
     let edge = Stroke::new(
         motion::lerp(1.0, 2.0, on),
-        mix(mix(p.line, p.line_strong, lit), chosen, on),
+        mix(mix(p.line, p.line_strong, lit), p.accent, on),
     );
     painter.rect_stroke(preview, p.r(), edge, StrokeKind::Inside);
-    let label = if selected {
-        format!("{} (in use)", skin.label())
-    } else {
-        skin.label().to_owned()
-    };
     painter.text(
-        pos2(rect.left() + 2.0, rect.bottom() - 4.0),
-        Align2::LEFT_BOTTOM,
-        label,
-        p.body(14.0),
-        p.text,
+        pos2(rect.left() + 2.0, preview.bottom() + 8.0),
+        Align2::LEFT_TOP,
+        skin.label(),
+        if selected { p.strong(14.0) } else { p.body(14.0) },
+        if selected { p.text } else { p.muted },
     );
     response
 }
@@ -1378,10 +1564,10 @@ fn segment(ui: &mut Ui, p: &Palette, n: u8, selected: bool) -> egui::Response {
         rect,
         p.r(),
         fill,
-        if p.grid {
-            Stroke::new(1.0, p.line_strong)
-        } else {
-            Stroke::NONE
+        match p.skin {
+            Skin::Blueprint | Skin::Midnight => Stroke::new(1.0, p.line_strong),
+            Skin::Graphite => p.hairline(),
+            Skin::Discord => Stroke::NONE,
         },
         StrokeKind::Inside,
     );

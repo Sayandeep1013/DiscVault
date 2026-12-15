@@ -185,7 +185,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            skin: Skin::Blueprint,
+            skin: Skin::Graphite,
             downloads: String::new(),
             pieces_at_once: 2,
             keep_awake: true,

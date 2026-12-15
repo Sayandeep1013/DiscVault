@@ -1,4 +1,4 @@
-//! Every screen in both looks, as snapshots (plan A1-A4, A6), plus checks that
+//! Every screen in every look, as snapshots (plan A1-A4, A6), plus checks that
 //! buttons ask for the right thing. Snapshots render with wgpu (WARP on the
 //! Windows runner). A missing or changed picture fails the test and leaves
 //! `name.new.png` next to the baseline; CI uploads them for review.
@@ -39,7 +39,7 @@ fn harness<'a>(model: &'a mut Model, actions: &'a RefCell<Vec<Action>>) -> Harne
     h
 }
 
-/// Snapshots one state in both looks; reports every failure at the end.
+/// Snapshots one state in every look; reports every failure at the end.
 fn check(name: &str, build: impl Fn() -> Model) {
     check_at(name, None, build);
 }
@@ -47,7 +47,7 @@ fn check(name: &str, build: impl Fn() -> Model) {
 /// Like `check`, with the widget labelled `at` scrolled into view first.
 fn check_at(name: &str, at: Option<&str>, build: impl Fn() -> Model) {
     let mut errors = Vec::new();
-    for skin in [Skin::Blueprint, Skin::Discord] {
+    for skin in Skin::ALL {
         let mut m = build();
         m.prefs.skin = skin;
         let actions = RefCell::new(Vec::new());
@@ -361,6 +361,10 @@ fn choosing_a_look() {
         ..library()
     };
     assert_eq!(click(&mut m, "Discord"), vec![Action::SetSkin(Skin::Discord)]);
+    assert_eq!(click(&mut m, "Midnight"), vec![Action::SetSkin(Skin::Midnight)]);
+    // the look in use is already chosen: clicking it again asks for nothing
+    m.prefs.skin = Skin::Graphite;
+    assert_eq!(click(&mut m, "Graphite"), vec![]);
 }
 
 #[test]

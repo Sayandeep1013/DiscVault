@@ -109,7 +109,7 @@ Every download is checked piece by piece against what was uploaded, so a finishe
 
 ![Settings, with an update ready to install](../../screenshots/readme/desktop-settings-update.png)
 
-- **Look:** Blueprint (blue) or Discord (dark).
+- **Look:** four to choose from. **Graphite** (charcoal, like Windows 11; files as a list, the default), **Blueprint** (blue drafting paper), **Midnight** (navy with a dot grid and cyan, the website's first look) and **Discord** (Discord's dark client). Click one; it changes straight away.
 - **Reduce motion:** fewer animations.
 - **Downloads folder:** where the save window opens.
 - **Pieces at once** (1 to 3): more is faster on a fast connection. Leave it at the default if unsure.
