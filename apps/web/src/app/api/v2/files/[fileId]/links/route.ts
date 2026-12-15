@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { getFileRow, userHasGuild } from "@/lib/db";
+import { getFileRow } from "@/lib/db";
+import { canSeeFile } from "@/lib/access";
 import { MAX_LINKS, PieceError, pieceLinks } from "@/lib/file-pieces";
 import { DiscordBusyError } from "@/lib/discord-http";
 import { busyMessage } from "@/lib/messages";
@@ -16,8 +17,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ file
   if (!ctx) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
 
   const row = await getFileRow(fileId);
-  const allowed =
-    row && !row.deleted && (row.ownerId === ctx.userId || (row.guildId !== null && (await userHasGuild(ctx.userId, row.guildId))));
+  const allowed = row !== null && (await canSeeFile(ctx.userId, row));
   if (!row || !allowed) return NextResponse.json({ error: "File not found" }, { status: 404 });
 
   const q = req.nextUrl.searchParams;

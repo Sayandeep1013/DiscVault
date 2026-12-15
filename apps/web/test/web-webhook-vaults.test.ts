@@ -24,6 +24,7 @@ let session: { user_id: string } | null;
 let vault: { webhookId: string; guildId: string; channelId: string } | null;
 let botConfig: Record<string, unknown> | null;
 let anyVault: boolean;
+let spaces: string[];
 let row: Record<string, unknown> | null;
 let hasGuild: boolean;
 let library: unknown[];
@@ -53,12 +54,14 @@ vi.mock("@/lib/db", () => ({
   createLoginCode: vi.fn(async () => {}),
   getBotConfig: vi.fn(async () => botConfig),
   getAllBotConfigs: vi.fn(async () => (botConfig ? [botConfig] : [])),
+  botConfigForGuild: vi.fn(async () => null),
   getDecryptedBotToken: vi.fn(async () => (botConfig ? BOT_TOKEN : null)),
   botConfigToDiscVaultConfig: vi.fn(async () => ({ botToken: BOT_TOKEN })),
   getActiveWebhookVault: vi.fn(async () => vault),
   getWebhookToken: vi.fn(async (owner: string, id: string) =>
     owner === "u1" && id === "555" ? SECRET : owner === "u1" && id === "444" ? OLD_SECRET : null),
   userHasAnyVault: vi.fn(async () => anyVault),
+  memberSpaceIds: vi.fn(async () => spaces),
   listFilesForUser: vi.fn(async () => library),
   getFileRow: vi.fn(async () => row),
   userHasGuild: vi.fn(async () => hasGuild),
@@ -102,6 +105,7 @@ beforeEach(() => {
   vault = { webhookId: "555", guildId: "g1", channelId: "c1" };
   botConfig = null;
   anyVault = true;
+  spaces = [];
   hasGuild = true;
   failWebhook = false;
   failDeletes = false;
@@ -161,6 +165,13 @@ describe("library listing (GET /api/files)", () => {
     anyVault = false;
     expect((await filesRoute.GET(req("/api/files"))).status).toBe(404);
   });
+
+  it("someone who only joined a server through an invite gets the library (sharing D4)", async () => {
+    vault = null;
+    anyVault = false;
+    spaces = ["sp_1"];
+    expect((await filesRoute.GET(req("/api/files"))).status).toBe(200);
+  });
 });
 
 describe("GET /api/auth/me", () => {
@@ -177,6 +188,12 @@ describe("GET /api/auth/me", () => {
   it("no vault at all: hasVault is false", async () => {
     vault = null;
     expect(await (await meRoute.GET(req("/api/auth/me"))).json()).toMatchObject({ hasVault: false, vault: null });
+  });
+
+  it("a member of a server without a vault: hasServers, so the library doesn't send them to setup", async () => {
+    vault = null;
+    spaces = ["sp_1"];
+    expect(await (await meRoute.GET(req("/api/auth/me"))).json()).toMatchObject({ hasVault: false, hasServers: true });
   });
 
   it("a bot server alone still counts as a vault", async () => {
@@ -209,6 +226,12 @@ describe("web sign-in (GET /api/auth/callback)", () => {
   it("nothing connected yet goes to setup", async () => {
     vault = null;
     expect(new URL(await signIn()).pathname).toBe("/setup");
+  });
+
+  it("a member of a server without a vault goes to the library", async () => {
+    vault = null;
+    spaces = ["sp_1"];
+    expect(new URL(await signIn()).pathname).toBe("/");
   });
 });
 

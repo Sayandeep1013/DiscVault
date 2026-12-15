@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { exchangeCode, getDiscordUser } from "@/lib/discord-oauth";
 import { generateSessionToken, parseState } from "@/lib/auth";
-import { upsertUser, createSession, getBotConfig, createLoginCode, getActiveWebhookVault } from "@/lib/db";
+import { upsertUser, createSession, getBotConfig, createLoginCode, getActiveWebhookVault, memberSpaceIds } from "@/lib/db";
+import { RETURN_COOKIE, safeReturnPath } from "@/lib/return-path";
 import { LOGIN_CODE_TTL_MS, loopbackRedirect, newLoginCode, parsePort } from "@/lib/desktop-auth";
 import { completeConnect } from "@/lib/vault-connect";
 import { DiscordBusyError } from "@/lib/discord-http";
@@ -69,9 +70,17 @@ export async function GET(req: NextRequest) {
 
     await upsertUser(discordUser.id, discordUser.username, discordUser.avatar);
 
-    // Setup only when there is nowhere to keep files yet: no bot server and no
-    // vault channel picked (the desktop app's or the website's "Pick the channel").
-    const hasVault = (await getBotConfig(discordUser.id)) !== null || (await getActiveWebhookVault(discordUser.id)) !== null;
+    // Back where sign-in started (an invite link), when it said so
+    const next = safeReturnPath(req.cookies.get(RETURN_COOKIE)?.value);
+    if (next) return await webSignIn(discordUser.id, `${appUrl}${next}`);
+
+    // Setup only when there is nowhere to keep files yet: no bot server, no
+    // vault channel picked (the desktop app's or the website's "Pick the
+    // channel") and no server joined through an invite.
+    const hasVault =
+      (await getBotConfig(discordUser.id)) !== null ||
+      (await getActiveWebhookVault(discordUser.id)) !== null ||
+      (await memberSpaceIds(discordUser.id)).length > 0;
     return await webSignIn(discordUser.id, hasVault ? `${appUrl}/` : `${appUrl}/setup`);
   } catch (err) {
     console.error("Auth callback error:", err);
@@ -104,6 +113,7 @@ async function webSignIn(userId: string, redirectTo: string): Promise<NextRespon
     secure: process.env.NODE_ENV === "production",
   });
   res.cookies.delete("dv_oauth_state");
+  res.cookies.delete(RETURN_COOKIE);
   return res;
 }
 

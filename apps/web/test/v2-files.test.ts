@@ -57,6 +57,9 @@ vi.mock("@/lib/db", () => ({
   getUserBySession: vi.fn(async () => session),
   getBotConfig: vi.fn(async () => null),
   getActiveWebhookVault: vi.fn(async () => vault),
+  listActiveWebhookVaults: vi.fn(async () => (vault ? [{ ...vault, serverId: "sp_1" }] : [])),
+  getGuildMembership: vi.fn(async () => ({ spaceId: "sp_1", role: "owner", status: "active" })),
+  ensureSpaceMember: vi.fn(async () => ({ serverId: "sp_1", status: "active" })),
   getWebhookToken: vi.fn(async () => "WEBHOOK-SECRET"),
   listVaultFiles: vi.fn(async () => [
     { manifest: fixture(), ownerId: "u1", guildId: VAULT.guildId, webhookId: "555", createdAt: "2026-12-14" },
@@ -109,7 +112,8 @@ describe("/api/v2/files", () => {
   it("saves with server, channel and webhook from the caller's vault", async () => {
     const res = await filesRoute.POST(req("/api/v2/files", { method: "POST", body: JSON.stringify({ manifest: fixture(), manifestMessageId: "1582014100000000000" }) }));
     expect(res.status).toBe(200);
-    expect(saves[0]).toEqual({ ownerId: "u1", guildId: VAULT.guildId, channelId: VAULT.channelId, webhookId: "555", manifestMessageId: "1582014100000000000" });
+    // folder: the top level when none is named (sharing S5)
+    expect(saves[0]).toEqual({ ownerId: "u1", guildId: VAULT.guildId, channelId: VAULT.channelId, webhookId: "555", manifestMessageId: "1582014100000000000", folder: "" });
   });
 
   it("someone else's file id is a 409", async () => {

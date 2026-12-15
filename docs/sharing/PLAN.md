@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS space_members (
   space_id    TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role        TEXT NOT NULL DEFAULT 'member',   -- 'owner' | 'member'
-  status      TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'removed'
+  status      TEXT NOT NULL DEFAULT 'active',   -- 'active' | 'removed' | 'left'
   joined_at   TEXT NOT NULL,
   PRIMARY KEY (space_id, user_id)
 );
@@ -77,6 +77,19 @@ ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
   `created_at` in that guild, and the name is `guild_name`, or "<username>'s server" when that is empty.
 - Then insert an `active` member row (role `member`, or `owner` for the owner) for every `(user, guild)` in
   `bot_configs`, `ON CONFLICT DO NOTHING`.
+
+**Leaving** sets `status = 'left'` (not a deleted row, which the start-up backfill would bring back). A member who
+left comes back through an invite or by connecting a vault in that guild; a removed one never does. Leaving also
+turns off your webhook vaults in that guild. Until they come back, uploads into that guild are refused with 403,
+through a webhook or a bot (the website's `/api/upload/chunk` and `/finalize` too).
+
+**Disconnecting a vault doesn't end membership** (D3, intended). Removing your bot or webhook vault in a guild
+leaves your member row as it is: you still see and download that server's files, and you can still be removed or
+leave. Membership ends only by leaving or being removed.
+
+**If the backfill fails** at start-up, the app still starts, and `db()` tries the backfill again (at most every
+30 seconds) until it succeeds. A server made in the meantime by connecting a vault (`ensureSpaceMember`) gets the
+same owner the backfill would give it: the user who connected first in that guild, not necessarily the caller.
 
 **The access rule, in one place.** `memberSpaceIds(userId)` returns the spaces with an active member row.
 Every listing, link, download and delete check uses it. `userHasGuild` becomes "an active member of the space
@@ -103,30 +116,39 @@ Existing routes keep working for the desktop app 0.1.2 (fields are only added).
 | `GET /servers/:id/invites` | owner | | `{ invites: Invite[] }`, live ones (not revoked or expired, uses left) |
 | `DELETE /servers/:id/invites/:hint` | owner | | `{ ok: true }`. Revokes live invites with that hint in that server |
 | `GET /invites/:code` | anyone (no auth) | | `{ server: { name, ownerName, memberCount, fileCount } }` or 404 "This invite is invalid or has expired" |
-| `POST /invites/:code/accept` | signed in | | `{ server: Server }`. 403 "You were removed from this server" if removed. Already a member: 200, and `uses` is not counted |
-| `GET /files` | signed in | | as today, plus each file gets `serverId`, `folder`, `uploader: { id, name } \| null`, `webhookId \| null`, `canEdit`. `postedBy: "this-vault"` now means "posted by any of your active vault webhooks" |
-| `POST /files` | signed in | as today, plus `guildId?` (which of your active vaults; default the newest) and `folder?` | as today. 403 if you were removed from that server |
+| `POST /invites/:code/accept` | signed in | | `{ server: Server }`. 403 "You were removed from this server" if removed. Already a member: 200, and `uses` is not counted. The join and the use are one statement: a use is counted only when the membership changes, so a double click or a refusal spends nothing |
+| `GET /files` | signed in | | as today, plus each file gets `serverId`, `folder`, `uploader: { id, name } \| null`, `webhookId \| null`, `canEdit`. `postedBy: "this-vault"` still means "posted by your newest active vault's webhook" (the 0.1.2 contract: 0.1.2 fetches every `this-vault` file through its one `webhookUrl`). Files from your other active vaults are `old-vault`. New clients match each file's `webhookId` against `GET /vault`'s `vaults[]` instead |
+| `POST /files` | signed in | as today, plus `guildId?` (which of your active vaults; default the newest) and `folder?` | as today. 403 if you were removed from that server, or left it |
 | `PATCH /files/:id` | uploader or server owner | `{ title?, folder? }` | `{ ok: true }` |
-| `DELETE /files/:id` | uploader **or server owner** | | as today. The server uses the uploader's webhook, which it holds |
+| `DELETE /files/:id` | uploader **or server owner** | | as today. The server uses the uploader's webhook, which it holds. `removedBy: "app"` (with `messageIds`) only for a desktop session deleting a file of its current webhook; any other session (website, CLI) never holds the webhook URL, so the server removes the pieces and answers `removedBy: "server"` |
 | `GET /vault` | signed in | | as today, plus `vaults: [{ guildId, channelId, webhookId, connectedAt, serverId, webhookUrl? }]`, one per guild where you have an active webhook. `webhookUrl` goes to desktop sessions only, as today |
+| `POST /webhooks/:webhookId/messages/delete` | the webhook's owner (any of your webhook vaults, active or not; also after leaving or being removed from its server) | `{ messageIds: string[] }`, 1 to 50 message ids | `{ deleted: string[], gone: string[], failed: string[] }`. Removes leftover pieces the app posted through that webhook and no longer has the URL for, one at a time through the stored token (which never leaves the server). `gone`: already deleted (10008). `failed`: Discord refused, or told the server to wait longer (the rest are not tried). 404 "Webhook not found" when it isn't yours; 400 for bad ids; 409 "That vault channel was disconnected in Discord, so its pieces can't be removed" when the webhook is gone (10015), with what was done before that |
 
 ```ts
 type Server = {
   id: string; guildId: string; name: string;
   role: "owner" | "member";
-  canUpload: boolean;            // you have an active webhook vault in this guild
+  canUpload: boolean;            // you have an active webhook vault in this guild (what the desktop app uploads through)
+  canUploadFromWeb: boolean;     // the website can upload here: that webhook vault, or a bot of yours in this guild
   memberCount: number; fileCount: number; totalBytes: number;
 };
 type Member = { userId: string; name: string; avatarUrl: string | null; role: "owner" | "member"; canUpload: boolean; joinedAt: string };
 type Invite = { hint: string; createdAt: string; expiresAt: string | null; maxUses: number | null; uses: number };
 ```
 
+**Website uploads name their server.** `/api/upload/chunk` (header `x-guild-id`) and `/api/upload/finalize`
+(`guildId` in the body) take the guild of the server picked in the upload window. The server uses your active
+webhook vault in that guild, else your bot there, else answers 409 "You can't upload into this server"; removed
+or left members get 403 (D7). Without a guildId (the CLI, older pages) it picks as before: a bot first, else the
+newest webhook vault.
+
 **The invite URL** is `${APP_URL}/join/<code>`. On the website, `/join/[code]` shows the preview, then
 signs you in with Discord (keeping the code through sign-in), accepts, and opens the server. In the desktop
 app you paste the link or the bare code into **Join a server**.
 
 **Pick the channel** (`saveWebhookVault`) turns off only your older webhook vaults **in the same guild**.
-Then it makes the space if missing (you become owner) and adds you as an active member, unless you were
+Then it makes the space if missing (its owner is whoever connected first in that guild: you, unless the
+backfill hasn't run yet) and adds you as an active member, unless you were
 removed: then the vault is saved, but uploads into that guild are refused with 403 (D7).
 
 ## 5. Speed (D10)
@@ -163,18 +185,18 @@ decides yes or no.
 ## 8. Work items
 
 ### Server (website backend)
-- [ ] S1 Tables, backfill, `memberSpaceIds`, access rule switched over. *Check: vitest (CI): backfill makes one owner per guild; a removed member sees no files but their own; `userHasGuild` follows membership.*
-- [ ] S2 Pick the channel keeps one active vault per guild; makes or joins the space; removed stays removed. *Check: vitest (CI).*
-- [ ] S3 `/servers`, members, leave and remove. *Check: vitest (CI): owner-only actions refuse members with 403; the owner can't leave.*
-- [ ] S4 Invites: create, list, revoke, preview, accept (expiry, max uses, revoked, removed member, already a member). *Check: vitest (CI); the code is never stored or logged.*
-- [ ] S5 Files: `folder`, `uploader`, `serverId`, `canEdit`; `POST` with `guildId`/`folder`; `PATCH`; owner delete. *Check: vitest (CI); the existing v2 tests still pass.*
-- [ ] S6 `/vault` `vaults[]`. *Check: vitest (CI): a browser session never gets `webhookUrl`.*
+- [x] S1 Tables, backfill, `memberSpaceIds`, access rule switched over. (CI run 49650797945: `servers-sql`, `servers`, `db-listing`, `sessions` tests.) *Check: vitest (CI): backfill makes one owner per guild; a removed member sees no files but their own; `userHasGuild` follows membership.*
+- [x] S2 Pick the channel keeps one active vault per guild; makes or joins the space; removed stays removed. (CI run 49650797945: `servers-sql`.) *Check: vitest (CI).*
+- [x] S3 `/servers`, members, leave and remove. (CI run 49650797945: `servers`.) *Check: vitest (CI): owner-only actions refuse members with 403; the owner can't leave.*
+- [x] S4 Invites: create, list, revoke, preview, accept (expiry, max uses, revoked, removed member, already a member). (CI run 49650797945: `invites`, `servers-sql`.) *Check: vitest (CI); the code is never stored or logged.*
+- [x] S5 Files: `folder`, `uploader`, `serverId`, `canEdit`; `POST` with `guildId`/`folder`; `PATCH`; owner delete. (CI run 49650797945: `files-sharing`, `folders`; existing v2 tests pass.) *Check: vitest (CI); the existing v2 tests still pass.*
+- [x] S6 `/vault` `vaults[]`. (CI run 49650797945: `servers`.) *Check: vitest (CI): a browser session never gets `webhookUrl`.*
 
 ### Website
-- [ ] W1 A server rail on the library page (Discord-like), a catalogue per server: folders, breadcrumb, search, uploader, size, date. *Check: component tests (CI) and a live look.*
-- [ ] W2 Server settings: rename, members (remove), invites (create, copy, revoke). *Check: component tests (CI).*
-- [ ] W3 `/join/[code]`: preview, sign-in and back, accept, open the server. *Check: live with the spare account.*
-- [ ] W4 Move or rename a file (folder picker). *Check: component test (CI).*
+- [x] W1 A server rail on the library page (Discord-like), a catalogue per server: folders, breadcrumb, search, uploader, size, date. *Check: component tests (CI) and a live look.* Component tests pass (CI run 49650797945: `servers-ui`); the live look was done on 16 Dec (`evidence/2026-12-16-live-L1.md`).
+- [x] W2 Server settings: rename, members (remove), invites (create, copy, revoke). (CI run 49650797945: `servers-ui`.) *Check: component tests (CI).*
+- [x] W3 `/join/[code]`: preview, sign-in and back, accept, open the server. *Check: live with the spare account.* Built; unit tests pass (CI run 49650797945: `join-signin`, `servers-ui`); live on 16 Dec: preview, Join, then the server opened (`evidence/2026-12-16-live-L1.md`).
+- [x] W4 Move or rename a file (folder picker). (CI run 49650797945: `servers-ui`, `files-sharing`.) *Check: component test (CI).*
 
 ### Desktop app
 - [x] A1 `vault-core` API client for the new routes and fields (serde, unknown fields ignored). *Check: wiremock tests (CI).* Done: `vault-core/tests/servers.rs`, CI run 49656541494.
@@ -190,4 +212,4 @@ decides yes or no.
 - [ ] T1 Telegram spike. *Check: evidence file; owner decision recorded here.*
 
 ### Live
-- [ ] L1 Spare account owns a server, invites a second account; the second downloads a file it doesn't own (SHA-256 equal); the owner removes it; the removed account loses the server. *Check: evidence file.*
+- [x] L1 Spare account owns a server, invites a second account; the second downloads a file it doesn't own (SHA-256 equal); the owner removes it; the removed account loses the server. *Check: evidence file.* Passed 16 Dec: `evidence/2026-12-16-live-L1.md`.

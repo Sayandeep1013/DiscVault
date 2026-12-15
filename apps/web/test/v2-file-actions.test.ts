@@ -12,7 +12,7 @@ const chunk = (i: number) => ({
 const manifest = { version: 1, fileId: "f1", title: "t", originalFilename: "t.bin", size: 3, mimeType: "x", chunkSize: 1,
   totalChunks: 3, fileSha256: "", createdAt: "2026-12-14", chunks: [chunk(0), chunk(1), chunk(2)] };
 
-let session: { user_id: string } | null;
+let session: { user_id: string; source?: string } | null;
 let row: Record<string, unknown> | null;
 let vault: { webhookId: string } | null;
 let hasGuild = false;
@@ -30,7 +30,7 @@ vi.mock("next/server", async (orig) => ({
   after: (fn: () => Promise<unknown>) => { pending.push(fn()); },
 }));
 vi.mock("@/lib/db", () => ({
-  getUserBySession: vi.fn(async () => session && { ...session, username: "t", avatar: null, source: "desktop" }),
+  getUserBySession: vi.fn(async () => session && { source: "desktop", ...session, username: "t", avatar: null }),
   getBotConfig: vi.fn(async () => null),
   getFileRow: vi.fn(async () => row),
   getActiveWebhookVault: vi.fn(async () => vault),
@@ -40,6 +40,7 @@ vi.mock("@/lib/db", () => ({
     owner === "u1" && id === "444" ? SECRET : owner === "u1" && id === "555" ? CURRENT_SECRET : null),
   getAllBotConfigs: vi.fn(async () => botGuilds.map((guildId) => ({ guildId }))),
   botConfigToDiscVaultConfig: vi.fn(async () => ({ botToken: "BOT-TOKEN" })),
+  botConfigForGuild: vi.fn(async () => null), // no other member's bot in that server
 }));
 vi.mock("@discvault/discord-adapter", () => ({
   createDiscordClient: () => ({
@@ -95,6 +96,23 @@ describe("DELETE /api/v2/files/:id", () => {
     expect(webCalls.map((c) => c.method)).toEqual(["GET"]);
     expect(webCalls[0]!.url).toMatch(/\/api\/v10\/webhooks\/555\/[^/]+$/);
   });
+
+  it.each<[string]>([["web"], ["cli"]])(
+    "current vault, %s session: it never holds the webhook URL, so the server deletes the pieces",
+    async (source) => {
+      session = { user_id: "u1", source };
+      const res = await fileRoute.DELETE(req("/api/v2/files/f1", "DELETE"), params);
+      expect(await res.json()).toEqual({ ok: true, removedBy: "server" });
+      expect(deleted).toEqual(["f1"]);
+      await Promise.all(pending);
+      expect(webCalls.map((c) => c.method)).toEqual(["GET", "DELETE", "DELETE", "DELETE", "DELETE"]);
+      expect(webCalls.filter((c) => c.method === "DELETE").map((c) => c.url.split("/").pop()).sort()).toEqual(["100", "101", "102", "199"]);
+      expect(webCalls.every((c) => c.url.includes("/webhooks/555/"))).toBe(true);
+      const said = logs.join("\n");
+      expect(said).not.toContain(CURRENT_SECRET);
+      expect(said).toContain("4/4 Discord messages removed");
+    }
+  );
 
   it("older vault: the server deletes through the old webhook, and the token stays out of logs", async () => {
     row = { ...row!, webhookId: "444" };

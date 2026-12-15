@@ -13,6 +13,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # A real Postgres for the database tests (production is Neon, Postgres 16/17)
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: discvault_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +53,15 @@ jobs:
 
       - name: Test web
         run: pnpm --filter @discvault/web test
+
+      # The shared-servers SQL against Postgres 16: main's schema migrated at
+      # start-up, the backfill, invites under concurrency, membership, renames.
+      # NODE_ENV stays unset (not 'production'), so pg connects without SSL.
+      - name: Test web against Postgres
+        run: pnpm --filter @discvault/web test:pg
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/discvault_test
+          CI_REQUIRE_PG: "1"
 
       - name: Build web (type-checks)
         run: pnpm --filter @discvault/web build

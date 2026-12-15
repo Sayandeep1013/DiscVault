@@ -30,3 +30,7 @@ export const DELETE_WEBHOOK_GONE_MESSAGE =
 
 /** Deleting a file when Discord couldn't be asked about its pieces: the file stays. */
 export const DELETE_UNREACHABLE_MESSAGE = "Couldn't reach Discord to remove this file. Try again.";
+
+/** Removing leftover pieces through a webhook that was deleted in Discord. */
+export const ORPHAN_WEBHOOK_GONE_MESSAGE =
+  "That vault channel was disconnected in Discord, so its pieces can't be removed";
