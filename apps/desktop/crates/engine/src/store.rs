@@ -129,7 +129,7 @@ pub fn save_downloads(dir: &Path, list: &[SavedDownload]) -> Result<(), String> 
 
 /// Writes a temporary file and renames it over the old one, so a crash never
 /// leaves half a file.
-fn write_whole(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

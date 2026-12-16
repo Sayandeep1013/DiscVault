@@ -2,14 +2,142 @@
 //! the PC awake during transfers, the animation switch and the PC's name. Other
 //! systems get stand-ins so the app still builds and its tests run there.
 
-/// The generic credential that holds the device session. `DISCVAULT_PROFILE`
-/// gives a second, separate sign-in on the same PC (plan E2, and the live test).
-#[cfg(windows)]
-fn target() -> String {
-    match std::env::var("DISCVAULT_PROFILE") {
-        Ok(p) if !p.trim().is_empty() => format!("DiscVault/session/{}", p.trim()),
-        _ => "DiscVault/session".to_owned(),
+/// `DISCVAULT_PROFILE`, trimmed: a second, separate set of sign-ins on the
+/// same PC (plan E2, the live tests). `None` for the real app.
+pub fn profile() -> Option<String> {
+    std::env::var("DISCVAULT_PROFILE")
+        .ok()
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+}
+
+/// The credential of the one sign-in 0.1.x had: `DiscVault/session`, or
+/// `DiscVault/session/<profile>`. It is never renamed or moved, so an update
+/// keeps that account signed in and a 0.1.x copy still finds it.
+pub fn legacy_target(profile: Option<&str>) -> String {
+    match profile {
+        Some(p) => format!("DiscVault/session/{p}"),
+        None => "DiscVault/session".to_owned(),
     }
+}
+
+/// The credential of each account added since 0.2: `DiscVault/account/<id>`,
+/// or `DiscVault/<profile>/account/<id>`. Nothing clashes with the legacy
+/// names, profiles included.
+pub fn account_target(profile: Option<&str>, user_id: &str) -> String {
+    match profile {
+        Some(p) => format!("DiscVault/{p}/account/{user_id}"),
+        None => format!("DiscVault/account/{user_id}"),
+    }
+}
+
+/// Where saved sign-ins are kept, by credential name ("target"). The app uses
+/// [`SystemCredentials`]; tests and drivers use [`MemoryCredentials`], so they
+/// never touch the real Credential Manager. A sign-in is a secret: nothing
+/// here logs or prints one.
+pub trait CredentialStore: Send + Sync {
+    fn read(&self, target: &str) -> Option<String>;
+    fn write(&self, target: &str, secret: &str) -> Result<(), String>;
+    /// Nothing saved under `target` is fine too.
+    fn delete(&self, target: &str);
+}
+
+/// Windows Credential Manager: generic credentials for this Windows user,
+/// kept on this PC. Elsewhere, a stand-in kept for this run only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemCredentials;
+
+/// Saved sign-ins in memory, for tests.
+#[derive(Debug, Default)]
+pub struct MemoryCredentials(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl MemoryCredentials {
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, String>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The targets saved, sorted (never the secrets).
+    pub fn targets(&self) -> Vec<String> {
+        let mut t: Vec<String> = self.map().keys().cloned().collect();
+        t.sort();
+        t
+    }
+}
+
+impl CredentialStore for MemoryCredentials {
+    fn read(&self, target: &str) -> Option<String> {
+        self.map().get(target).cloned()
+    }
+
+    fn write(&self, target: &str, secret: &str) -> Result<(), String> {
+        self.map().insert(target.to_owned(), secret.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, target: &str) {
+        self.map().remove(target);
+    }
+}
+
+/// One account's saved sign-in: a credential store and the name it is kept under.
+#[derive(Clone)]
+pub struct SessionSlot {
+    store: std::sync::Arc<dyn CredentialStore>,
+    target: String,
+}
+
+impl SessionSlot {
+    pub fn new(store: std::sync::Arc<dyn CredentialStore>, target: impl Into<String>) -> Self {
+        Self {
+            store,
+            target: target.into(),
+        }
+    }
+
+    /// The 0.1.x sign-in in Credential Manager (`DISCVAULT_PROFILE` honoured).
+    pub fn legacy() -> Self {
+        Self::new(
+            std::sync::Arc::new(SystemCredentials),
+            legacy_target(profile().as_deref()),
+        )
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    pub fn read(&self) -> Option<String> {
+        self.store.read(&self.target)
+    }
+
+    pub fn save(&self, token: &str) -> Result<(), String> {
+        self.store.write(&self.target, token)
+    }
+
+    pub fn forget(&self) {
+        self.store.delete(&self.target);
+    }
+}
+
+impl std::fmt::Debug for SessionSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionSlot").field("target", &self.target).finish()
+    }
+}
+
+/// The saved 0.1.x device session, if there is one (the egui app's only sign-in).
+pub fn read_session() -> Option<String> {
+    SessionSlot::legacy().read()
+}
+
+/// Saves the 0.1.x device session for this Windows user on this PC.
+pub fn save_session(token: &str) -> Result<(), String> {
+    SessionSlot::legacy().save(token)
+}
+
+/// Removes the saved 0.1.x device session. Nothing saved is fine too.
+pub fn forget_session() {
+    SessionSlot::legacy().forget();
 }
 
 /// A NUL-terminated wide string for the W functions.
@@ -22,70 +150,67 @@ fn wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// The saved device session, if there is one.
 #[cfg(windows)]
-pub fn read_session() -> Option<String> {
-    use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
-    let target = wide(&target());
-    let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
-    // SAFETY: `target` is NUL-terminated and outlives the call. On success CredReadW
-    // points `cred` at one CREDENTIALW it allocated; it is freed below with CredFree.
-    let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut cred) };
-    if ok == 0 || cred.is_null() {
-        return None;
-    }
-    // SAFETY: `cred` stays valid until CredFree, and its blob holds
-    // CredentialBlobSize bytes (or is null when empty).
-    let token = unsafe {
-        let c = &*cred;
-        if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
-            None
-        } else {
-            let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-            String::from_utf8(bytes.to_vec()).ok()
+impl CredentialStore for SystemCredentials {
+    fn read(&self, target: &str) -> Option<String> {
+        use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
+        let target = wide(target);
+        let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `target` is NUL-terminated and outlives the call. On success CredReadW
+        // points `cred` at one CREDENTIALW it allocated; it is freed below with CredFree.
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut cred) };
+        if ok == 0 || cred.is_null() {
+            return None;
         }
-    };
-    // SAFETY: `cred` came from CredReadW and is freed exactly once; nothing borrows it any more.
-    unsafe { CredFree(cred.cast_const().cast()) };
-    token
-}
-
-/// Saves the device session for this Windows user on this PC.
-#[cfg(windows)]
-pub fn save_session(token: &str) -> Result<(), String> {
-    use windows_sys::Win32::Security::Credentials::{
-        CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
-    };
-    let mut target = wide(&target());
-    let mut user = wide("DiscVault");
-    let size = u32::try_from(token.len()).map_err(|_| "The sign-in is too long to save.".to_owned())?;
-    // SAFETY: CREDENTIALW is plain data (integers and raw pointers); all zeroes is a valid empty value.
-    let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
-    cred.Type = CRED_TYPE_GENERIC;
-    cred.TargetName = target.as_mut_ptr();
-    cred.UserName = user.as_mut_ptr();
-    cred.CredentialBlobSize = size;
-    cred.CredentialBlob = token.as_ptr().cast_mut();
-    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    // SAFETY: every pointer in `cred` points into `target`, `user` or `token`, which all
-    // outlive the call; CredWriteW only reads through them.
-    let ok = unsafe { CredWriteW(&raw const cred, 0) };
-    if ok == 0 {
-        return Err(format!(
-            "Couldn't save your sign-in in Windows: {}",
-            std::io::Error::last_os_error()
-        ));
+        // SAFETY: `cred` stays valid until CredFree, and its blob holds
+        // CredentialBlobSize bytes (or is null when empty).
+        let token = unsafe {
+            let c = &*cred;
+            if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+                None
+            } else {
+                let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+                String::from_utf8(bytes.to_vec()).ok()
+            }
+        };
+        // SAFETY: `cred` came from CredReadW and is freed exactly once; nothing borrows it any more.
+        unsafe { CredFree(cred.cast_const().cast()) };
+        token
     }
-    Ok(())
-}
 
-/// Removes the saved device session. Nothing saved is fine too.
-#[cfg(windows)]
-pub fn forget_session() {
-    use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-    let target = wide(&target());
-    // SAFETY: `target` is NUL-terminated and outlives the call.
-    unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    fn write(&self, target: &str, secret: &str) -> Result<(), String> {
+        use windows_sys::Win32::Security::Credentials::{
+            CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+        };
+        let mut target = wide(target);
+        let mut user = wide("DiscVault");
+        let size = u32::try_from(secret.len()).map_err(|_| "The sign-in is too long to save.".to_owned())?;
+        // SAFETY: CREDENTIALW is plain data (integers and raw pointers); all zeroes is a valid empty value.
+        let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
+        cred.Type = CRED_TYPE_GENERIC;
+        cred.TargetName = target.as_mut_ptr();
+        cred.UserName = user.as_mut_ptr();
+        cred.CredentialBlobSize = size;
+        cred.CredentialBlob = secret.as_ptr().cast_mut();
+        cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        // SAFETY: every pointer in `cred` points into `target`, `user` or `secret`, which all
+        // outlive the call; CredWriteW only reads through them.
+        let ok = unsafe { CredWriteW(&raw const cred, 0) };
+        if ok == 0 {
+            return Err(format!(
+                "Couldn't save your sign-in in Windows: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    fn delete(&self, target: &str) {
+        use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+        let target = wide(target);
+        // SAFETY: `target` is NUL-terminated and outlives the call.
+        unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    }
 }
 
 /// Keeps the PC from sleeping while `on` (uploads, downloads). Windows ties the
@@ -119,10 +244,7 @@ pub fn windows_animates() -> bool {
 /// next to the real one (plan E2).
 #[cfg(windows)]
 fn instance_names() -> (String, String) {
-    let suffix = match std::env::var("DISCVAULT_PROFILE") {
-        Ok(p) if !p.trim().is_empty() => format!(".{}", p.trim()),
-        _ => String::new(),
-    };
+    let suffix = profile().map(|p| format!(".{p}")).unwrap_or_default();
     (
         format!("Local\\DiscVault.running{suffix}"),
         format!("Local\\DiscVault.show{suffix}"),
@@ -193,25 +315,21 @@ pub fn single_instance(on_show: impl Fn() + Send + 'static) -> bool {
 
 /// Stand-in for Credential Manager: kept for this run only.
 #[cfg(not(windows))]
-static SESSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static SAVED: std::sync::LazyLock<MemoryCredentials> = std::sync::LazyLock::new(MemoryCredentials::default);
 
 #[cfg(not(windows))]
-pub fn read_session() -> Option<String> {
-    SESSION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
+impl CredentialStore for SystemCredentials {
+    fn read(&self, target: &str) -> Option<String> {
+        SAVED.read(target)
+    }
 
-#[cfg(not(windows))]
-pub fn save_session(token: &str) -> Result<(), String> {
-    *SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(token.to_owned());
-    Ok(())
-}
+    fn write(&self, target: &str, secret: &str) -> Result<(), String> {
+        SAVED.write(target, secret)
+    }
 
-#[cfg(not(windows))]
-pub fn forget_session() {
-    *SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    fn delete(&self, target: &str) {
+        SAVED.delete(target);
+    }
 }
 
 #[cfg(not(windows))]

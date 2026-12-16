@@ -283,6 +283,12 @@ New, per account:
   - `accounts.json` in the data dir lists the accounts and holds no secrets: user id, name, avatar, credential target, added at, last used.
   - On the first 0.2 start, the legacy token is read and `me` gives its user id. The entry `{ id, target: "DiscVault/session" }` is written to `accounts.json`.
   - Signing out removes that account's credential and folder.
+- **As built (T4, `engine/src/accounts.rs`)**:
+  - The 0.1.x account is adopted **in place**: its files stay in the data folder's root (`library-cache.json`, `transfers\`, `downloads.json`, `deletes.json`), where 0.1.x keeps them, so nothing is moved. Each account added since 0.2 has the same files in `accounts\<userId>\`. One worker per account, each with its own folder, so no file is shared between accounts.
+  - Until the server confirms who the 0.1.x account is (its first `me`), it is listed as `0.1.x`; then its entry takes the real user id. Adoption runs at every launch and is idempotent: a legacy credential that no entry uses is adopted; one that was signed out is gone and isn't.
+  - With `DISCVAULT_PROFILE=p`, `accounts.json` and `accounts\` sit in `profiles\p\`, and the credentials are `DiscVault/session/p` and `DiscVault/p/account/<id>`.
+  - Credential Manager is behind the `CredentialStore` trait (`platform.rs`); tests use `MemoryCredentials`.
+  - `migratedFrom: "0.1.x"` is written to `accounts.json`, not `settings.json`.
 
 ### 3.5 Drag and drop from Explorer, pickers
 
