@@ -36,6 +36,8 @@ const mark = (ok) => (ok === null ? "" : ok ? "within" : "**over**");
 const lines = [
   "### T1.5 measurements (windows-latest)",
   "",
+  m.pageStarted ? "The page drew and called start (the engine read the library from the fake server)." : "**INVALID: the page never called start; these are the numbers of a blank webview.**",
+  "",
   "| What | Measured | Budget | |",
   "|---|---|---|---|",
   ...rows.map(([what, got, budget, ok]) => `| ${what} | ${got} | ${budget} | ${mark(ok)} |`),

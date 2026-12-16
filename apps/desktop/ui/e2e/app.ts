@@ -80,6 +80,7 @@ export async function launchApp(server: string, cdpPort: number): Promise<Runnin
       "the app's page",
     );
     if (!page) throw new Error("no app page");
+    await rendered(page);
     return {
       child,
       browser,
@@ -94,6 +95,41 @@ export async function launchApp(server: string, cdpPort: number): Promise<Runnin
     };
   }
   throw new Error("unreachable");
+}
+
+/**
+ * Waits for the React root to draw. If it never does, throws with what the
+ * page recorded while loading (the test-hooks init script collects errors and
+ * CSP violations), the DOM, and the console of one reload.
+ */
+async function rendered(page: Page): Promise<void> {
+  try {
+    await page.locator('[data-testid="app"]').waitFor({ state: "attached", timeout: 20_000 });
+    return;
+  } catch {
+    // fall through to the diagnosis
+  }
+  const before = await page
+    .evaluate(() => ({
+      errors: (window as unknown as { __bootErrors?: string[] }).__bootErrors ?? null,
+      html: document.documentElement.outerHTML.slice(0, 3000),
+    }))
+    .catch((e: unknown) => ({ errors: [`evaluate failed: ${String(e)}`], html: "" }));
+  const console: string[] = [];
+  page.on("console", (m) => console.push(`${m.type()}: ${m.text()}`));
+  page.on("pageerror", (e) => console.push(`pageerror: ${e.stack ?? e.message}`));
+  page.on("requestfailed", (r) => console.push(`requestfailed: ${r.url()} ${r.failure()?.errorText ?? ""}`));
+  await page.reload().catch((e: unknown) => console.push(`reload failed: ${String(e)}`));
+  await new Promise((r) => setTimeout(r, 5000));
+  const message = [
+    "the page did not render",
+    `boot errors: ${JSON.stringify(before.errors)}`,
+    `console after a reload:\n${console.join("\n")}`,
+    `html:\n${before.html}`,
+  ].join("\n");
+  console.length = 0;
+  process.stderr.write(`${message}\n`);
+  throw new Error(message);
 }
 
 /** The WebView2 processes under the app, their command lines, and the TCP ports they listen on. */

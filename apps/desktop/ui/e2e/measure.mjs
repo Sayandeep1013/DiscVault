@@ -123,6 +123,10 @@ const results = { exe, startedAt: new Date().toISOString(), states: [] };
 try {
   await sleep(30_000); // start, first paint, the library read, WebView2's first-run work
   const requests = server.stats().requests;
+  // Only the page's start command makes the engine call the server, so no
+  // requests by now means the page never ran: the numbers would be of a blank
+  // webview, and the job fails below.
+  results.pageStarted = requests > 0;
   results.states.push(await measure(pid, "open", 30_000));
   results.serverRequestsWhileOpenIdle = server.stats().requests - requests;
   const closedAt = Date.now();
@@ -141,3 +145,7 @@ try {
 }
 writeFileSync(out, JSON.stringify(results, null, 2));
 console.log(`wrote ${out}`);
+if (!results.pageStarted) {
+  console.error("the page never called start (no server requests in the first 30 s): these numbers are of a blank webview");
+  process.exitCode = 1;
+}

@@ -319,9 +319,11 @@ jobs:
         run: node e2e/measure.mjs "${{ runner.temp }}/t15/measure.json"
 
       - name: Against the budgets (ARCHITECTURE 5.3)
+        if: ${{ !cancelled() }}
         run: node e2e/t15-report.mjs "${{ runner.temp }}/t15"
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: t15-measurements
           path: ${{ runner.temp }}/t15/

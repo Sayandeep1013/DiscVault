@@ -70,7 +70,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 fn test_hooks<'a>(
     builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let builder = builder.initialization_script("window.__DISCVAULT_TEST_HOOKS__ = true;");
+    // the hook flag, and a record of what went wrong while the page loaded
+    // (script errors, rejected promises, CSP violations) for e2e-ui to print
+    let builder = builder.initialization_script(
+        r#"window.__DISCVAULT_TEST_HOOKS__ = true;
+window.__bootErrors = [];
+addEventListener("error", (e) => window.__bootErrors.push("error: " + (e.message || (e.target && (e.target.src || e.target.href)) || e)), true);
+addEventListener("unhandledrejection", (e) => window.__bootErrors.push("rejection: " + String(e.reason && (e.reason.stack || e.reason))));
+document.addEventListener("securitypolicyviolation", (e) => window.__bootErrors.push("csp: " + e.violatedDirective + " blocked " + e.blockedURI));"#,
+    );
     match std::env::var("DISCVAULT_CDP_PORT")
         .ok()
         .and_then(|p| p.trim().parse::<u16>().ok())
