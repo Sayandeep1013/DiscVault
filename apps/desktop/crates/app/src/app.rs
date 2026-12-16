@@ -239,6 +239,8 @@ impl Window {
             }
             Event::DialogProblem { kind, about, message } => m.dialog_problem(kind, &about, message),
             Event::ServersUnknown(unknown) => m.servers_unknown = unknown,
+            // whole-folder transfers are the Tauri shell's (T3), never started here
+            Event::Folder(_) => {}
         }
     }
 

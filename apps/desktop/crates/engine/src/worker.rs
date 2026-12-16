@@ -29,9 +29,10 @@ use vault_core::{
 };
 
 use crate::{
+    folders::{self, Folders},
     model::{
-        Account, AppUpdate, DialogKind, Direction, FileRow, Gate, InviteRow, JoinPreview, MemberRow, Secret,
-        ServerTile, Status, Step, TransferRow, TransferState,
+        Account, AppUpdate, DialogKind, Direction, FileRow, FolderEvent, Gate, InviteRow, JoinPreview, MemberRow,
+        Secret, ServerTile, Status, Step, TransferRow, TransferState,
     },
     platform, store,
 };
@@ -176,10 +177,14 @@ pub enum Event {
     },
     /// The servers couldn't be read and none are known from before: uploads wait.
     ServersUnknown(bool),
+    /// A whole-folder upload or download (`Worker::folders`) moved on.
+    Folder(FolderEvent),
 }
 
 /// The window's end of the worker.
 pub struct Worker {
+    /// Whole-folder uploads and downloads on this worker's sign-in.
+    folders: Folders,
     commands: tokio::sync::mpsc::UnboundedSender<Cmd>,
     pub events: mpsc::Receiver<Event>,
     runtime: tokio::runtime::Runtime,
@@ -206,6 +211,7 @@ impl Worker {
         let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel();
         let (out, events) = mpsc::channel();
         let hands = Arc::new(Hands::new(wake, out, dir, pieces_at_once));
+        let folders = Folders::new(Arc::new(FolderHost(hands.clone())), runtime.handle().clone());
         runtime.spawn(async move {
             while let Some(cmd) = inbox.recv().await {
                 let hands = hands.clone();
@@ -213,6 +219,7 @@ impl Worker {
             }
         });
         Ok(Self {
+            folders,
             commands,
             events,
             runtime,
@@ -232,6 +239,12 @@ impl Worker {
     /// it instead of starting its own. It runs as long as this `Worker` lives.
     pub fn handle(&self) -> tokio::runtime::Handle {
         self.runtime.handle().clone()
+    }
+
+    /// Whole-folder uploads and downloads (T3). Their events come as
+    /// [`Event::Folder`]; signing out cancels them.
+    pub fn folders(&self) -> Folders {
+        self.folders.clone()
     }
 }
 
@@ -311,6 +324,8 @@ pub(crate) struct Hands {
     /// Where this account's sign-in is saved (Credential Manager); `None` in
     /// tests, which never touch it.
     slot: Option<platform::SessionSlot>,
+    /// Whole-folder uploads and downloads of this account's sign-in (`folders.rs`).
+    folder_batches: folders::Batches,
 }
 
 /// A new version on disk and the installer's handle to it.
@@ -411,6 +426,7 @@ impl Hands {
             halt_deletes: AtomicBool::new(false),
             discord_api,
             slot: None,
+            folder_batches: Default::default(),
         }
     }
 
@@ -1043,6 +1059,9 @@ impl Hands {
     /// stops and is thrown away, and nothing of this account stays on the PC,
     /// its delete list included. Returns how many deletes were dropped.
     async fn end_sign_in(self: &Arc<Self>) -> usize {
+        // folder batches stop too; their half-sent files go with the account
+        self.folder_batches.cancel_all();
+        let _ = tokio::fs::remove_dir_all(self.dir.join(folders::JOBS_DIR)).await;
         let (rows_running, uploads, downloads) = {
             let st = self.state();
             for c in st.running.values() {
@@ -2241,6 +2260,58 @@ impl Hands {
             )),
             Err(_) => self.problem("Couldn't start the update. It installs the next time DiscVault starts."),
         }
+    }
+}
+
+// ------------------------------------------------------------ folders (T3)
+
+/// What folder batches (`folders.rs`) get from the worker: its sign-in, its
+/// webhook client, its event stream and its delete list.
+struct FolderHost(Arc<Hands>);
+
+impl folders::Host for FolderHost {
+    fn access(&self) -> Result<folders::Access, String> {
+        let hands = &self.0;
+        if hands.servers_unknown() {
+            return Err(SERVERS_UNKNOWN.to_owned());
+        }
+        let hooks = hands.hooks();
+        let st = hands.state();
+        let session = st.session.clone().ok_or("Sign in first.")?;
+        Ok(folders::Access {
+            api: hands.api.clone(),
+            session,
+            user_id: st.user_id.clone(),
+            vaults: st.vaults.clone(),
+            servers: st.servers.clone().unwrap_or_default(),
+            hooks,
+            jobs_dir: hands.dir.join(folders::JOBS_DIR),
+            pieces_at_once: st.pieces_at_once as usize,
+            piece_size: None,
+        })
+    }
+
+    fn emit(&self, event: FolderEvent) {
+        self.0.send(Event::Folder(event));
+    }
+
+    fn batches(&self) -> &folders::Batches {
+        &self.0.folder_batches
+    }
+
+    /// Into the delete list, which removes them later and keeps them across restarts.
+    fn leftovers(&self, pending: PendingDelete) {
+        let hands = self.0.clone();
+        tokio::spawn(async move {
+            if hands.queue_delete(pending).await {
+                hands.run_deletes().await;
+            }
+        });
+    }
+
+    fn changed(&self, _drive: &str) {
+        let hands = self.0.clone();
+        tokio::spawn(async move { hands.refresh_library().await });
     }
 }
 
