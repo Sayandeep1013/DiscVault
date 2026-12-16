@@ -1,4 +1,4 @@
-import type { DriveFile, Transfer, UploadItem } from "@discvault/drive";
+import type { DriveFile, Transfer } from "@discvault/drive";
 import {
   Badge,
   Button,
@@ -19,7 +19,7 @@ import type { AppUpdate } from "./generated/AppUpdate";
 import type { Gate } from "./generated/Gate";
 import type { Status } from "./generated/Status";
 import { initialState, reduce } from "./state";
-import { type About, OWN_DRIVE, type TauriBackend } from "./TauriBackend";
+import { type About, type TauriBackend } from "./TauriBackend";
 
 /**
  * The T1.4 preview: the file list and a transfers panel from @discvault/ui,
@@ -69,15 +69,9 @@ export function App({ backend }: { backend: TauriBackend }) {
       else {
         dispatch({ type: "dropped", paths: e.paths });
         if (e.paths.length > 0) {
-          // the preview uploads drops as 0.1.x does: into the newest vault, at the top
-          const items: UploadItem[] = e.paths.map((path) => ({
-            name: path.split(/[\\/]/).pop() ?? path,
-            size: 0,
-            folder: "",
-            source: { kind: "path", path },
-          }));
+          // files as 0.1.x: into the newest vault, at the top; folders whole into the first drive
           backend
-            .upload({ driveId: OWN_DRIVE, folderId: null }, items)
+            .uploadDropped(e.paths)
             .then(() => dispatch({ type: "problem", message: null }))
             .catch((err: unknown) => dispatch({ type: "problem", message: err instanceof Error ? err.message : String(err) }));
         }

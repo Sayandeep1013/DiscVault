@@ -4,8 +4,9 @@
 // DISCVAULT_DISCORD_API, signed in with DISCVAULT_TEST_SESSION.
 //
 // It answers what the engine asks while signed in: health, me, vault, files,
-// servers, saving a finished upload, deleting messages; and Discord's webhook
-// posts (pieces and the manifest) and deletes. The library starts with the
+// servers, saving a finished upload, deleting messages, a folder upload's plan
+// and the drive's folders; and Discord's webhook posts (pieces and the
+// manifest) and deletes. The library starts with the
 // manifests in packages/core/fixtures/manifests.
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -56,6 +57,8 @@ export async function startFakeServer({ port = 0, pieceDelayMs = 300 } = {}) {
     /** Manifest messages of saved uploads (their pieces are in the manifests). */
     manifests: new Set(),
     saved: 0,
+    /** The drive's folders by path (a folder upload makes them). */
+    folders: new Set(),
     requests: 0,
   };
   const newId = () => String(state.nextId++);
@@ -128,6 +131,43 @@ export async function startFakeServer({ port = 0, pieceDelayMs = 300 } = {}) {
         state.saved++;
         return send(200, { ok: true });
       }
+      if (path === "/api/v2/uploads/batch" && req.method === "POST") {
+        const b = JSON.parse(body.toString("utf8"));
+        const made = [];
+        const ensure = (folder) => {
+          for (let p = folder; p; p = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "") {
+            if (!state.folders.has(p)) {
+              state.folders.add(p);
+              made.push(p);
+            }
+          }
+        };
+        const files = (b.files ?? []).map((f) => {
+          const i = f.path.lastIndexOf("/");
+          const folder = i < 0 ? "" : f.path.slice(0, i);
+          ensure(folder);
+          return { path: f.path, name: f.path.slice(i + 1), folder, folderId: folder ? `fo:${folder}` : null, size: f.size, existing: null };
+        });
+        for (const d of b.folders ?? []) ensure(d);
+        return send(200, {
+          serverId: b.serverId,
+          parent: null,
+          folders: made.map((p) => ({ id: `fo:${p}`, path: p, created: true })),
+          files,
+          totals: { files: files.length, bytes: 0, folders: made.length, newFolders: made.length },
+        });
+      }
+      if (path === "/api/v2/folders" && req.method === "GET") {
+        return send(200, {
+          folders: [...state.folders].map((p) => ({
+            id: `fo:${p}`,
+            serverId: SERVER_ID,
+            parentId: null,
+            name: p.slice(p.lastIndexOf("/") + 1),
+            path: p,
+          })),
+        });
+      }
       const hookDelete = path.match(/^\/api\/v2\/webhooks\/(\d+)\/messages\/delete$/);
       if (hookDelete && req.method === "POST") {
         const ids = JSON.parse(body.toString("utf8")).messageIds ?? [];
@@ -168,6 +208,8 @@ export async function startFakeServer({ port = 0, pieceDelayMs = 300 } = {}) {
     for (const id of state.posted) if (!kept.has(id) && !state.deleted.has(id)) orphans++;
     return {
       files: state.files.map((f) => f.manifest.title),
+      /** "<folder>/<title>" of files saved into a folder. */
+      inFolders: state.files.filter((f) => f.folder).map((f) => `${f.folder}/${f.manifest.title}`),
       saved: state.saved,
       posted: state.posted.size,
       deleted: state.deleted.size,

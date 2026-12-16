@@ -1587,6 +1587,25 @@ pub struct Engine {
     runtime: tokio::runtime::Runtime,
 }
 
+/// CI only: with `DISCVAULT_TEST_SESSION`, the sign-ins are kept in memory
+/// and the 0.1.x one holds that session, so the e2e-ui job starts signed in
+/// without touching the runner's Credential Manager.
+#[cfg(feature = "test-hooks")]
+fn test_store() -> AccountStore {
+    let Some(token) = crate::worker::test_hooks::session() else {
+        return AccountStore::system();
+    };
+    let creds = Arc::new(platform::MemoryCredentials::default());
+    let profile = platform::profile();
+    let _ = creds.write(&platform::legacy_target(profile.as_deref()), &token);
+    let s = AccountStore::new(store::data_dir(), profile, creds);
+    if store::own_data_dir().is_some() {
+        s.in_own_folder()
+    } else {
+        s
+    }
+}
+
 impl Engine {
     /// The app's: `%APPDATA%\DiscVault`, Credential Manager, the real server.
     pub fn start(wake: Waker, pieces_at_once: u8) -> std::io::Result<Self> {
@@ -1595,7 +1614,7 @@ impl Engine {
         if let Some(server) = crate::worker::test_hooks::server() {
             let api = ApiClient::with_base(&server, std::time::Duration::from_secs(10));
             let discord = crate::worker::test_hooks::discord_api();
-            return Self::with(wake, AccountStore::system(), api, discord, pieces_at_once);
+            return Self::with(wake, test_store(), api, discord, pieces_at_once);
         }
         Self::with(wake, AccountStore::system(), ApiClient::new(), None, pieces_at_once)
     }

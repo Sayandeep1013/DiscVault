@@ -13,9 +13,15 @@ paths: string[],
  */
 drive: string, 
 /**
- * The folder it goes into, by id; `None`: the drive's top level.
+ * The folder it goes into, by id; wins over `folder`. With neither:
+ * the drive's top level.
  */
 parentId: string | null, 
+/**
+ * The folder it goes into, by path, e.g. `The Series/Book 1` (the
+ * desktop app knows folders by their paths); `""`: the top level.
+ */
+folder: string, 
 /**
  * Leave out files already there with the same name and size (resuming a
  * stopped or failed upload). On unless turned off.
