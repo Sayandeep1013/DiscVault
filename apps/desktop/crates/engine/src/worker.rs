@@ -174,7 +174,18 @@ pub enum Event {
 pub struct Worker {
     commands: tokio::sync::mpsc::UnboundedSender<Cmd>,
     pub events: mpsc::Receiver<Event>,
-    _runtime: tokio::runtime::Runtime,
+    runtime: tokio::runtime::Runtime,
+}
+
+/// Sends commands to the worker from any thread (the Tauri shell's commands
+/// run on several). Cheap to clone.
+#[derive(Clone)]
+pub struct Commands(tokio::sync::mpsc::UnboundedSender<Cmd>);
+
+impl Commands {
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.0.send(cmd);
+    }
 }
 
 impl Worker {
@@ -196,12 +207,23 @@ impl Worker {
         Ok(Self {
             commands,
             events,
-            _runtime: runtime,
+            runtime,
         })
     }
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.commands.send(cmd);
+    }
+
+    /// A sender that can live elsewhere, while this end keeps reading events.
+    pub fn commands(&self) -> Commands {
+        Commands(self.commands.clone())
+    }
+
+    /// The worker's runtime, so a host (Tauri's `async_runtime::set`) can share
+    /// it instead of starting its own. It runs as long as this `Worker` lives.
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
     }
 }
 
@@ -289,10 +311,27 @@ struct Downloaded {
 
 impl Hands {
     fn new(wake: Waker, out: mpsc::Sender<Event>, dir: PathBuf, pieces_at_once: u8) -> Self {
+        #[cfg(feature = "test-hooks")]
+        if let Some(server) = test_hooks::server() {
+            let api = ApiClient::with_base(&server, Duration::from_secs(10));
+            return Self {
+                keyring: true,
+                ..Self::with(wake, out, dir, pieces_at_once, api, test_hooks::discord_api())
+            };
+        }
         Self {
             keyring: true,
             ..Self::with(wake, out, dir, pieces_at_once, ApiClient::new(), None)
         }
+    }
+
+    /// The sign-in saved in Credential Manager (or, in a CI build, the test one).
+    fn saved_session() -> Option<String> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(token) = test_hooks::session() {
+            return Some(token);
+        }
+        platform::read_session()
     }
 
     /// `discord_api`: another Discord API base (tests); the saved sign-in
@@ -505,7 +544,7 @@ impl Hands {
 
     async fn start(self: &Arc<Self>) {
         let jobs = upload::saved_jobs(&store::transfers_dir(&self.dir)).await;
-        let Some(token) = platform::read_session() else {
+        let Some(token) = Self::saved_session() else {
             // unfinished uploads belong to whoever signed out; never post them elsewhere
             for job in jobs {
                 upload::forget_job(&store::transfers_dir(&self.dir), &job.file_id).await;
@@ -2475,6 +2514,33 @@ pub fn invite_rows(invites: &[Invite]) -> Vec<InviteRow> {
             max_uses: i.max_uses,
         })
         .collect()
+}
+
+/// CI only: the e2e-ui job runs the Tauri shell against a fake DiscVault
+/// server and a fake Discord, with a made-up sign-in. Never built into a release.
+#[cfg(feature = "test-hooks")]
+mod test_hooks {
+    fn var(name: &str) -> Option<String> {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// `DISCVAULT_SERVER`: the DiscVault server's base URL.
+    pub fn server() -> Option<String> {
+        var("DISCVAULT_SERVER")
+    }
+
+    /// `DISCVAULT_DISCORD_API`: Discord's API base for the webhooks.
+    pub fn discord_api() -> Option<String> {
+        var("DISCVAULT_DISCORD_API")
+    }
+
+    /// `DISCVAULT_TEST_SESSION`: a device session to start signed in with.
+    pub fn session() -> Option<String> {
+        var("DISCVAULT_TEST_SESSION")
+    }
 }
 
 #[cfg(test)]

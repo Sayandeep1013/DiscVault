@@ -5,6 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# TypeScript types for the webview (ts-rs), exported by
+# `cargo test -p discvault-engine --features ts --lib export_bindings`
+ts = ["dep:ts-rs"]
+# CI only (the Tauri shell's e2e-ui build): DISCVAULT_SERVER, DISCVAULT_DISCORD_API
+# and DISCVAULT_TEST_SESSION point the worker at a fake server. Never in a release.
+test-hooks = []
+
 [dependencies]
 vault-core = { path = "../vault-core" }
 serde.workspace = true
@@ -14,6 +22,7 @@ tracing.workspace = true
 open = "5"
 # In-app updates from GitHub Releases (the installer side lives in the app's main)
 velopack = "1.2"
+ts-rs = { version = "12", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

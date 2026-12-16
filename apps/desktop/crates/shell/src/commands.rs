@@ -1,0 +1,118 @@
+//! The commands the webview may call. Each is a one-liner over the engine:
+//! queries answer from what the bridge has seen, changes are sent to the
+//! worker, and what follows arrives as events on the `subscribe` channel.
+//! They are plain (not async) and quick, so running on the main thread is fine.
+
+use std::{
+    path::PathBuf,
+    sync::{atomic::Ordering, Arc},
+};
+
+use discvault_engine::{
+    wire::{CmdError, DriveEvent, Listing},
+    worker::Cmd,
+};
+use tauri::{ipc::Channel, State, Webview};
+
+use crate::Shell;
+
+/// The one event channel: a snapshot first, then every event.
+#[tauri::command]
+pub fn subscribe(
+    shell: State<'_, Arc<Shell>>,
+    webview: Webview,
+    on_event: Channel<DriveEvent>,
+) -> Result<(), CmdError> {
+    if shell.bridge.subscribe(webview.label(), on_event) {
+        Ok(())
+    } else {
+        Err(CmdError::new("channel", "Couldn't reach the window."))
+    }
+}
+
+/// Once per run: the saved sign-in, the cached library and unfinished work.
+/// A window opened again later calls it too; then it does nothing.
+#[tauri::command]
+pub fn start(shell: State<'_, Arc<Shell>>) {
+    if !shell.started.swap(true, Ordering::SeqCst) {
+        shell.commands.send(Cmd::Start);
+    }
+}
+
+/// Opens the browser for Discord sign-in (loopback + PKCE, as 0.1.x).
+#[tauri::command]
+pub fn sign_in(shell: State<'_, Arc<Shell>>) {
+    shell.commands.send(Cmd::SignIn);
+}
+
+/// The library as last read.
+#[tauri::command]
+pub fn list(shell: State<'_, Arc<Shell>>) -> Listing {
+    Listing {
+        files: shell.bridge.files(),
+    }
+}
+
+/// Uploads files by their full paths (an Explorer drop or a picker): into a
+/// drive's folder when `server` is given (`folder` `""`: the top), else into
+/// the newest vault at the top level. Progress arrives as `transfer` events.
+#[tauri::command]
+pub fn upload(
+    shell: State<'_, Arc<Shell>>,
+    paths: Vec<PathBuf>,
+    server: Option<String>,
+    folder: Option<String>,
+) -> Result<(), CmdError> {
+    check_paths(&paths)?;
+    shell.commands.send(match server {
+        Some(server) => Cmd::UploadTo {
+            paths,
+            server,
+            folder: folder.unwrap_or_default(),
+        },
+        None => Cmd::Upload(paths),
+    });
+    Ok(())
+}
+
+/// Cancels a transfer by its row id (`up:<fileId>` or `down:<fileId>`);
+/// what reached Discord is removed, then `transferGone` arrives.
+#[tauri::command]
+pub fn cancel(shell: State<'_, Arc<Shell>>, id: String) -> Result<(), CmdError> {
+    if !(id.starts_with("up:") || id.starts_with("down:")) {
+        return Err(CmdError::new("bad-id", format!("Not a transfer: {id}")));
+    }
+    shell.commands.send(Cmd::Cancel(id));
+    Ok(())
+}
+
+/// Only full paths come from Explorer and the pickers; anything else is a bug
+/// in the page, never a file to read.
+fn check_paths(paths: &[PathBuf]) -> Result<(), CmdError> {
+    if paths.is_empty() {
+        return Err(CmdError::new("empty", "Nothing to upload."));
+    }
+    match paths.iter().find(|p| !p.is_absolute()) {
+        Some(p) => Err(CmdError::new(
+            "not-a-full-path",
+            format!("Not a full path: {}", p.display()),
+        )),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_full_paths_are_uploaded() {
+        assert_eq!(check_paths(&[]).unwrap_err().code, "empty");
+        assert_eq!(
+            check_paths(&[PathBuf::from("notes.txt")]).unwrap_err().code,
+            "not-a-full-path"
+        );
+        #[cfg(windows)]
+        assert!(check_paths(&[PathBuf::from(r"C:\Users\me\film.mkv")]).is_ok());
+    }
+}

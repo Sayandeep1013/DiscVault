@@ -18,3 +18,9 @@ claude-workspace/
 # egui_kittest output on failure (baselines are committed)
 **/tests/snapshots/**/*.diff.png
 **/tests/snapshots/**/*.new.png
+
+# Tauri build output (schemas tauri-build writes) and the desktop UI's test output
+apps/desktop/crates/shell/gen/
+apps/desktop/ui/test-results/
+apps/desktop/ui/e2e-report/
+apps/desktop/ui/dist-size.json

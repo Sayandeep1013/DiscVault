@@ -314,7 +314,7 @@ New, per account:
 
 - **`main.rs`**: `VelopackApp::build()` stays first, before Tauri. It adds the fast hooks: after install, register `discvault://`; before uninstall, remove the scheme and the `Run` value. Those names are confirmed in the Velopack Python and C++ references; check the Rust crate's names **(unverified)**.
 - **The update code moves from `worker.rs` to `engine/src/updates.rs` unchanged.** The UI only shows `AppUpdate` states and calls `check_for_updates` and `restart_to_update`.
-- **Building**: `pnpm --filter @discvault/desktop-ui build`, then `pnpm --filter @discvault/desktop-ui tauri build --no-bundle`. Use the Tauri CLI rather than bare `cargo build`, so the release build turns on Tauri's production asset protocol **(unverified: a bare cargo build would need the `custom-protocol` feature set by hand)**. Tauri embeds the frontend in the exe, so `publish/` still holds one file, `DiscVault.exe` **(unverified that no `WebView2Loader.dll` is needed; check that `publish/` holds only the exe)**.
+- **Building**: `pnpm --filter @discvault/desktop-ui build`, then plain `cargo build --release -p discvault-shell`. No Tauri CLI: the shell's default feature `custom-protocol` turns on Tauri's production asset protocol, which the CLI would otherwise add (confirmed in T1.4, section 10). Tauri embeds the frontend in the exe, and WebView2's loader is linked statically, so `publish/` still holds one file, `DiscVault.exe` (confirmed with `dumpbin /dependents`).
 - **`release.yml` changes**:
   - `--framework webview2` is added;
   - Node and pnpm setup come before the build;
@@ -382,11 +382,22 @@ The migration is idempotent, and it never deletes the legacy credential.
 | `DiscVault.exe` | ≤ 12 MB (fail CI) | `desktop.yml` and `release.yml` size steps |
 | Setup.exe | ≤ 20 MB | `release.yml` |
 | Desktop UI bundle (`apps/desktop/ui/dist`, JS + CSS, before compression) | ≤ 1.5 MB, fonts ≤ 600 KB | `desktop.yml` |
-| Memory, window open, idle 30 s, whole tree | ≤ 220 MB | T1.5, then E3 on the owner's PC |
-| Memory, tray, 2 min after close, whole tree | ≤ 60 MB | same |
+| Memory, window open, idle 30 s, whole tree, **private working set** | ≤ 220 MB | `desktop.yml` `measure`, then the owner's PC (`measure-idle.ps1`) |
+| Memory, tray, 2 min after close, whole tree, private working set | ≤ 60 MB | same |
 | Memory, 1 GiB upload, DiscVault.exe | ≤ 150 MB (unchanged) | e2e or limits driver |
-| CPU idle, window open or tray, 30 s | ≤ 0.1% | same |
+| CPU idle, 30 s: window open / hidden (before the destroy) / tray | ≤ 0.5% / ≤ 0.3% / ≤ 0.1% | same |
 | First window to file list, warm | ≤ 1.0 s | Playwright CDP timing on `windows-latest` (trend only) |
+
+**Measured in T1.5 on `windows-latest`** (`evidence/2026-12-16-t15-measurements.md`):
+- Exe 8.99 MB. Bundle 326 KB, plus 410 KB of fonts.
+- Window open, idle: 64.8 MiB private working set for the whole tree. Summed working sets read 326 MiB, because each of WebView2's seven processes counts the shared Chromium pages again. Memory budgets are read as the private working set.
+- Tray: 18.9 MiB, one process.
+- Idle CPU: 0 % in the tray. 0.21-0.36 % with the window open (two runs), all of it from WebView2's browser and renderer processes. Our process and the page are at 0 %; no requests, no running animations.
+- Verdict: **go for T2**.
+- Budgets changed on 16 Dec 2026 (decided with the coordinator):
+  - Idle CPU is ≤ 0.5 % with the window open, ≤ 0.3 % hidden, and ≤ 0.1 % in the tray. The CI VM has no GPU, so WebView2 renders in software, and our exe is at 0 % in every state. All of it is WebView2's browser and renderer processes, and the app can't remove it.
+  - Memory is measured as the private working set. Summed working sets are recorded for reference only.
+- Next: re-measure on the owner's AMD laptop during the preview run (`apps/desktop/ui/e2e/measure-idle.ps1`).
 
 ---
 
@@ -516,13 +527,18 @@ Sizes: **S** ≈ one PR under 300 changed lines; **M** ≈ one PR of 300-900 lin
 
 ### Phase T2: parity with 0.1.x, then the switch
 
+**Scope change (16 Dec 2026, owner):** DiscVault has no outside users, only the owner and two friends. So there is no long side-by-side period: once T1.5 says go, the Tauri app replaces `crates/app` quickly. Parity with 0.1.x matters less than getting the new drive screens in, so T2.1-T2.3 cover what the three of them use, not every 0.1.4 corner. What still holds:
+- **The update path for the three installed copies.** Velopack, the same `packId DiscVault`, `DiscVault.exe`, and the same feed (section 4.3). `D:\Apps\DiscVault`-style installs update themselves to 0.2.
+- **Staying signed in.** It costs nothing extra: the 0.2 exe runs the same engine code (`platform::read_session`) against the same `DiscVault/session` target and `%APPDATA%\DiscVault`. The one trap is the preview's profile. `crates/shell/src/profile.rs` defaults to profile `next`, with its own credential `DiscVault/session/next` and folder `profiles\next`. T2.5 must drop that default when the bin becomes `DiscVault`, or every copy would sign in again. The `migration` job's credential check (T2.4) catches it. If it ever came to a choice, signing in once after the update is acceptable to the owner.
+- **The preview stays separate until 0.2 replaces 0.1.4.** It keeps profile `next` and never touches the owner's working install.
+
 | # | Work | Size | Check |
 |---|---|---|---|
 | T2.1 | Gate and onboarding: sign-in, Pick the channel, sign-out; the shared `Onboarding` screen. | M | Component tests for every `Gate`/`Step`; e2e-ui sign-in with the fake server. |
 | T2.2 | Downloads (save dialog / default folder, resume from `downloads.json`), delete queue (later Trash), shared-drive screens: members, invites, join, rename, leave. | M | Component tests; e2e-ui download and resume after restart; contract tests. |
 | T2.3 | Tray, close to tray (with the destroy), quit prompt, single instance + args pipe, keep-awake thread, Settings and Updates screen (engine `updates.rs`). | M | e2e-ui close → reopen; the args pipe tested in Rust; `powercfg /requests` during an upload in the e2e-ui job. |
 | T2.4 | `release.yml` on Tauri (`--framework webview2`, new size budget) + the `migration` job (section 4.3). | M | Migration job green: 0.1.4 → 0.2.0-pre, still signed in, unfinished upload listed. |
-| T2.5 | Delete `crates/app` (view, widgets, skin, motion, graphics, tests/screens, snapshots, fonts); rename the bin to `DiscVault`; drop egui, wgpu and rfd. | S | `cargo tree` has no `eframe` or `wgpu`; CI green; size step reports the new exe. |
+| T2.5 | Delete `crates/app` (view, widgets, skin, motion, graphics, tests/screens, snapshots, fonts); rename the bin to `DiscVault`; drop the preview's default profile `next` (`profile.rs`); drop egui, wgpu and rfd. | S | `cargo tree` has no `eframe` or `wgpu`; CI green; size step reports the new exe; the release exe reads `DiscVault/session` (migration job). |
 | T2.6 | Release 0.2.0 once T2.1-T2.5 and a parity checklist (everything 0.1.4 does) pass. No separate beta channel: the migration job is the rehearsal. The owner's `D:\Apps\DiscVault` updates itself. | S | The installed copy updates by itself; stays signed in; the e2e driver live run passes; the owner looks (V2). |
 
 ### Phase T3-T5: the drive features (need the server items F1-F5)
@@ -549,7 +565,7 @@ Sizes: **S** ≈ one PR under 300 changed lines; **M** ≈ one PR of 300-900 lin
    - legacy credentials are never moved or deleted;
    - `--framework webview2` for PCs without the runtime.
 4. Smaller risks:
-   - **Two UIs in the tree for weeks.** Freeze egui to fixes only, and keep T2 short.
+   - **Two UIs in the tree.** Now short: the owner's scope change (16 Dec) drops the side-by-side period. Freeze egui to fixes only.
    - **Next + Vite sharing one package** (`"use client"`, `transpilePackages`, Tailwind content paths). Prove it in T1.3 with one component used by both.
    - **Folder trees can be huge** (thousands of files). Lazy prepare, batch rows, the 10 Hz cap.
    - **Discord account switching for "Add account"** in the browser flow. Test in T4.1.
@@ -587,16 +603,23 @@ Confirmed in the docs (Context7, 16 Dec 2026):
 - `mockIPC` for Vitest.
 - `tauri-driver` + `msedgedriver` on `windows-latest`.
 
-Not confirmed: check during the step named.
+Settled in T1.4 (PR #51; Context7 on 16 Dec 2026 plus CI runs on `windows-latest`):
+
+| Item | Answer |
+|---|---|
+| Plain `cargo build` vs the Tauri CLI | **Works, with one feature.** Without `tauri/custom-protocol`, tauri's build script reports dev mode, `tauri-build` sets `cfg(dev)`, and `generate_context!` embeds nothing and points the window at `devUrl`. The Tauri CLI turns the feature on for `tauri build`. So `crates/shell` has `default = ["custom-protocol"]` with `custom-protocol = ["tauri/custom-protocol"]`, and CI builds it with `cargo build --release -p discvault-shell`. Checked: the exe holds the asset keys (`/index.html`, `/assets/index-….js`), and the page's URL is `http://tauri.localhost/index.html`, not the dev server. `release.yml` doesn't need the Tauri CLI. |
+| What `publish/` needs besides the exe | **Nothing.** `dumpbin /dependents DiscVaultNext.exe` lists only Windows DLLs (kernel32, user32, ole32, combase, shell32, dwmapi, the UCRT `api-ms-win-crt-*`, …). There is no `WebView2Loader.dll`: webview2-com links the loader statically. |
+| `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` with wry's own arguments | **Not usable here.** Microsoft's docs say the variable's arguments are appended to the app's. But on `windows-latest` (WebView2 158.0.4370.61, wry 0.58.2) the browser process started with only wry's `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, and no port opened in 45 s. Tauri's own `WebviewWindowBuilder::additional_browser_args` works. Setting it replaces wry's defaults, so the shell repeats them. The CI build (feature `test-hooks`) takes the port from `DISCVAULT_CDP_PORT`. `e2e-ui` tries the variable first and logs the command lines if it fails. |
+| WebView2's memory usage target | **Tauri 2 has no setting for it.** wry has `WebViewExtWindows::set_memory_usage_level`, but Tauri doesn't expose it. The shell reaches WebView2 itself: `with_webview` → `controller().CoreWebView2()` → `cast::<ICoreWebView2_19>()` → `SetMemoryUsageTargetLevel(LOW)` when hidden and `NORMAL` when shown. This needs WebView2 Runtime ≥ 114.0.1823.32; the cast fails quietly on older runtimes. Done in T1.4 (`crates/shell/src/window.rs`), not T2.3. |
+| `tauri::async_runtime::set` | **Works.** It takes a Tokio `Handle` and must be called before `Builder::build` (it panics if a runtime is already set). The shell passes the engine's own runtime (`Worker::handle()`), so there is one Tokio runtime. One trap, found by `e2e-ui`: Tauri serves the page from tasks on that runtime (`protocol/tauri.rs` spawns each asset response), so whatever owns the `Worker` must keep all of it alive. When the bridge thread's closure captured only `worker.events` (Rust 2021 captures fields), the runtime was dropped. No asset response arrived, WebView2 sent `http://tauri.localhost/` to the network (port 80, `System` on the runner), and the page stayed empty. |
+| `tauri-plugin-single-instance` per profile | **No.** On Windows its mutex and window names come from the app identifier (`{identifier}-sim`, `-sic`, `-siw`, plus an optional semver suffix). There's no per-profile option; `DBUS_ID` is Linux only. Keep the engine's `platform::single_instance` (`Local\DiscVault.running{.profile}`). The preview runs as profile `next`. |
+| `ts-rs` vs `tauri-specta` | **ts-rs 12.** It's stable and needs only a derive on the engine's own types (feature `ts`; the engine has no Tauri). tauri-specta for Tauri 2 is still a release candidate (`2.0.0-rc.*`, pinned to exact `specta` RCs). The six commands stay hand-typed in `TauriBackend.ts`. CI regenerates the types (`cargo test -p discvault-engine --features ts export_bindings`) and fails on a diff. `TS_RS_LARGE_INT=number` makes `u64` a `number`; sizes stay far below 2^53. |
+| App command permissions | Registered app commands are allowed for the app's own (local) origin unless `AppManifest::commands` narrows them. Remote origins go through the ACL. The preview's capability is `core:default` only. |
+
+Still not confirmed: check during the step named.
 
 | Item | Step |
 |---|---|
-| Exact exe size and memory of this app on Tauri; estimates only | T1.5 |
-| `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` together with wry's own browser args | T1.4 |
-| Building with bare `cargo build` vs the `custom-protocol` feature; whether `publish/` needs anything beyond the exe (WebView2Loader is expected to be static) | T1.4 |
-| How Tauri 2 exposes WebView2's memory usage target (wry has `set_memory_usage_level`) | T2.3 |
-| `tauri::async_runtime::set` (engine on our own runtime) | T1.4 |
+| Memory and CPU of this app on the owner's AMD laptop (CI numbers: `evidence/2026-12-16-t15-measurements.md`) | T1.5 owner run |
 | Velopack Rust hook method names (`on_after_install_fast_callback`, `on_before_uninstall_fast_callback`; seen in the Python and C++ references), Setup's silent-install flag, and the `current\DiscVault.exe` path staying put | T2.4 |
-| Whether `tauri-plugin-single-instance` can take a per-profile identity on Windows (else keep our own, as recommended) | T2.3 |
-| `ts-rs` vs `tauri-specta` for generated types | T1.3 |
 | Discord's account switch in the browser for "Add account" (`prompt=consent`?) | T4.1 |
