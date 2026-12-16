@@ -118,6 +118,18 @@ describe("uploads go where guildId says", () => {
     expect(vaultSaves).toHaveLength(0);
   });
 
+  it("finalize puts the file in the folder a folder upload gave, by webhook or bot; a bad folder is a 400", async () => {
+    const viaBot = await finalizeRoute.POST(finalize({ ...finalBody("200", { guild: "200", channel: "c200" }), folder: " The Series/Book 1 " }));
+    expect(viaBot.status).toBe(200);
+    expect(botSaves).toEqual([expect.objectContaining({ guildId: "200", folder: "The Series/Book 1" })]);
+    const viaWebhook = await finalizeRoute.POST(finalize({ ...finalBody("100", { guild: "100", channel: "c100" }), folder: "Inbox" }));
+    expect(viaWebhook.status).toBe(200);
+    expect(vaultSaves).toEqual([expect.objectContaining({ guildId: "100", folder: "Inbox" })]);
+    const bad = await finalizeRoute.POST(finalize({ ...finalBody("200", { guild: "200", channel: "c200" }), folder: "../up" }));
+    expect(bad.status).toBe(400);
+    expect(botSaves).toHaveLength(1);
+  });
+
   it("finalize refuses pieces that aren't in the chosen server's channels", async () => {
     const intoVault = await finalizeRoute.POST(finalize(finalBody("100", { guild: "200", channel: "c200" })));
     expect(intoVault.status).toBe(400);

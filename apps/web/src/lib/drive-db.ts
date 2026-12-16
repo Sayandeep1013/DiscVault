@@ -7,10 +7,12 @@
 import type { PoolClient } from "pg";
 import type { Manifest } from "@discvault/core";
 import {
-  activeMemberOfGuild, dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, withTx, type Queryable,
-  type VaultFileEntry,
+  activeMemberOfGuild, dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, searchMode, withTx,
+  type Queryable, type VaultFileEntry,
 } from "./db";
 import { MAX_FOLDER_PATH, parentPath, pathLength, pathPrefixes } from "./folders";
+import { containsPattern, fileTypeCondition, foldersCanMatch, type SearchQuery } from "./search";
+import type { Batch } from "./batch-upload";
 
 /** A folder as the API returns it. */
 export interface Folder {
@@ -774,4 +776,199 @@ export async function listRecent(userId: string, limit = 50): Promise<Array<Vaul
     [userId, Math.max(1, Math.min(MAX_RECENTS, Math.floor(limit)))]
   );
   return rows.map((r) => ({ ...toEntry(r), openedAt: r.opened_at }));
+}
+
+// ── Search (F5) ──────────────────────────────────────────────────────────────
+
+export type SearchHit =
+  | { kind: "file"; score: number; file: VaultFileEntry }
+  | { kind: "folder"; score: number; folder: Folder };
+
+/**
+ * Files and folders the user can see, across their servers, matching the
+ * text (in a file's name or folder path, or a folder's name) and the filters.
+ * Best matches first: the name containing the text, then starting with it,
+ * then the path; with pg_trgm also how close a word of the name is to the
+ * text, so a typo still finds it. Then newest first.
+ */
+export async function searchDrive(userId: string, q: SearchQuery): Promise<{ mode: "trgm" | "ilike"; hits: SearchHit[] }> {
+  const mode = await searchMode();
+
+  // files
+  const fp: unknown[] = [userId];
+  const fv = (v: unknown) => `$${fp.push(v)}`;
+  const fWhere = [liveVisibleFile()];
+  let fScore = "0";
+  if (q.q) {
+    const pat = fv(containsPattern(q.q));
+    const text = fv(q.q);
+    const inName = `lower(f.title) LIKE lower(${pat}::text)`;
+    const inPath = `lower(f.folder) LIKE lower(${pat}::text)`;
+    const starts = `left(lower(f.title), length(${text}::text)) = lower(${text}::text)`;
+    if (mode === "trgm") {
+      fWhere.push(`(${inName} OR ${inPath} OR lower(${text}::text) <% lower(f.title))`);
+      fScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END)
+        + (CASE WHEN ${inPath} THEN 1 ELSE 0 END) + word_similarity(lower(${text}::text), lower(f.title)))`;
+    } else {
+      fWhere.push(`(${inName} OR ${inPath})`);
+      fScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END)
+        + (CASE WHEN ${inPath} THEN 1 ELSE 0 END))`;
+    }
+  }
+  const typeCond = fileTypeCondition(q.type);
+  if (typeCond) fWhere.push(typeCond);
+  if (q.serverId) fWhere.push(`sp.id = ${fv(q.serverId)}::text`);
+  if (q.uploader) fWhere.push(`f.owner_id = ${fv(q.uploader)}::text`);
+  if (q.after) fWhere.push(`f.created_at >= ${fv(q.after)}::text`);
+  if (q.before) fWhere.push(`f.created_at < ${fv(q.before)}::text`);
+  if (q.minSize !== null) fWhere.push(`f.size >= ${fv(q.minSize)}::bigint`);
+  if (q.maxSize !== null) fWhere.push(`f.size <= ${fv(q.maxSize)}::bigint`);
+  const files = await dbQuery<RawEntry & { score: number | string }>(
+    `SELECT ${ENTRY_COLS}, ${fScore} AS score FROM ${ENTRY_FROM}
+     WHERE ${fWhere.join(" AND ")}
+     ORDER BY score DESC, f.created_at DESC, f.id
+     LIMIT ${fv(q.limit)}::int`,
+    fp
+  );
+
+  // folders
+  let folders: Array<RawFolder & { score: number | string; starred: boolean }> = [];
+  if (foldersCanMatch(q)) {
+    const dp: unknown[] = [userId];
+    const dv = (v: unknown) => `$${dp.push(v)}`;
+    const dWhere = [LIVE_VISIBLE_FOLDER];
+    let dScore = "0";
+    if (q.q) {
+      const pat = dv(containsPattern(q.q));
+      const text = dv(q.q);
+      const inName = `lower(fo.name) LIKE lower(${pat}::text)`;
+      const starts = `left(lower(fo.name), length(${text}::text)) = lower(${text}::text)`;
+      if (mode === "trgm") {
+        dWhere.push(`(${inName} OR lower(${text}::text) <% lower(fo.name))`);
+        dScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END)
+          + word_similarity(lower(${text}::text), lower(fo.name)))`;
+      } else {
+        dWhere.push(inName);
+        dScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END))`;
+      }
+    }
+    if (q.serverId) dWhere.push(`fo.space_id = ${dv(q.serverId)}::text`);
+    if (q.uploader) dWhere.push(`fo.created_by = ${dv(q.uploader)}::text`);
+    if (q.after) dWhere.push(`fo.created_at >= ${dv(q.after)}::text`);
+    if (q.before) dWhere.push(`fo.created_at < ${dv(q.before)}::text`);
+    folders = await dbQuery<RawFolder & { score: number | string; starred: boolean }>(
+      `SELECT ${FOLDER_COLS}, ${dScore} AS score,
+              EXISTS (SELECT 1 FROM stars st WHERE st.user_id = $1 AND st.item_kind = 'folder' AND st.item_id = fo.id) AS starred
+       FROM ${FOLDER_FROM}
+       WHERE ${dWhere.join(" AND ")}
+       ORDER BY score DESC, lower(fo.path), fo.id
+       LIMIT ${dv(q.limit)}::int`,
+      dp
+    );
+  }
+
+  const hits: SearchHit[] = [
+    ...folders.map((r): SearchHit => ({ kind: "folder", score: Number(r.score), folder: { ...toFolder(r, false), starred: r.starred === true } })),
+    ...files.map((r): SearchHit => ({ kind: "file", score: Number(r.score), file: toEntry(r) })),
+  ];
+  // stable: at the same score, folders before files, each in its own order
+  hits.sort((a, b) => b.score - a.score);
+  return { mode, hits: hits.slice(0, q.limit) };
+}
+
+// ── Folder uploads (F2) ──────────────────────────────────────────────────────
+
+export interface BatchPlan {
+  /** Where the upload goes: a folder, or null for the top of the server */
+  parent: { id: string; path: string } | null;
+  /** Every folder of the upload, below parent, parents first, with created = new now */
+  folders: Array<{ id: string; path: string; created: boolean }>;
+  /** Each file as sent, with the folder to upload it into (send `folder` with the upload) */
+  files: Array<{
+    path: string;
+    name: string;
+    folder: string;
+    folderId: string | null;
+    size: number;
+    /** A live file with this name is already in that folder (a resumed or repeated upload) */
+    existing: { fileId: string; size: number } | null;
+  }>;
+  totals: { files: number; bytes: number; folders: number; newFolders: number };
+}
+
+/**
+ * Makes the folders of an announced folder upload, in one transaction, and
+ * says where each file goes. Existing folders are used whatever their case
+ * ("THE SERIES" goes into "The Series"). The caller checked the user may
+ * upload into the server.
+ */
+export async function prepareBatchUpload(
+  userId: string,
+  spaceId: string,
+  guildId: string,
+  batch: Batch
+): Promise<FolderResult<BatchPlan>> {
+  return withTx(async (c) => {
+    await lockSpace(c, spaceId, "share");
+    let parent: { id: string; path: string } | null = null;
+    if (batch.parentId) {
+      const { rows } = await c.query(
+        `SELECT id, path FROM folders WHERE id = $1 AND space_id = $2 AND trashed_at IS NULL`,
+        [batch.parentId, spaceId]
+      );
+      parent = (rows[0] as { id: string; path: string } | undefined) ?? null;
+      if (!parent) return { ok: false, status: 404, error: FOLDER_NOT_FOUND_MESSAGE };
+    }
+    const full = (dir: string) => (parent ? `${parent.path}/${dir}` : dir);
+    for (const d of batch.dirs) {
+      if (pathLength(full(d)) > MAX_FOLDER_PATH) {
+        return { ok: false, status: 400, error: `${FOLDER_PATH_TOO_LONG_MESSAGE}: ${full(d)}` };
+      }
+    }
+    const ensured = await ensureFolderPaths(c, spaceId, batch.dirs.map(full), userId);
+
+    const folders = new Map<string, { id: string; path: string; created: boolean }>();
+    for (const d of batch.dirs) {
+      for (const p of pathPrefixes(d)) {
+        const e = ensured.get(full(p))!;
+        if (!folders.has(e.id)) folders.set(e.id, { id: e.id, path: e.path, created: e.created });
+      }
+    }
+    const placed = batch.files.map((f) => {
+      const e = f.dir ? ensured.get(full(f.dir))! : null;
+      return { f, folder: e ? e.path : parent?.path ?? "", folderId: e ? e.id : parent?.id ?? null };
+    });
+
+    const key = (folder: string, title: string) => `${folder.toLowerCase()}\u0000${title.toLowerCase()}`;
+    const { rows: there } = await c.query(
+      `SELECT id, title, folder, size FROM files
+       WHERE guild_id = $1 AND deleted_at IS NULL AND trashed_at IS NULL
+         AND lower(folder) = ANY($2::text[]) AND lower(title) = ANY($3::text[])
+       ORDER BY created_at, id`,
+      [guildId, [...new Set(placed.map((p) => p.folder.toLowerCase()))], [...new Set(placed.map((p) => p.f.name.toLowerCase()))]]
+    );
+    const existing = new Map<string, { fileId: string; size: number }>();
+    for (const r of there as Array<{ id: string; title: string; folder: string; size: string | number }>) {
+      const k = key(r.folder, r.title);
+      if (!existing.has(k)) existing.set(k, { fileId: r.id, size: Number(r.size) });
+    }
+
+    const list = [...folders.values()].sort((a, b) => (a.path.toLowerCase() < b.path.toLowerCase() ? -1 : 1));
+    return {
+      ok: true,
+      value: {
+        parent,
+        folders: list,
+        files: placed.map(({ f, folder, folderId }) => ({
+          path: f.given, name: f.name, folder, folderId, size: f.size, existing: existing.get(key(folder, f.name)) ?? null,
+        })),
+        totals: {
+          files: batch.files.length,
+          bytes: batch.files.reduce((n, f) => n + f.size, 0),
+          folders: list.length,
+          newFolders: list.filter((f) => f.created).length,
+        },
+      },
+    };
+  });
 }
