@@ -88,6 +88,38 @@ struct TrashedJson {
     trashed: Option<Trashed>,
 }
 
+/// Folder ids in a Trash answer.
+#[derive(Default, Deserialize)]
+struct FolderIds {
+    #[serde(default)]
+    folders: Vec<String>,
+}
+
+/// `DELETE /api/v2/trash`: what was deleted for good.
+#[derive(Deserialize)]
+struct PurgedJson {
+    #[serde(default)]
+    deleted: FolderIds,
+}
+
+/// `POST /api/v2/trash/restore`: what came back (whole folders).
+#[derive(Deserialize)]
+struct RestoredJson {
+    #[serde(default)]
+    restored: RestoredFolders,
+}
+
+#[derive(Default, Deserialize)]
+struct RestoredFolders {
+    #[serde(default)]
+    folders: Vec<IdOnly>,
+}
+
+#[derive(Deserialize)]
+struct IdOnly {
+    id: String,
+}
+
 /// No empty folders to make: left out of the plan request.
 fn none(folders: &&[String]) -> bool {
     folders.is_empty()
@@ -158,27 +190,32 @@ impl ApiClient {
     }
 
     /// Brings folders back from Trash, with what went to Trash with them.
-    pub async fn restore_folders(&self, s: &Session, folder_ids: &[String]) -> Result<(), ApiError> {
+    /// Returns the ids that came back (the server may refuse some).
+    pub async fn restore_folders(&self, s: &Session, folder_ids: &[String]) -> Result<Vec<String>, ApiError> {
         for id in folder_ids {
             path_part("folder id", id)?;
         }
         self.wake().await?;
         let body = serde_json::json!({ "folders": folder_ids });
-        self.send(self.http.post(self.url("/api/v2/trash/restore")).json(&body), Some(s))
+        let res = self
+            .send(self.http.post(self.url("/api/v2/trash/restore")).json(&body), Some(s))
             .await?;
-        Ok(())
+        let back = super::json::<RestoredJson>(&res)?.restored.folders;
+        Ok(back.into_iter().map(|f| f.id).collect())
     }
 
     /// Deletes folders in Trash for good (with any files still in them).
-    pub async fn purge_folders(&self, s: &Session, folder_ids: &[String]) -> Result<(), ApiError> {
+    /// Returns the ids that went (the server may refuse some).
+    pub async fn purge_folders(&self, s: &Session, folder_ids: &[String]) -> Result<Vec<String>, ApiError> {
         for id in folder_ids {
             path_part("folder id", id)?;
         }
         self.wake().await?;
         let body = serde_json::json!({ "folders": folder_ids });
-        self.send(self.http.delete(self.url("/api/v2/trash")).json(&body), Some(s))
+        let res = self
+            .send(self.http.delete(self.url("/api/v2/trash")).json(&body), Some(s))
             .await?;
-        Ok(())
+        Ok(super::json::<PurgedJson>(&res)?.deleted.folders)
     }
 }
 
@@ -219,6 +256,23 @@ mod tests {
         assert_eq!(t.trashed, Some(Trashed { folders: 3, files: 1 }));
         let old: TrashedJson = serde_json::from_value(serde_json::json!({ "ok": true })).unwrap();
         assert_eq!(old.trashed, None);
+    }
+
+    #[test]
+    fn trash_answers_say_which_folders_went_or_came_back() {
+        let purged: PurgedJson = serde_json::from_value(serde_json::json!({
+            "deleted": { "files": [], "folders": ["fo_1"] }, "removedByApp": [], "failed": [],
+            "refused": [{ "kind": "folder", "id": "fo_2", "status": 404, "error": "Not in Trash" }]
+        }))
+        .unwrap();
+        assert_eq!(purged.deleted.folders, ["fo_1"]);
+        let restored: RestoredJson = serde_json::from_value(serde_json::json!({
+            "restored": { "files": [], "folders": [{ "id": "fo_3", "serverId": "sp_1", "name": "A", "path": "A" }] },
+            "refused": []
+        }))
+        .unwrap();
+        let ids: Vec<String> = restored.restored.folders.into_iter().map(|f| f.id).collect();
+        assert_eq!(ids, ["fo_3"]);
     }
 
     #[test]

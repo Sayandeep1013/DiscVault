@@ -142,6 +142,10 @@ fn rule_out(name: &str, f: Facts) -> Option<&'static str> {
     if f.hidden || name.starts_with('.') {
         return Some("hidden");
     }
+    // a folder download's temp file (`folders::PART_SUFFIX`)
+    if !f.dir && name.to_lowercase().ends_with(".dvpart") {
+        return Some("a download that isn't finished");
+    }
     None
 }
 
@@ -732,6 +736,27 @@ mod tests {
         assert!(w.skipped[0].reason.contains("255"), "{}", w.skipped[0].reason);
         // "Top" itself (204) still fits: it stays, as an empty folder
         assert_eq!(w.empty_folders, ["Top"]);
+    }
+
+    #[test]
+    fn a_folder_downloads_temp_file_never_goes_up() {
+        let file = Facts {
+            dir: false,
+            link: false,
+            hidden: false,
+            system: false,
+            size: 1,
+        };
+        assert_eq!(
+            rule_out("Act 1.mp4.dvpart", file),
+            Some("a download that isn't finished")
+        );
+        assert_eq!(
+            rule_out("Act 1.mp4.DVPART", file),
+            Some("a download that isn't finished")
+        );
+        assert_eq!(rule_out("Act 1.mp4.part", file), None);
+        assert_eq!(rule_out("x.dvpart", Facts { dir: true, ..file }), None);
     }
 
     #[test]

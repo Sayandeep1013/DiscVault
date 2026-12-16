@@ -89,6 +89,10 @@ const NAME_TRIES: u32 = 10_000;
 
 const NOT_IN_DRIVE: &str = "You're not in that drive (anymore). Refresh and pick it again.";
 const FOLDER_GONE: &str = "That folder isn't in the drive anymore.";
+/// A batch asked for while the sign-in ends.
+pub const SIGNING_OUT: &str = "Signing out: it didn't start.";
+/// How long a cancel waits for the batch's own end to go out first.
+const END_WAIT: Duration = Duration::from_secs(2);
 
 /// What a batch needs from the sign-in, read when it starts.
 #[derive(Clone)]
@@ -111,7 +115,7 @@ pub struct Access {
 }
 
 /// What a `Host` method that waits gives back.
-pub type HostFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+pub type HostFuture<'a, T = ()> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Who a batch runs for: the worker in the app, a fake in tests.
 pub trait Host: Send + Sync + 'static {
@@ -119,18 +123,19 @@ pub trait Host: Send + Sync + 'static {
     fn access(&self) -> Result<Access, String>;
     fn emit(&self, event: FolderEvent);
     fn batches(&self) -> &Batches;
-    /// Pieces of a thrown-away file that couldn't be removed from Discord
-    /// now, for the delete list of the sign-in the batch ran on (`access`),
-    /// never another account's. Done when they are on that list.
-    fn leftovers<'a>(&'a self, access: &'a Access, pending: PendingDelete) -> HostFuture<'a> {
-        let _ = access;
-        Box::pin(async move {
-            tracing::warn!(
-                "{} pieces of {} stay in Discord",
-                pending.message_ids.len(),
-                pending.file_id
-            );
-        })
+    /// A thrown-away file's messages go on the saved delete list of the
+    /// sign-in the batch ran on (`access`), never another account's, before
+    /// its progress file goes: a crash in between never loses track of them.
+    /// True: they are on the list (`deleted` then says which went). Without a
+    /// list (the default), false.
+    fn list_deletes<'a>(&'a self, access: &'a Access, pending: PendingDelete) -> HostFuture<'a, bool> {
+        let _ = (access, pending);
+        Box::pin(async { false })
+    }
+    /// These messages of a listed file left Discord.
+    fn deleted<'a>(&'a self, access: &'a Access, file_id: &'a str, gone: Vec<String>) -> HostFuture<'a> {
+        let _ = (access, file_id, gone);
+        Box::pin(async {})
     }
     /// Files were added to a drive: show them.
     fn changed(&self, _drive: &str) {}
@@ -145,6 +150,11 @@ pub struct Batches {
     /// that has each. A saved file is carried on by one batch at a time, and
     /// only the batch that has it throws it away.
     jobs: Mutex<HashMap<String, String>>,
+    /// A download's `.dvpart` files (folded paths) by the batch that writes
+    /// or last picked each: only that batch removes one.
+    parts: Mutex<HashMap<String, String>>,
+    /// Signing out: no batch starts, and none gets the sign-in.
+    closed: AtomicBool,
 }
 
 impl Batches {
@@ -154,6 +164,21 @@ impl Batches {
         for b in lock(&self.list).values() {
             b.cancel();
         }
+    }
+
+    /// The sign-in is ending: no new batch starts (it says so), and every
+    /// batch is cancelled. `open` after the sign-out.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.cancel_all();
+    }
+
+    pub fn open(&self) {
+        self.closed.store(false, Ordering::SeqCst);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Waits until every batch has ended and none is still throwing files
@@ -238,6 +263,24 @@ impl Batches {
         }
     }
 
+    /// `batch` writes (or will carry on) this `.dvpart`.
+    fn own_part(&self, part: &Path, batch: &str) {
+        lock(&self.parts).insert(local_key(part), batch.to_owned());
+    }
+
+    /// `batch` is done with this `.dvpart`. True: it was still its own (no
+    /// newer batch picked it to carry on), so it may remove it.
+    fn let_go_of_part(&self, part: &Path, batch: &str) -> bool {
+        let mut parts = lock(&self.parts);
+        let key = local_key(part);
+        if parts.get(&key).is_some_and(|b| b == batch) {
+            parts.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
     /// The half-sent files `batch` has.
     fn held_by(&self, batch: &str) -> Vec<String> {
         lock(&self.jobs)
@@ -271,8 +314,12 @@ struct Batch {
     local_root: Mutex<Option<String>>,
     /// The local folders and files it works on (folded), see `take_places`.
     places: Mutex<Vec<String>>,
-    /// A download's `.dvpart` files of files that stopped or failed: cancel removes them.
+    /// A download's `.dvpart` files of files not done yet (started or not):
+    /// cancel removes those no newer batch has picked up.
     parts: Mutex<Vec<PathBuf>>,
+    /// The sign-in it ran on: what it throws away goes through that one,
+    /// never a later one's.
+    access: Mutex<Option<Access>>,
     started: Instant,
     meter: Mutex<Meter>,
     last_report: Mutex<Option<Instant>>,
@@ -308,6 +355,7 @@ impl Batch {
             local_root: Mutex::new(None),
             places: Mutex::new(Vec::new()),
             parts: Mutex::new(Vec::new()),
+            access: Mutex::new(None),
             started: Instant::now(),
             meter: Mutex::new(Meter::default()),
             last_report: Mutex::new(None),
@@ -404,7 +452,7 @@ impl Folders {
         };
         let run = self.start(Direction::Up, label, &req.drive);
         let id = run.id.clone();
-        self.rt.spawn(async move { run.upload(req).await });
+        self.watch(run.clone(), self.rt.spawn(async move { run.upload(req).await }));
         id
     }
 
@@ -418,8 +466,17 @@ impl Folders {
             .to_owned();
         let run = self.start(Direction::Down, label, &req.drive);
         let id = run.id.clone();
-        self.rt.spawn(async move { run.download(req).await });
+        self.watch(run.clone(), self.rt.spawn(async move { run.download(req).await }));
         id
+    }
+
+    /// A batch task that panics still ends its batch (see `Run::died`).
+    fn watch(&self, run: Arc<Run>, task: tokio::task::JoinHandle<()>) {
+        self.rt.spawn(async move {
+            if task.await.is_err() {
+                run.died().await;
+            }
+        });
     }
 
     fn start(&self, direction: Direction, label: String, drive: &str) -> Arc<Run> {
@@ -463,7 +520,7 @@ impl Folders {
                 id: id.to_owned(),
                 batch,
             });
-            self.rt.spawn(async move { run.cancel_after_end().await });
+            self.watch(run.clone(), self.rt.spawn(async move { run.cancel_after_end().await }));
         }
         true
     }
@@ -489,6 +546,8 @@ impl Folders {
         match list.get(id) {
             Some(b) if b.is_over() && !b.cleaning.load(Ordering::SeqCst) => {
                 list.remove(id);
+                // its temp files are nobody's now: a next batch picks them up
+                lock(&batches.parts).retain(|_, owner| owner != id);
                 true
             }
             _ => false,
@@ -528,7 +587,9 @@ impl Folders {
                 // files came in after the check: they go back with the folder
                 let back = a.api.restore_folders(&a.session, std::slice::from_ref(&top.id)).await;
                 return Err(match back {
-                    Ok(()) => "Files were added to that folder meanwhile, so it stays.".into(),
+                    Ok(ids) if ids.contains(&top.id) => "Files were added to that folder meanwhile, so it stays.".into(),
+                    Ok(_) => "Files were added to that folder meanwhile. It is in Trash with them: restore it from there."
+                        .into(),
                     Err(e) => format!(
                         "Files were added to that folder meanwhile. It is in Trash with them: restore it from there ({e})."
                     ),
@@ -540,8 +601,15 @@ impl Folders {
             ),
         }
         let ids: Vec<String> = inside.iter().map(|f| f.id.clone()).collect();
-        a.api.purge_folders(&a.session, &ids).await.map_err(|e| e.to_string())?;
-        Ok(ids.len())
+        let gone = a.api.purge_folders(&a.session, &ids).await.map_err(|e| e.to_string())?;
+        if gone.len() < ids.len() {
+            return Err(format!(
+                "{} of {} folders were removed; the rest are in Trash. Empty it from there.",
+                gone.len(),
+                ids.len()
+            ));
+        }
+        Ok(gone.len())
     }
 }
 
@@ -559,21 +627,29 @@ fn files_at_once(asked: Option<u8>) -> usize {
 }
 
 /// A name as NTFS compares it: each character upper-cased on its own, one
-/// for one (`ς` and `σ` are the same name, `ß` is not `SS`). Characters past
-/// U+FFFF are left as they are, as NTFS does.
+/// for one, by its simple upper case (`ς` and `σ` are the same name, `ß` is
+/// not `SS`, `ᾀ` is `ᾈ`). Characters past U+FFFF are left as they are, as
+/// NTFS does.
 fn ntfs_fold(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if u32::from(c) > 0xFFFF {
-                return c;
-            }
-            let mut up = c.to_uppercase();
-            match (up.next(), up.next()) {
-                (Some(u), None) if u32::from(u) <= 0xFFFF => u,
-                _ => c,
-            }
-        })
-        .collect()
+    s.chars().map(ntfs_upper).collect()
+}
+
+fn ntfs_upper(c: char) -> char {
+    let n = u32::from(c);
+    if n > 0xFFFF {
+        return c;
+    }
+    let mut up = c.to_uppercase();
+    match (up.next(), up.next()) {
+        (Some(u), None) if u32::from(u) <= 0xFFFF => u,
+        // a full upper case of more than one character: the simple one is
+        // the character itself, but for the Greek letters with iota below
+        _ => match n {
+            0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7 => char::from_u32(n + 8).unwrap_or(c),
+            0x1FB3 | 0x1FC3 | 0x1FF3 => char::from_u32(n + 9).unwrap_or(c),
+            _ => c,
+        },
+    }
 }
 
 /// A local path as one string to compare: `\` between parts, no `\\?\`
@@ -681,6 +757,53 @@ impl Run {
         self.finish(Some(message.into())).await;
     }
 
+    /// This batch writes (or will carry on) the `.dvpart` file `part`: a
+    /// cancel removes it, unless a newer batch picks it up meanwhile.
+    fn hold_part(&self, part: PathBuf) {
+        self.host.batches().own_part(&part, &self.id);
+        let mut parts = lock(&self.batch.parts);
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+
+    /// Done with `part` (it became the file, or isn't needed). True: it was
+    /// still this batch's, so it may be removed.
+    fn drop_part(&self, part: &Path) -> bool {
+        lock(&self.batch.parts).retain(|p| p != part);
+        self.host.batches().let_go_of_part(part, &self.id)
+    }
+
+    /// The sign-in, for a batch starting now: none while it is ending.
+    fn sign_in(&self) -> Result<Access, String> {
+        if self.host.batches().is_closed() {
+            return Err(SIGNING_OUT.to_owned());
+        }
+        self.host.access()
+    }
+
+    /// The batch's task ended without its end (it panicked): it failed, and
+    /// says so once; nothing waits for it anymore.
+    async fn died(&self) {
+        let b = &self.batch;
+        b.cleaning.store(false, Ordering::SeqCst);
+        if b.summed_up.load(Ordering::SeqCst) {
+            return;
+        }
+        let state = {
+            let mut row = lock(&b.row);
+            if !row.state.is_over() {
+                row.state = BatchState::Failed {
+                    message: "It stopped unexpectedly. Try again.".into(),
+                };
+            }
+            row.state.clone()
+        };
+        b.summed_up.store(true, Ordering::SeqCst);
+        self.report(true);
+        self.host.emit(FolderEvent::Summary(self.summary(state)));
+    }
+
     /// Ends the batch: a cancelled one throws its half-sent files away, files
     /// that never started say why, then the row and the summary go out.
     async fn finish(&self, failed: Option<String>) {
@@ -701,12 +824,14 @@ impl Run {
             row.state = state.clone();
             state
         };
-        if matches!(state, BatchState::Cancelled) {
-            self.clean_up().await;
-        }
-        let left = match state {
-            BatchState::Cancelled => ItemState::Cancelled,
-            _ => ItemState::Stopped,
+        let cancelled = matches!(state, BatchState::Cancelled);
+        let state = match cancelled {
+            true => self.cancelled_state().await,
+            false => state,
+        };
+        let left = match cancelled {
+            true => ItemState::Cancelled,
+            false => ItemState::Stopped,
         };
         {
             let mut items = lock(&b.items);
@@ -718,7 +843,7 @@ impl Run {
                 }
             }
         }
-        if matches!(state, BatchState::Cancelled) {
+        if cancelled {
             b.cleaning.store(false, Ordering::SeqCst);
         }
         self.report(true);
@@ -726,13 +851,28 @@ impl Run {
         b.summed_up.store(true, Ordering::SeqCst);
     }
 
+    /// Throws the half-sent files away (`clean_up`): the batch is then
+    /// cancelled, or it says what couldn't be thrown away.
+    async fn cancelled_state(&self) -> BatchState {
+        let state = match self.clean_up().await {
+            Ok(()) => BatchState::Cancelled,
+            Err(why) => BatchState::Failed {
+                message: format!("Cancelled, but {why}"),
+            },
+        };
+        lock(&self.batch.row).state = state.clone();
+        state
+    }
+
     /// Cancel of a batch that had ended (stopped, failed or done): throws its
     /// half-sent files away; it is then cancelled, with a new summary. A batch
     /// that finished every file stays done.
     async fn cancel_after_end(&self) {
         let b = &self.batch;
-        // its own end goes out first (it has no more waits by now)
-        while !b.summed_up.load(Ordering::SeqCst) {
+        // its own end goes out first (it has no more waits by now; a batch
+        // task that died never sends it: don't wait for that for long)
+        let until = Instant::now() + END_WAIT;
+        while !b.summed_up.load(Ordering::SeqCst) && Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let nothing_left = self.host.batches().held_by(&self.id).is_empty() && lock(&b.parts).is_empty();
@@ -740,7 +880,7 @@ impl Run {
             b.cleaning.store(false, Ordering::SeqCst);
             return;
         }
-        self.clean_up().await;
+        let state = self.cancelled_state().await;
         {
             let mut items = lock(&b.items);
             for item in items.iter_mut() {
@@ -749,38 +889,79 @@ impl Run {
                 }
             }
         }
-        lock(&b.row).state = BatchState::Cancelled;
         b.cleaning.store(false, Ordering::SeqCst);
         self.report(true);
-        self.host
-            .emit(FolderEvent::Summary(self.summary(BatchState::Cancelled)));
+        self.host.emit(FolderEvent::Summary(self.summary(state)));
     }
 
     /// Throws away what this batch's unfinished files left: each half-sent
     /// upload it has (its pieces leave Discord, its progress file goes) and
-    /// each `.dvpart` of a download.
-    async fn clean_up(&self) {
+    /// each `.dvpart` of a download that no newer batch carries on. A file
+    /// whose save reached the drive though its answer didn't (the drive lists
+    /// it) keeps its pieces: only its progress goes. What can't be done is
+    /// said in the error; the files stay as they are, free for a next run.
+    async fn clean_up(&self) -> Result<(), String> {
+        let batches = self.host.batches();
         let parts = std::mem::take(&mut *lock(&self.batch.parts));
         for part in parts {
-            let _ = tokio::fs::remove_file(&part).await;
+            if batches.let_go_of_part(&part, &self.id) {
+                let _ = tokio::fs::remove_file(&part).await;
+            }
         }
-        let batches = self.host.batches();
         let held = batches.held_by(&self.id);
         if held.is_empty() {
-            return;
+            return Ok(());
         }
-        // signed out: what `folder-transfers/` holds goes with the account (see the worker)
-        let Ok(a) = self.host.access() else { return };
-        for id in held {
-            if let Some(job) = read_job(&a.jobs_dir, &id).await {
-                let hook = a
-                    .vaults
-                    .iter()
-                    .find(|v| v.webhook_id == job.webhook_id)
-                    .and_then(|v| v.webhook.clone());
-                throw_away(self.host.as_ref(), &a, hook.as_ref(), &job).await;
+        let release = || {
+            for id in &held {
+                batches.release(id, &self.id);
             }
-            batches.release(&id, &self.id);
+        };
+        let Some(a) = lock(&self.batch.access).clone() else {
+            release();
+            return Err(
+                "what it sent couldn't be removed (it never had the sign-in). Upload the folder again to finish it."
+                    .into(),
+            );
+        };
+        let mut jobs = Vec::new();
+        for id in &held {
+            jobs.extend(read_job(&a.jobs_dir, id).await);
+        }
+        let in_drive = match jobs.iter().any(|j| j.posted.is_some()) {
+            true => a
+                .api
+                .library(&a.session)
+                .await
+                .ok()
+                .map(|files| files.into_iter().map(|f| f.manifest.file_id).collect::<HashSet<_>>()),
+            false => Some(HashSet::new()),
+        };
+        let mut unsure = 0;
+        for job in &jobs {
+            match (&job.posted, &in_drive) {
+                // its save went through: the drive's file uses these pieces
+                (Some(_), Some(ids)) if ids.contains(&job.file_id) => {
+                    upload::forget_job(&a.jobs_dir, &job.file_id).await;
+                }
+                // can't tell: it stays, and the same upload again finishes it
+                (Some(_), None) => unsure += 1,
+                _ => {
+                    let hook = a
+                        .vaults
+                        .iter()
+                        .find(|v| v.webhook_id == job.webhook_id)
+                        .and_then(|v| v.webhook.clone());
+                    throw_away(self.host.as_ref(), &a, hook.as_ref(), job).await;
+                }
+            }
+        }
+        release();
+        match unsure {
+            0 => Ok(()),
+            n => Err(format!(
+                "{n} uploaded file(s) stay: the drive's list couldn't be read to check whether they were saved. Upload the folder again to finish them."
+            )),
         }
     }
 
@@ -831,10 +1012,11 @@ impl Run {
                 .give_up("That folder is already uploading into this drive. Wait for it, or stop it first.")
                 .await;
         }
-        let access = match self.host.access() {
+        let access = match self.sign_in() {
             Ok(a) => a,
             Err(m) => return self.give_up(m).await,
         };
+        *lock(&self.batch.access) = Some(access.clone());
         let server = match self.drive_of(&access, &req.drive) {
             Ok(s) => s,
             Err(m) => return self.give_up(m).await,
@@ -984,7 +1166,7 @@ impl Run {
     // ------------------------------------------------------------ download
 
     async fn download(self: Arc<Self>, req: FolderDownload) {
-        let a = match self.host.access() {
+        let a = match self.sign_in() {
             Ok(a) => a,
             Err(m) => return self.give_up(m).await,
         };
@@ -1075,15 +1257,37 @@ impl Run {
             .filter_map(|f| layout.files.get(&f.manifest.file_id).map(|p| (p, f)))
             .collect();
         order.sort_by_cached_key(|(parts, _)| fold_parts(parts));
-        let mut taken = Taken::default();
+        // the names, picked off the async threads (each looks at the disk)
+        let asked: Vec<(PathBuf, u64)> = order
+            .iter()
+            .map(|(parts, f)| (join(&top, parts), f.manifest.size))
+            .collect();
+        let taken = Arc::new(Mutex::new(Taken::default()));
+        let picked = {
+            let taken = taken.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut taken = lock(&taken);
+                asked
+                    .into_iter()
+                    .map(|(wanted, size)| pick_local(&wanted, size, &mut taken))
+                    .collect::<Vec<_>>()
+            })
+            .await
+        };
+        let picked = match picked {
+            Ok(p) => p,
+            Err(e) => return self.give_up(format!("Couldn't pick the local names: {e}")).await,
+        };
         let mut items = Vec::new();
         let mut queue = VecDeque::new();
         let mut bytes_total = 0;
-        for (i, (parts, f)) in order.into_iter().enumerate() {
+        for (i, ((parts, f), picked)) in order.into_iter().zip(picked).enumerate() {
             let size = f.manifest.size;
             let wanted = join(&top, parts);
-            let state = match pick_local(&wanted, size, &mut taken) {
+            let state = match picked {
                 Ok(local) => {
+                    // its `.dvpart` is this batch's now (an older stopped one leaves it be)
+                    self.hold_part(part_path(&local.path));
                     bytes_total += size;
                     queue.push_back(DownFile {
                         item: i,
@@ -1118,7 +1322,7 @@ impl Run {
             access: a,
             engine,
             queue: Mutex::new(queue),
-            taken: Mutex::new(taken),
+            taken,
         });
         let mut set = JoinSet::new();
         for _ in 0..files_at_once(req.files_at_once) {
@@ -1147,6 +1351,38 @@ pub fn part_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(PART_SUFFIX);
     dest.with_file_name(name)
+}
+
+/// Moves the whole file `part` to `dest`, never over a file that is there.
+/// False: something has that name. Blocking.
+fn move_without_replacing(part: &Path, dest: &Path) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(std::iter::once(0)).collect() };
+        let (from, to) = (wide(&tree::long_path(part)), wide(&tree::long_path(dest)));
+        // no MOVEFILE_REPLACE_EXISTING: a file (or folder) there makes it fail
+        // SAFETY: both are NUL-terminated UTF-16 strings that live past the call
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+            return Ok(true);
+        }
+        let e = std::io::Error::last_os_error();
+        // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS, ERROR_ACCESS_DENIED (a folder there)
+        match e.raw_os_error() {
+            Some(80 | 183) => Ok(false),
+            Some(5) if std::fs::symlink_metadata(tree::long_path(dest)).is_ok() => Ok(false),
+            _ => Err(e),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match std::fs::hard_link(part, dest) {
+            Ok(()) => std::fs::remove_file(part).map(|()| true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 /// The local names (and temp files) a download batch has handed out, as
@@ -1283,26 +1519,34 @@ async fn read_job(jobs_dir: &Path, file_id: &str) -> Option<UploadJob> {
     serde_json::from_str(&text).ok()
 }
 
-/// Throws a half-sent file away: its progress file goes, and its pieces leave
-/// Discord through `hook`; what can't go now is handed to the host's delete
-/// list of the sign-in in `a`.
+/// Throws a half-sent file away. Its messages first go on the host's saved
+/// delete list (of the sign-in in `a`), then its progress file goes, then the
+/// messages leave Discord through `hook`; the list is told which went, and
+/// keeps the rest for later. A crash anywhere in between loses none of them.
 async fn throw_away(host: &dyn Host, a: &Access, hook: Option<&WebhookUrl>, job: &UploadJob) {
+    let Some(pending) = pending_delete(job) else {
+        upload::forget_job(&a.jobs_dir, &job.file_id).await;
+        return;
+    };
+    let listed = host.list_deletes(a, pending.clone()).await;
     upload::forget_job(&a.jobs_dir, &job.file_id).await;
-    let Some(mut pending) = pending_delete(job) else { return };
-    let mut left = Vec::new();
-    for id in std::mem::take(&mut pending.message_ids) {
-        let gone = match hook {
-            Some(h) => a.hooks.delete_message(h, &id).await.is_ok(),
+    let mut gone = Vec::new();
+    for id in &pending.message_ids {
+        let ok = match hook {
+            Some(h) => a.hooks.delete_message(h, id).await.is_ok(),
             None => false,
         };
-        if !gone {
-            left.push(id);
+        if ok {
+            gone.push(id.clone());
         }
     }
-    if !left.is_empty() {
-        pending.total = left.len();
-        pending.message_ids = left;
-        host.leftovers(a, pending).await;
+    let left = pending.message_ids.len() - gone.len();
+    if listed {
+        if !gone.is_empty() {
+            host.deleted(a, &job.file_id, gone).await;
+        }
+    } else if left > 0 {
+        tracing::warn!("{left} pieces of {} stay in Discord", job.file_id);
     }
 }
 
@@ -1501,8 +1745,8 @@ struct Downloads {
     access: Access,
     engine: DownloadEngine,
     queue: Mutex<VecDeque<DownFile>>,
-    /// The local names this batch handed out.
-    taken: Mutex<Taken>,
+    /// The local names this batch handed out (locked off the async threads).
+    taken: Arc<Mutex<Taken>>,
 }
 
 /// Links from the server for pieces this account's vaults didn't post. Signed
@@ -1546,6 +1790,18 @@ impl Downloads {
         }
     }
 
+    /// Another local name for `f` (its name is taken after all): the next
+    /// free `(n)`, its `.dvpart` this batch's. Returns the name it had.
+    async fn pick_again(&self, f: &mut DownFile) -> Result<PathBuf, String> {
+        let (taken, wanted, size) = (self.taken.clone(), f.wanted.clone(), f.file.manifest.size);
+        let local = tokio::task::spawn_blocking(move || pick_local(&wanted, size, &mut lock(&taken)))
+            .await
+            .map_err(|e| e.to_string())??;
+        self.run.hold_part(part_path(&local.path));
+        f.check = local.same_size;
+        Ok(std::mem::replace(&mut f.dest, local.path))
+    }
+
     async fn one(&self, mut f: DownFile) {
         let (run, a) = (&self.run, &self.access);
         run.set_item(f.item, ItemState::Running);
@@ -1557,6 +1813,7 @@ impl Downloads {
                 .await
                 .unwrap_or(false);
             if same {
+                run.drop_part(&part_path(&f.dest));
                 {
                     let mut row = lock(&run.batch.row);
                     row.bytes_total = row.bytes_total.saturating_sub(f.file.manifest.size);
@@ -1568,11 +1825,9 @@ impl Downloads {
                     },
                 );
             }
-            let next = pick_local(&f.wanted, f.file.manifest.size, &mut lock(&self.taken));
-            match next {
-                Ok(local) => {
-                    f.dest = local.path;
-                    f.check = local.same_size;
+            match self.pick_again(&mut f).await {
+                Ok(old) => {
+                    run.drop_part(&part_path(&old));
                 }
                 Err(m) => return run.fail(f.item, m),
             }
@@ -1590,30 +1845,56 @@ impl Downloads {
                 batch: run.batch.clone(),
             }),
         };
+        // this batch holds it (see `Run::hold_part`): a cancel removes it,
+        // unless a newer batch picked it to carry on
         let part = part_path(&f.dest);
         let progress = |p: vault_core::download::Progress| run.progress(f.item, p.bytes_done);
         let result = self
             .engine
-            .run_via(&f.file.manifest, links, &f.dest, &part, &run.batch.pause, &progress)
+            .fetch(&f.file.manifest, links, &part, &run.batch.pause, &progress)
             .await;
         match result {
-            Ok(_) => run.set_item(f.item, ItemState::Done),
+            Ok(()) => {
+                // whole: it takes its name, but never over a file that came
+                // there meanwhile (that one stays; this one goes beside it)
+                loop {
+                    let (from, to) = (part.clone(), f.dest.clone());
+                    let moved = tokio::task::spawn_blocking(move || move_without_replacing(&from, &to))
+                        .await
+                        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+                    match moved {
+                        Ok(true) => break,
+                        Ok(false) => match self.pick_again(&mut f).await {
+                            // the temp file keeps its name till it moves
+                            Ok(old) if part_path(&old) != part => {
+                                run.drop_part(&part_path(&old));
+                            }
+                            Ok(_) => {}
+                            Err(m) => return run.fail(f.item, m),
+                        },
+                        Err(e) => {
+                            return run.fail(f.item, format!("Couldn't name it {}: {e}", tree::shown(&f.dest)));
+                        }
+                    }
+                }
+                run.drop_part(&part);
+                run.drop_part(&part_path(&f.dest));
+                run.set_item(f.item, ItemState::Done)
+            }
             Err(_) if run.batch.cancelled() => {
-                let _ = tokio::fs::remove_file(&part).await;
+                if run.drop_part(&part) {
+                    let _ = tokio::fs::remove_file(&part).await;
+                }
                 run.set_item(f.item, ItemState::Cancelled);
             }
             // stopped; or signed out or out of the drive, which the batch says, once
             Err(e)
                 if e == DownloadError::Paused || (run.batch.halted() && matches!(e, DownloadError::NoLink { .. })) =>
             {
-                lock(&run.batch.parts).push(part);
                 run.set_item(f.item, ItemState::Stopped);
             }
             // the checked pieces stay in `.dvpart`: the next run carries on
-            Err(e) => {
-                lock(&run.batch.parts).push(part);
-                run.fail(f.item, format!("{e}"));
-            }
+            Err(e) => run.fail(f.item, format!("{e}")),
         }
     }
 }
@@ -1739,6 +2020,10 @@ mod tests {
         assert_eq!(ntfs_fold("Act ς σ"), ntfs_fold("ACT Σ Σ"));
         // one for one only: ß stays, it doesn't become SS
         assert_ne!(ntfs_fold("straße"), ntfs_fold("STRASSE"));
+        // by the simple upper case: a letter with iota below is its capital
+        assert_eq!(ntfs_fold("\u{1F80}"), ntfs_fold("\u{1F88}"));
+        assert_eq!(ntfs_fold("\u{1FB3}"), "\u{1FBC}");
+        assert_eq!(ntfs_fold("\u{1FB6}"), "\u{1FB6}");
         assert_eq!(
             local_key(Path::new(r"\\?\C:\A\b.txt")),
             local_key(Path::new("c:/a/B.TXT"))
