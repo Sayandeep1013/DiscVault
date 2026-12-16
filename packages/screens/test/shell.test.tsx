@@ -16,7 +16,7 @@ describe("the top bar (phones and desktops alike)", () => {
     // "Connected" isn't news: the status shows only when something is wrong.
     expect(screen.queryByText("Connected")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /account, theme and settings/ }));
+    await user.click(screen.getByRole("button", { name: /: account$/ }));
     const menu = await screen.findByRole("menu");
     for (const name of ["Light", "Dark", "System"]) expect(within(menu).getByRole("menuitemcheckbox", { name })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitemcheckbox", { name: "Light" })).toHaveAttribute("aria-checked", "true");
@@ -30,7 +30,7 @@ describe("the top bar (phones and desktops alike)", () => {
     const user = userEvent.setup();
     const { container } = renderDrive();
     await findList("Files in Session 1");
-    await user.click(screen.getByRole("button", { name: /account, theme and settings/ }));
+    await user.click(screen.getByRole("button", { name: /: account$/ }));
     await user.click(await screen.findByRole("menuitemcheckbox", { name: "Dark" }));
     await waitFor(() => expect(container.querySelector('[data-theme="dark"]')).not.toBeNull());
   });

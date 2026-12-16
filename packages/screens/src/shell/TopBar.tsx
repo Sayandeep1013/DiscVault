@@ -75,7 +75,7 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
       <MenuButton
         iconOnly
         icon={<Avatar name={me?.name ?? "?"} size={30} src={me?.avatarUrl ?? undefined} decorative />}
-        label={me ? `${me.name}: account, theme and settings` : "Account"}
+        label={me ? `${me.name}: account` : "Account"}
         items={account}
         placement="bottom-end"
         className="dv-app__me"
