@@ -36,10 +36,18 @@ pub fn account_target(profile: Option<&str>, user_id: &str) -> String {
 /// never touch the real Credential Manager. A sign-in is a secret: nothing
 /// here logs or prints one.
 pub trait CredentialStore: Send + Sync {
-    fn read(&self, target: &str) -> Option<String>;
+    /// The secret saved under `target`. `Ok(None)` only when nothing is saved
+    /// there; any other failure is an error, never "signed out".
+    fn lookup(&self, target: &str) -> Result<Option<String>, String>;
+    /// The secret saved under `target`, when it could be read.
+    fn read(&self, target: &str) -> Option<String> {
+        self.lookup(target).ok().flatten()
+    }
     fn write(&self, target: &str, secret: &str) -> Result<(), String>;
     /// Nothing saved under `target` is fine too.
     fn delete(&self, target: &str);
+    /// The targets saved whose names start with `prefix` (never the secrets).
+    fn targets_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String>;
 }
 
 /// Windows Credential Manager: generic credentials for this Windows user,
@@ -49,7 +57,11 @@ pub struct SystemCredentials;
 
 /// Saved sign-ins in memory, for tests.
 #[derive(Default)]
-pub struct MemoryCredentials(std::sync::Mutex<std::collections::HashMap<String, String>>);
+pub struct MemoryCredentials {
+    saved: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Reads fail, as Credential Manager can for a moment.
+    failing: std::sync::atomic::AtomicBool,
+}
 
 /// The targets only: a sign-in never shows up in a log or a failed test's output.
 impl std::fmt::Debug for MemoryCredentials {
@@ -62,7 +74,20 @@ impl std::fmt::Debug for MemoryCredentials {
 
 impl MemoryCredentials {
     fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, String>> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.saved.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// From now on every read fails (`on`), or works again.
+    pub fn fail_reads(&self, on: bool) {
+        self.failing.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("Windows couldn't read the saved sign-in (a test's failure)".into())
+        } else {
+            Ok(())
+        }
     }
 
     /// The targets saved, sorted (never the secrets).
@@ -74,8 +99,9 @@ impl MemoryCredentials {
 }
 
 impl CredentialStore for MemoryCredentials {
-    fn read(&self, target: &str) -> Option<String> {
-        self.map().get(target).cloned()
+    fn lookup(&self, target: &str) -> Result<Option<String>, String> {
+        self.check()?;
+        Ok(self.map().get(target).cloned())
     }
 
     fn write(&self, target: &str, secret: &str) -> Result<(), String> {
@@ -85,6 +111,11 @@ impl CredentialStore for MemoryCredentials {
 
     fn delete(&self, target: &str) {
         self.map().remove(target);
+    }
+
+    fn targets_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
+        self.check()?;
+        Ok(self.targets().into_iter().filter(|t| t.starts_with(prefix)).collect())
     }
 }
 
@@ -117,6 +148,11 @@ impl SessionSlot {
 
     pub fn read(&self) -> Option<String> {
         self.store.read(&self.target)
+    }
+
+    /// As [`read`](Self::read), but a failed read is an error, not "none".
+    pub fn lookup(&self) -> Result<Option<String>, String> {
+        self.store.lookup(&self.target)
     }
 
     pub fn save(&self, token: &str) -> Result<(), String> {
@@ -159,32 +195,84 @@ fn wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
+/// A failed Credential Manager call, from the thread's last error.
+#[cfg(windows)]
+fn last_cred_error(what: &str) -> (bool, String) {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    // SAFETY: reads this thread's last error, set by the call just before.
+    let code = unsafe { GetLastError() };
+    let message = std::io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(i32::MAX));
+    (code == ERROR_NOT_FOUND, format!("Windows couldn't {what} ({message})"))
+}
+
 #[cfg(windows)]
 impl CredentialStore for SystemCredentials {
-    fn read(&self, target: &str) -> Option<String> {
+    fn lookup(&self, target: &str) -> Result<Option<String>, String> {
         use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
         let target = wide(target);
         let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
         // SAFETY: `target` is NUL-terminated and outlives the call. On success CredReadW
         // points `cred` at one CREDENTIALW it allocated; it is freed below with CredFree.
         let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &raw mut cred) };
-        if ok == 0 || cred.is_null() {
-            return None;
+        if ok == 0 {
+            // only "there is none" means signed out; anything else can't say
+            let (none, error) = last_cred_error("read the saved sign-in");
+            return if none { Ok(None) } else { Err(error) };
+        }
+        if cred.is_null() {
+            return Err("Windows couldn't read the saved sign-in".into());
         }
         // SAFETY: `cred` stays valid until CredFree, and its blob holds
         // CredentialBlobSize bytes (or is null when empty).
         let token = unsafe {
             let c = &*cred;
             if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
-                None
+                Ok(None)
             } else {
                 let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-                String::from_utf8(bytes.to_vec()).ok()
+                String::from_utf8(bytes.to_vec())
+                    .map(Some)
+                    .map_err(|_| "The saved sign-in isn't one DiscVault wrote".to_owned())
             }
         };
         // SAFETY: `cred` came from CredReadW and is freed exactly once; nothing borrows it any more.
         unsafe { CredFree(cred.cast_const().cast()) };
         token
+    }
+
+    fn targets_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Security::Credentials::{CredEnumerateW, CredFree, CREDENTIALW};
+        let filter = wide(&format!("{prefix}*"));
+        let mut count: u32 = 0;
+        let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `filter` is NUL-terminated and outlives the call. On success CredEnumerateW
+        // points `list` at `count` credential pointers in one block, freed below with CredFree.
+        let ok = unsafe { CredEnumerateW(filter.as_ptr(), 0, &raw mut count, &raw mut list) };
+        if ok == 0 {
+            let (none, error) = last_cred_error("list the saved sign-ins");
+            return if none { Ok(Vec::new()) } else { Err(error) };
+        }
+        let mut names = Vec::new();
+        if !list.is_null() {
+            // SAFETY: `list` holds `count` pointers to CREDENTIALW, each TargetName a
+            // NUL-terminated wide string, all valid until the one CredFree below.
+            unsafe {
+                for i in 0..count as usize {
+                    let c = *list.add(i);
+                    if c.is_null() || (*c).TargetName.is_null() {
+                        continue;
+                    }
+                    let name = (*c).TargetName;
+                    let mut len = 0;
+                    while *name.add(len) != 0 {
+                        len += 1;
+                    }
+                    names.push(String::from_utf16_lossy(std::slice::from_raw_parts(name, len)));
+                }
+                CredFree(list.cast_const().cast());
+            }
+        }
+        Ok(names.into_iter().filter(|t| t.starts_with(prefix)).collect())
     }
 
     fn write(&self, target: &str, secret: &str) -> Result<(), String> {
@@ -328,8 +416,12 @@ static SAVED: std::sync::LazyLock<MemoryCredentials> = std::sync::LazyLock::new(
 
 #[cfg(not(windows))]
 impl CredentialStore for SystemCredentials {
-    fn read(&self, target: &str) -> Option<String> {
-        SAVED.read(target)
+    fn lookup(&self, target: &str) -> Result<Option<String>, String> {
+        SAVED.lookup(target)
+    }
+
+    fn targets_with_prefix(&self, prefix: &str) -> Result<Vec<String>, String> {
+        SAVED.targets_with_prefix(prefix)
     }
 
     fn write(&self, target: &str, secret: &str) -> Result<(), String> {

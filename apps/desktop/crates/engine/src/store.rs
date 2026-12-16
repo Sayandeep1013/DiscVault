@@ -139,15 +139,37 @@ pub fn save_downloads(dir: &Path, list: &[SavedDownload]) -> Result<(), String> 
     write_whole(&downloads_file(dir), &text)
 }
 
-/// Writes a temporary file and renames it over the old one, so a crash never
-/// leaves half a file.
+/// Tries before a file another program holds can't be replaced.
+const RENAME_TRIES: u32 = 5;
+
+/// Writes a temporary file, flushes it to disk, and renames it over the old
+/// one, so a crash or power cut never leaves half a file. A backup, sync or
+/// indexing tool that has the old one open for a moment is waited for.
 pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    {
+        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                tries += 1;
+                if tries >= RENAME_TRIES {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -155,11 +177,36 @@ mod tests {
     use super::*;
     use crate::model::Skin;
 
+    /// Another program has the old file open without delete sharing (a
+    /// backup or indexing tool): the replace waits for it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_still_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "old").unwrap();
+        const FILE_SHARE_READ: u32 = 1;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            drop(held);
+        });
+        write_whole(&path, "new").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new");
+    }
+
     #[test]
     fn a_blank_data_dir_counts_as_unset() {
         assert_eq!(data_dir_from(None), None);
         assert_eq!(data_dir_from(Some("".into())), None);
         assert_eq!(data_dir_from(Some("  ".into())), None);
+        assert_eq!(data_dir_from(Some(" \t\r\n".into())), None);
         assert_eq!(
             data_dir_from(Some("D:\\x\\DiscVault".into())),
             Some(PathBuf::from("D:\\x\\DiscVault"))

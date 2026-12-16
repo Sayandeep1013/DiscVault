@@ -136,16 +136,18 @@ impl AccountIndex {
     }
 
     /// The active account stays unless it is no longer listed, or it is
-    /// signed out while another account is signed in: then the first
-    /// signed-in account is shown (else the first, or none).
-    fn settle_active(&mut self, signed_in: impl Fn(&AccountRecord) -> bool) {
-        if self.active().is_some_and(&signed_in) {
+    /// known to be signed out while another is known to be signed in: then
+    /// the first signed-in account is shown (else the first, or none).
+    /// `signed_in`: `None` when its sign-in couldn't be read, which never
+    /// counts as signed out.
+    fn settle_active(&mut self, signed_in: impl Fn(&AccountRecord) -> Option<bool>) {
+        if self.active().is_some_and(|a| signed_in(a) != Some(false)) {
             return;
         }
         let next = self
             .accounts
             .iter()
-            .find(|a| signed_in(a))
+            .find(|a| signed_in(a) == Some(true))
             .or_else(|| self.active())
             .or_else(|| self.accounts.first())
             .map(|a| a.id.clone());
@@ -336,8 +338,16 @@ impl AccountStore {
     }
 
     /// Whether the account has a saved sign-in (one the server ended is gone).
+    /// False too when it couldn't be read: for showing, not for deciding.
     pub fn signed_in(&self, rec: &AccountRecord) -> bool {
         self.creds.read(&rec.target).is_some()
+    }
+
+    /// Whether the account has a saved sign-in; `None` when Credential
+    /// Manager couldn't say. Only `Some(false)` means signed out: nothing is
+    /// replaced, swept or switched away from on a failed read.
+    pub fn sign_in_known(&self, rec: &AccountRecord) -> Option<bool> {
+        self.creds.lookup(&rec.target).ok().map(|t| t.is_some())
     }
 
     /// `accounts.json` as saved; empty when there is none yet. An error when
@@ -404,7 +414,7 @@ impl AccountStore {
     ///   list starts again from the backup (or afresh), but isn't swept.
     fn read_at_launch(&self) -> AccountIndex {
         let file = self.index_file();
-        let (index, state) = match read_list(&file) {
+        let (mut index, state) = match read_list(&file) {
             Read::List(index) => (index, ListState::Clean),
             Read::Missing => match self.backup() {
                 Some(index) => (
@@ -449,6 +459,7 @@ impl AccountStore {
         };
         if let ListState::Recovered(why) | ListState::Held(why) = &state {
             tracing::warn!("{why}");
+            self.rebuild(&mut index);
         }
         let restored = matches!(state, ListState::Recovered(_));
         self.set_state(state);
@@ -456,6 +467,40 @@ impl AccountStore {
             self.save_or_warn(&index);
         }
         index
+    }
+
+    /// A list taken from its backup (or started afresh) lacks the accounts
+    /// added since: each added account's credential (`DiscVault/account/<id>`)
+    /// brings its entry back, with its usual folder. Its name comes when the
+    /// server says who it is.
+    fn rebuild(&self, index: &mut AccountIndex) {
+        let prefix = platform::account_target(self.profile(), "");
+        let targets = match self.creds.targets_with_prefix(&prefix) {
+            Ok(targets) => targets,
+            Err(e) => {
+                tracing::warn!("couldn't list the saved sign-ins: {e}");
+                return;
+            }
+        };
+        for target in targets {
+            let Some(id) = target.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !valid_id(id) || index.accounts.iter().any(|a| a.id == id || a.target == target) {
+                continue;
+            }
+            tracing::warn!("account {id} brought back from its saved sign-in");
+            let now = now_secs();
+            index.accounts.push(AccountRecord {
+                id: id.to_owned(),
+                name: String::new(),
+                avatar: None,
+                target: target.clone(),
+                folder: self.folder_for(id),
+                added_at: now,
+                last_used: now,
+            });
+        }
     }
 
     /// The accounts at launch. The first time, the 0.1.x sign-in becomes the
@@ -484,12 +529,12 @@ impl AccountStore {
             if index.migrated_from.is_none() {
                 index.migrated_from = Some(MIGRATED_FROM.to_owned());
             }
-            index.settle_active(|r| self.signed_in(r));
+            index.settle_active(|r| self.sign_in_known(r));
             self.save_or_warn(&index);
             return index;
         }
         let before = index.active.clone();
-        index.settle_active(|r| self.signed_in(r));
+        index.settle_active(|r| self.sign_in_known(r));
         if index.active != before {
             self.save_or_warn(&index);
         }
@@ -516,7 +561,7 @@ impl AccountStore {
         let ghost = index
             .accounts
             .iter()
-            .find(|a| !a.confirmed() && !self.signed_in(a))
+            .find(|a| !a.confirmed() && self.sign_in_known(a) == Some(false))
             .cloned();
         let rec = match (&known, &ghost) {
             (Some(known), _) => AccountRecord {
@@ -544,8 +589,9 @@ impl AccountStore {
         };
         let show_it = index
             .active()
-            .is_none_or(|a| !self.signed_in(a) || ghost.as_ref().is_some_and(|g| g.id == a.id));
-        let had_credential = self.creds.read(&rec.target).is_some();
+            .is_none_or(|a| self.sign_in_known(a) == Some(false) || ghost.as_ref().is_some_and(|g| g.id == a.id));
+        // can't tell: as if it was, so a failed save never deletes one
+        let had_credential = !matches!(self.creds.lookup(&rec.target), Ok(None));
         self.creds.write(&rec.target, token)?;
         let mut next = index.clone();
         match (&known, &ghost) {
@@ -567,7 +613,7 @@ impl AccountStore {
         if show_it {
             next.active = Some(rec.id.clone());
         }
-        next.settle_active(|r| self.signed_in(r));
+        next.settle_active(|r| self.sign_in_known(r));
         if let Err(e) = self.save(&next) {
             // not listed, so not kept: a credential that wasn't there goes again
             if !had_credential {
@@ -619,7 +665,7 @@ impl AccountStore {
         if renamed(&index.active) {
             index.active = Some(who.id.clone());
         }
-        index.settle_active(|r| self.signed_in(r));
+        index.settle_active(|r| self.sign_in_known(r));
         if changed {
             self.save_or_warn(index);
         }
@@ -645,7 +691,7 @@ impl AccountStore {
         let i = index.accounts.iter().position(|a| a.id == id)?;
         let rec = index.accounts.remove(i);
         self.discard(&rec);
-        index.settle_active(|r| self.signed_in(r));
+        index.settle_active(|r| self.sign_in_known(r));
         self.save_or_warn(index);
         Some(rec)
     }
@@ -683,8 +729,14 @@ impl AccountStore {
             let Some(id) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let signed_in = || self.creds.read(&platform::account_target(self.profile(), id)).is_some();
-            if valid_id(id) && !signed_in() {
+            // its sign-in known to be gone: a failed read keeps the folder
+            let gone = || {
+                matches!(
+                    self.creds.lookup(&platform::account_target(self.profile(), id)),
+                    Ok(None)
+                )
+            };
+            if valid_id(id) && gone() {
                 let _ = std::fs::remove_dir_all(&path);
             }
         }
@@ -1155,6 +1207,57 @@ mod tests {
         s.add(&mut index, &who("333", "third"), "token-c").unwrap();
         assert_eq!(index.active.as_deref(), Some("333"));
         assert_eq!(index.accounts.len(), 3, "a confirmed account stays listed");
+    }
+
+    #[test]
+    fn a_sign_in_that_cant_be_read_is_never_taken_for_signed_out() {
+        // first launch of 0.2: the 0.1.x account isn't confirmed yet (the
+        // server is waking) and Credential Manager fails a read meanwhile
+        let pc = Pc::new();
+        pc.as_0_1_x_left_it(None);
+        let s = pc.store(None);
+        let mut index = s.open();
+        let stray = pc.data.path().join("accounts").join("999");
+        std::fs::create_dir_all(&stray).unwrap();
+        pc.creds.fail_reads(true);
+        let b = s.add(&mut index, &who("222", "saiyaan1013"), "token-b").unwrap();
+        assert_eq!(b.target, "DiscVault/account/222", "not the 0.1.x sign-in's place");
+        assert_eq!(index.accounts.len(), 2);
+        assert_eq!(
+            index.active.as_deref(),
+            Some(UNCONFIRMED),
+            "not switched away on a failed read"
+        );
+        let index = s.open();
+        assert_eq!(index.active.as_deref(), Some(UNCONFIRMED));
+        s.sweep(&index);
+        assert!(stray.exists(), "not swept on a failed read");
+        pc.creds.fail_reads(false);
+        assert_eq!(pc.creds.read("DiscVault/session").as_deref(), Some("legacy-token"));
+        assert_eq!(index.accounts[0].target, "DiscVault/session");
+        // once reads work, a real orphan goes
+        s.sweep(&index);
+        assert!(!stray.exists());
+    }
+
+    #[test]
+    fn a_list_from_its_backup_gets_back_the_accounts_added_since() {
+        let pc = Pc::new();
+        let (_, before) = two_accounts(&pc);
+        // the last save added a third account; the backup is the list before it
+        let s = pc.store(None);
+        let mut index = s.open();
+        s.add(&mut index, &who("333", "third"), "token-c").unwrap();
+        std::fs::write(pc.data.path().join("accounts.json"), "not json").unwrap();
+
+        let s = pc.store(None);
+        let index = s.open();
+        assert_eq!(index.accounts[..2], before.accounts[..]);
+        let third = index.get("333").expect("brought back from its credential");
+        assert_eq!(third.target, "DiscVault/account/333");
+        assert_eq!(s.dir_of(third), pc.data.path().join("accounts").join("333"));
+        assert_eq!(s.slot(third).read().as_deref(), Some("token-c"));
+        assert_eq!(s.load().unwrap(), index, "and saved");
     }
 
     #[test]
