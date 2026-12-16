@@ -14,6 +14,7 @@ import {
   type DriveFile,
   type DriveFolder,
   type DriveId,
+  type FileStream,
   type FolderRef,
   type Invite,
   type InvitePreview,
@@ -32,7 +33,7 @@ import {
   type UpdateStatus,
   type UserId,
 } from "../types";
-import { type Fixture, emptyFixture, piecesOf, PIECE_BYTES, seriesFixture } from "./fixture";
+import { type Fixture, emptyFixture, fakeContent, piecesOf, PIECE_BYTES, seriesFixture } from "./fixture";
 import { FakeStore, MESSAGES } from "./store";
 
 export interface FakeBackendOptions {
@@ -536,6 +537,46 @@ export class FakeBackend implements DriveBackend {
     });
   }
 
+  openFile(ref: ItemRef, signal?: AbortSignal): Promise<FileStream> {
+    return this.call("openFile", () => {
+      const f = ref.kind === "file" ? this.store.file(ref.id) : undefined;
+      if (!f) throw new DriveError(MESSAGES.fileNotFound, 404);
+      if (signal?.aborted) throw abortError();
+      this.store.noteOpened(f.id);
+      const bytes = fakeContent(f);
+      const CHUNK = 1024;
+      let at = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull: async (c) => {
+          await sleep(this.msPerPiece > 0 ? Math.min(this.msPerPiece, 200) : 0);
+          if (signal?.aborted) {
+            c.error(abortError());
+            return;
+          }
+          if (at >= bytes.length) {
+            c.close();
+            return;
+          }
+          c.enqueue(bytes.slice(at, at + CHUNK));
+          at += CHUNK;
+        },
+      }, { highWaterMark: 0 });
+      return { stream, size: bytes.length };
+    });
+  }
+
+  filesIn(at: FolderRef): Promise<DriveFile[]> {
+    return this.call("filesIn", () => {
+      const live = this.store.liveFolders(at.driveId);
+      if (at.folderId && !live.some((f) => f.id === at.folderId)) throw new DriveError(MESSAGES.folderNotFound, 404);
+      const inside = new Set(live.filter((f) => !at.folderId || this.inFolder(f.id, at.folderId)).map((f) => f.id));
+      return this.store.files
+        .filter((f) => !f.trashedAt && f.driveId === at.driveId && (at.folderId ? f.folderId != null && inside.has(f.folderId) : true))
+        .map((f) => this.store.file(f.id))
+        .filter((f): f is DriveFile => !!f);
+    });
+  }
+
   private inFolder(folderId: string, root: string): boolean {
     const byId = new Map(this.store.folders.map((f) => [f.id, f]));
     for (let cur = byId.get(folderId); cur; cur = cur.parentId ? byId.get(cur.parentId) : undefined) {
@@ -647,6 +688,10 @@ export class FakeBackend implements DriveBackend {
       this.listeners.delete(listener);
     };
   }
+}
+
+function abortError(): Error {
+  return typeof DOMException === "function" ? new DOMException("The download was stopped", "AbortError") : Object.assign(new Error("The download was stopped"), { name: "AbortError" });
 }
 
 /** The words for a file over the drive's web limit. */

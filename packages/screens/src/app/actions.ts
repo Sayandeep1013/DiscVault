@@ -53,6 +53,12 @@ export function useActions() {
       },
       async download(items: DriveItem[]) {
         if (!items.length) return;
+        // The website saves one folder at a time, through the browser (FolderDownloadDialog).
+        const only = items.length === 1 ? items[0] : undefined;
+        if (only?.kind === "folder" && !backend.capabilities.folderDownload) {
+          ctx.openDialog({ kind: "folderDownload", folder: only });
+          return;
+        }
         try {
           await backend.download(items.map(refOf));
           toast.show({

@@ -14,4 +14,5 @@ export { WebBackend, type WebBackendOptions } from "./web/WebBackend";
 export { OTHER_DRIVE, WEBHOOK_UPLOAD_LIMIT } from "./web/convert";
 export { PIECE_SIZE } from "./web/upload";
 export { DESKTOP_SETTINGS, FakeBackend, type FakeBackendOptions } from "./fake/FakeBackend";
+export { fakeContent } from "./fake/fixture";
 export { DRIVE_IDS, FIXTURE_NOW, FIXTURE_USERS, emptyFixture, seriesFixture, type Fixture, type OtherAccount } from "./fake/fixture";

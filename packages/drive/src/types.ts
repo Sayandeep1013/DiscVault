@@ -228,6 +228,13 @@ export interface UploadItem {
   source: UploadSource;
 }
 
+/** One file's bytes as they arrive (openFile), for writing straight to disk. */
+export interface FileStream {
+  stream: ReadableStream<Uint8Array>;
+  /** Bytes to expect, when known. */
+  size: number | null;
+}
+
 export type TransferStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
 export interface Transfer {

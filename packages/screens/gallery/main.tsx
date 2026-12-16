@@ -1,7 +1,7 @@
 import "@discvault/ui/styles.css";
 import "../src/screens.css";
 import "./gallery.css";
-import { DRIVE_IDS, type DriveBackend, FakeBackend, type FakeBackendOptions, FIXTURE_NOW } from "@discvault/drive";
+import { DRIVE_IDS, type DriveBackend, DriveError, FakeBackend, type FakeBackendOptions, FIXTURE_NOW } from "@discvault/drive";
 import type { Theme } from "@discvault/ui";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -64,6 +64,50 @@ const key = (k: string, opts: KeyboardEventInit = {}) =>
 
 const series = (...path: string[]): Route => ({ view: "drive", driveId: V, path });
 const settings = (section?: string): Route => (section ? { view: "settings", section } : { view: "settings" });
+
+/** A folder on "disk" for the folder download scenes: the browser's picker, stubbed, keeps it in memory. */
+class GalleryDir {
+  private kids = new Map<string, GalleryDir | GalleryFile>();
+  async getDirectoryHandle(name: string, opts?: { create?: boolean }) {
+    const d = this.kids.get(name);
+    if (d instanceof GalleryDir) return d;
+    if (d) throw new DOMException(`${name} is a file`, "TypeMismatchError");
+    if (!opts?.create) throw new DOMException(`${name} isn't there`, "NotFoundError");
+    const n = new GalleryDir();
+    this.kids.set(name, n);
+    return n;
+  }
+  async getFileHandle(name: string, opts?: { create?: boolean }) {
+    const f = this.kids.get(name);
+    if (f instanceof GalleryFile) return f;
+    if (f) throw new DOMException(`${name} is a folder`, "TypeMismatchError");
+    if (!opts?.create) throw new DOMException(`${name} isn't there`, "NotFoundError");
+    const n = new GalleryFile();
+    this.kids.set(name, n);
+    return n;
+  }
+  async removeEntry(name: string) {
+    this.kids.delete(name);
+  }
+}
+class GalleryFile {
+  async createWritable() {
+    return new WritableStream<Uint8Array>();
+  }
+}
+/** The browser's folder picker: answered at once with GalleryDir, or missing (Firefox, Safari). */
+function stubPicker(has: boolean) {
+  Object.defineProperty(window, "showDirectoryPicker", { configurable: true, writable: true, value: has ? async () => new GalleryDir() : undefined });
+}
+/** Right-click a row by its name, then Download. */
+async function downloadRow(name: string) {
+  const row = [...document.querySelectorAll<HTMLElement>('[role="row"]')].find((r) => r.textContent?.includes(name));
+  const r = row?.getBoundingClientRect();
+  row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: (r?.left ?? 0) + 180, clientY: (r?.top ?? 0) + 20 }));
+  await wait(300);
+  click('[role="menuitem"]', /^Download/);
+  await wait(700);
+}
 
 const SCENES: SceneDef[] = [
   { id: "drive-session", title: "Drive: Session 1, two acts selected, details", route: series("The Series", "Book 1", "Session 1"), scene: { selected: ["file:vv_b1s1a3", "file:vv_b1s1a4"], panel: "details" } },
@@ -180,6 +224,64 @@ const SCENES: SceneDef[] = [
     },
   },
   { id: "accounts-add", title: "Desktop with one account: Add another account", route: series(), backend: { capabilities: { multiAccount: true } } },
+  {
+    id: "folder-download",
+    title: "Website: download a whole folder, the first step",
+    route: series("The Series"),
+    web: true,
+    setup: async () => stubPicker(true),
+    poke: () => downloadRow("Book 1"),
+  },
+  {
+    id: "folder-download-progress",
+    title: "Website: a folder downloading into the folder you picked",
+    route: series("The Series"),
+    web: true,
+    backend: { uploadMsPerPiece: 120 },
+    setup: async () => stubPicker(true),
+    poke: async () => {
+      await downloadRow("Book 1");
+      click("button", /^Choose a folder/);
+      await wait(2200);
+    },
+  },
+  {
+    id: "folder-download-done",
+    title: "Website: the folder is saved",
+    route: series("The Series", "Book 1"),
+    web: true,
+    setup: async () => stubPicker(true),
+    poke: async () => {
+      await downloadRow("Session 2");
+      click("button", /^Choose a folder/);
+      await wait(1200);
+    },
+  },
+  {
+    id: "folder-download-failed",
+    title: "Website: saved, but two files didn't come (Try again)",
+    route: series("The Series", "Book 1"),
+    web: true,
+    setup: async (b) => {
+      stubPicker(true);
+      const open = b.openFile.bind(b);
+      b.openFile = (ref, signal) =>
+        ref.id === "vv_b1s3a4" || ref.id === "vv_b1s3a7" ? Promise.reject(new DriveError("Discord didn't send one of its pieces. Try again in a minute.", 502)) : open(ref, signal);
+    },
+    poke: async () => {
+      await downloadRow("Session 3");
+      click("button", /^Choose a folder/);
+      await wait(1200);
+    },
+  },
+  {
+    id: "folder-download-unsupported",
+    title: "Website in Firefox or Safari: no folder saving, files one by one instead",
+    route: series("The Series", "Book 1"),
+    web: true,
+    setup: async () => stubPicker(false),
+    poke: () => downloadRow("Session 1"),
+  },
   {
     id: "connecting",
     title: "Connecting…: the server wakes, saved files stay on screen",

@@ -5,7 +5,7 @@
  * codes included. The rules behind it are FakeStore's, so both backends meet the same data.
  */
 import type { ApiBatchPlan, ApiChunk, ApiFile, ApiFolder, ApiInvite, ApiMember, ApiRefusal, ApiServer } from "../src/api";
-import { type Fixture, seriesFixture } from "../src/fake/fixture";
+import { type Fixture, fakeContent, seriesFixture } from "../src/fake/fixture";
 import { FakeStore, MESSAGES } from "../src/fake/store";
 import { DriveError, type DriveFile, type DriveFolder, type ItemRef, type SearchType } from "../src/types";
 
@@ -463,9 +463,12 @@ export function createMockApi(fixture: Fixture = seriesFixture(), clock: () => D
     const dl = path.match(/^\/api\/download\/([^/]+)$/);
     if (dl && method === "GET") {
       const id = decodeURIComponent(dl[1] as string);
-      if (!store.file(id)) return json(404, { error: "File not found" });
+      const f = store.file(id);
+      if (!f) return json(404, { error: "File not found" });
       store.noteOpened(id);
-      return q.has("check") ? json(200, { ok: true }) : new Response(new Uint8Array(0), { status: 200 });
+      if (q.has("check")) return json(200, { ok: true });
+      const bytes = fakeContent(f);
+      return new Response(bytes as unknown as BodyInit, { status: 200, headers: { "Content-Type": "application/octet-stream", "Content-Length": String(bytes.length) } });
     }
 
     return json(404, { error: `No route for ${method} ${path}` });

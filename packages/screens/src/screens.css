@@ -1461,6 +1461,80 @@
   overflow: auto;
 }
 
+/* a whole folder, downloaded on the website (FolderDownloadDialog) */
+.dv-fdl {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dv-fdl__stats {
+  grid-template-columns: repeat(3, 1fr);
+}
+.dv-fdl__p {
+  margin: 0;
+  line-height: 1.5;
+}
+.dv-fdl__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  line-height: 1.5;
+}
+.dv-fdl__head .dv-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dv-text-2);
+}
+.dv-fdl__nums {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--dv-text-2);
+}
+.dv-fdl__nums b {
+  color: var(--dv-text);
+  font-weight: 600;
+}
+.dv-fdl__now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  margin: 0;
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dv-fdl__now .dv-icon {
+  flex: none;
+  color: var(--dv-piece, currentColor);
+}
+.dv-fdl__fails {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border: 1px solid var(--dv-line);
+  border-radius: var(--dv-r-l);
+  overflow: auto;
+}
+.dv-fdl__fails li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.dv-fdl__fails li span {
+  color: var(--dv-warn);
+}
+
 /* ------------------------------------------------- search everything (Ctrl+K) */
 
 .dv-palette-scrim {

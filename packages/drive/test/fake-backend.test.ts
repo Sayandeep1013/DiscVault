@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { FakeBackend } from "../src/fake/FakeBackend";
-import { DRIVE_IDS, seriesFixture } from "../src/fake/fixture";
+import { DRIVE_IDS, FIXTURE_NOW, seriesFixture } from "../src/fake/fixture";
 import { DriveError, type DriveEvent, type Transfer } from "../src/types";
 
 const MiB = 1024 * 1024;
@@ -119,5 +119,22 @@ describe("FakeBackend", () => {
     expect(top.folders.map((f) => f.name)).toEqual(expect.arrayContaining(["temp", "Temp (2)"]));
     const temp = top.folders.find((f) => f.id === "fo_temp");
     expect(temp?.stats?.files).toBe(1);
+  });
+});
+
+describe("FakeBackend.openFile", () => {
+  it("stops when its signal is aborted", async () => {
+    const b = new FakeBackend({ now: FIXTURE_NOW });
+    const ctl = new AbortController();
+    const { stream } = await b.openFile({ kind: "file", id: "vv_b1s1a1" }, ctl.signal);
+    const reader = stream.getReader();
+    expect((await reader.read()).done).toBe(false);
+    ctl.abort();
+    await expect(reader.read()).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("refuses a folder", async () => {
+    const b = new FakeBackend({ now: FIXTURE_NOW });
+    await expect(b.openFile({ kind: "folder", id: "fo_b1" })).rejects.toMatchObject({ status: 404 });
   });
 });
