@@ -16,8 +16,9 @@ interface Step {
  * its status and one button. Shown when you're signed out, or signed in with nowhere to keep files.
  */
 export function Welcome({ me }: { me: Account | null }) {
-  const { backend, links, openDialog } = useDrive();
-  const signIn = links.signIn ?? backend.signInUrl();
+  const { backend, links, openDialog, nav } = useDrive();
+  // Sign-in comes back to this page (a folder link opened while signed out), when the host can say so.
+  const signIn = links.signInFor ? links.signInFor(nav.href(nav.route)) : (links.signIn ?? backend.signInUrl());
   const steps: Step[] = [
     {
       title: "Sign in with Discord",
@@ -31,9 +32,10 @@ export function Welcome({ me }: { me: Account | null }) {
       ),
       action:
         !me && signIn ? (
-          <Button variant="primary" icon="user" onClick={() => window.location.assign(signIn)}>
-            Sign in with Discord
-          </Button>
+          <a href={signIn} className="dv-btn dv-btn--primary">
+            <Icon name="user" size={16} />
+            <span className="dv-btn__label">Sign in with Discord</span>
+          </a>
         ) : undefined,
     },
     {

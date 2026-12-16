@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { connectMessage } from "@/lib/messages";
 import { type VaultChannelInfo, VaultChannelInfoView } from "@/site/ChannelSteps";
 import { type BotServer, BotRows, type DriveSummary, DriveRows, LoadFailedRow } from "@/site/settings-parts";
+import { loginHref } from "@/site/links";
 import { signOutHere } from "@/site/session";
 import { Section, SiteFrame } from "@/site/SiteFrame";
 
@@ -42,7 +43,7 @@ export default function SettingsPage() {
     setFailed({});
     const meRes = await fetch("/api/auth/me").catch(() => null);
     if (meRes?.status === 401) {
-      window.location.replace("/login");
+      window.location.replace(loginHref(window.location.pathname));
       return;
     }
     const meData = (await meRes?.json().catch(() => null)) as Me | null;
@@ -51,7 +52,7 @@ export default function SettingsPage() {
       return;
     }
     if (!meData.authenticated) {
-      window.location.replace("/login");
+      window.location.replace(loginHref(window.location.pathname));
       return;
     }
     setMe(meData);
@@ -121,7 +122,7 @@ export default function SettingsPage() {
     setSignOutError(null);
     const err = await signOutHere(window.fetch.bind(window), window.localStorage);
     if (err) setSignOutError(err);
-    else window.location.assign("/login");
+    else window.location.assign(loginHref(window.location.pathname));
   };
   const retry = (
     <Button size="s" icon="refresh" onClick={() => void load()}>

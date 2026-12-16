@@ -22,12 +22,15 @@ vi.mock("@/lib/discord-oauth", () => ({
 }));
 
 const login = await import("@/app/api/auth/login/route");
+const { loginHref, signInHrefFor } = await import("@/site/links");
 const { GET: callback } = await import("@/app/api/auth/callback/route");
 
 const CODE = "AbCd1234efgh";
 
-async function signIn(next: string | null): Promise<{ landing: string; authorize: string; cookie: string | undefined }> {
-  const res = await login.GET(new NextRequest(`https://discvault.example/api/auth/login${next === null ? "" : `?next=${encodeURIComponent(next)}`}`));
+async function signIn(next: string | null, loginUrl?: string): Promise<{ landing: string; authorize: string; cookie: string | undefined }> {
+  const res = await login.GET(
+    new NextRequest(loginUrl ?? `https://discvault.example/api/auth/login${next === null ? "" : `?next=${encodeURIComponent(next)}`}`)
+  );
   const authorize = res.headers.get("location")!;
   const state = new URL(authorize).searchParams.get("state")!;
   const cookie = res.cookies.get("dv_return")?.value;
@@ -61,6 +64,18 @@ describe("sign-in from an invite page", () => {
       // the page never goes to Discord
       expect(Buffer.from(new URL(authorize).searchParams.get("state")!, "base64url").toString(), next).not.toContain(next);
     }
+  });
+
+  it("a folder link opened signed out: the drive's Sign in link, and /login, both come back to it", async () => {
+    // What the drive's Welcome button links to (DriveClient: signInFor = signInHrefFor(nav.href(route))).
+    const folder = "/drive/sp_x/The%20Series/Book%201?file=vv_b1s1a1";
+    const href = signInHrefFor(folder);
+    expect(href).toBe(`/api/auth/login?next=${encodeURIComponent(folder)}`);
+    expect((await signIn(null, `https://discvault.example${href}`)).landing).toBe(`https://discvault.example${folder}`);
+    // Settings and sign-out send you to /login?next=…; its button links on with the same page.
+    const loginPage = new URL(loginHref(folder), "https://discvault.example");
+    expect(loginPage.pathname).toBe("/login");
+    expect(signInHrefFor(loginPage.searchParams.get("next"))).toBe(href);
   });
 
   it("/ is no particular page: a first sign-in still goes to setup", async () => {

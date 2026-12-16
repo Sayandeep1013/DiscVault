@@ -25,6 +25,13 @@ import { type DriveStore, useResource } from "./store";
 export interface HostLinks {
   /** Where "Sign in with Discord" goes (default: backend.signInUrl()). */
   signIn?: string;
+  /**
+   * Where "Sign in with Discord" goes from the page on screen (`href`: nav.href of the route), so
+   * sign-in comes back to it (web: /api/auth/login?next=…). Wins over `signIn`.
+   */
+  signInFor?: (href: string) => string;
+  /** Where signing out lands, from the page on screen (web: /login?next=…). Default: backend.signInUrl(). */
+  signedOutFor?: (href: string) => string;
   /** How DiscVault works (web: /help). */
   help?: string;
   /** Connect a vault channel (web: /setup). */
