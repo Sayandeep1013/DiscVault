@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await req.json() as Record<string, unknown>;
-  const { vaultChannelIds, manifestChannelId, guildId } = body;
+  const { vaultChannelIds, manifestChannelId, guildId, originalGuildId } = body;
 
   if (
     !Array.isArray(vaultChannelIds) || vaultChannelIds.length === 0 ||
@@ -21,11 +21,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
   }
 
-  // Get existing config so we can keep the bot token
-  const existing = await getBotConfig(ctx.userId);
+  // The server being edited: `originalGuildId` when the form changed the server ID, else `guildId`.
+  // Its own config and bot token, not the first one this user has (two servers can be on two bots).
+  // Without either (older clients), the first config, as before.
+  const which = [originalGuildId, guildId].find((g): g is string => typeof g === "string" && g.trim() !== "")?.trim();
+  const existing = which
+    ? (await getAllBotConfigs(ctx.userId)).find((c) => c.guildId === which) ?? null
+    : await getBotConfig(ctx.userId);
   if (!existing) return NextResponse.json({ error: "No bot config found. Complete setup first." }, { status: 404 });
 
-  const botToken = await getDecryptedBotToken(ctx.userId);
+  const botToken = await getDecryptedBotToken(ctx.userId, existing.guildId);
   if (!botToken) return NextResponse.json({ error: "Could not decrypt bot token" }, { status: 500 });
 
   const rest = createDiscordClient({ botToken });
@@ -57,7 +62,7 @@ export async function POST(req: NextRequest) {
   const encrypted = encryptToken(botToken);
   // Fetch updated guild name
   let guildName = existing.guildName;
-  const resolvedGuildId = typeof guildId === "string" && guildId.trim() ? guildId : existing.guildId;
+  const resolvedGuildId = typeof guildId === "string" && guildId.trim() ? guildId.trim() : existing.guildId;
   try {
     const restCheck = createDiscordClient({ botToken });
     const guild = await restCheck.get(Routes.guild(resolvedGuildId)) as { name: string };
