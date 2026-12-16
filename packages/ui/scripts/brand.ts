@@ -10,9 +10,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DISC_SMALL, DISC_STANDARD, type DiscGeometry, discPieces } from "../src/brand/disc";
 
-const ULTRA = "#2B2BC4";
-const MARIGOLD = "#FFB627";
-const INK = "#14123B";
+// The Pieces look: monochrome. The lifted piece is the same ink, lighter (38% over the page).
+const INK = "#0A0A0A";
+const PAPER = "#F2F2EE";
+const LIFT_ON_PAPER = "#A0A09E";
+const LIFT_ON_INK = "#62625F";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = process.argv.find((a) => a.startsWith("--out="))?.slice(6) ?? join(root, "assets", "brand");
@@ -25,23 +27,23 @@ function mark(g: DiscGeometry, pc: string, lift: string, title: string): string 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="${title}">\n  <title>${title}</title>\n${paths}\n</svg>\n`;
 }
 
-/** The app icon: an ultramarine rounded tile with the reverse mark. */
+/** The app icon: an ink rounded tile with the reverse mark. */
 function appIcon(g: DiscGeometry, scale: number, rx: number, square = false): string {
   const off = 16 - 16 * scale;
   const paths = discPieces(g, off, scale)
-    .map((p) => `  <path d="${p.d}" fill="${p.lifted ? MARIGOLD : "#FFFFFF"}"/>`)
+    .map((p) => `  <path d="${p.d}" fill="${p.lifted ? LIFT_ON_INK : PAPER}"/>`)
     .join("\n");
-  const tile = square ? `<rect width="32" height="32" fill="${ULTRA}"/>` : `<rect width="32" height="32" rx="${rx}" fill="${ULTRA}"/>`;
+  const tile = square ? `<rect width="32" height="32" fill="${INK}"/>` : `<rect width="32" height="32" rx="${rx}" fill="${INK}"/>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="DiscVault">\n  <title>DiscVault</title>\n  ${tile}\n${paths}\n</svg>\n`;
 }
 
 const svgs: Record<string, string> = {
-  "mark-colour.svg": mark(DISC_STANDARD, ULTRA, MARIGOLD, "DiscVault"),
-  "mark-reverse.svg": mark(DISC_STANDARD, "#FFFFFF", MARIGOLD, "DiscVault"),
-  "mark-ink.svg": mark(DISC_STANDARD, INK, MARIGOLD, "DiscVault"),
+  "mark-colour.svg": mark(DISC_STANDARD, INK, LIFT_ON_PAPER, "DiscVault"),
+  "mark-reverse.svg": mark(DISC_STANDARD, PAPER, LIFT_ON_INK, "DiscVault"),
+  "mark-ink.svg": mark(DISC_STANDARD, INK, LIFT_ON_PAPER, "DiscVault"),
   "mark-mono.svg": mark(DISC_STANDARD, "currentColor", "currentColor", "DiscVault"),
-  "mark-small.svg": mark(DISC_SMALL, ULTRA, MARIGOLD, "DiscVault"),
-  "mark-small-reverse.svg": mark(DISC_SMALL, "#FFFFFF", MARIGOLD, "DiscVault"),
+  "mark-small.svg": mark(DISC_SMALL, INK, LIFT_ON_PAPER, "DiscVault"),
+  "mark-small-reverse.svg": mark(DISC_SMALL, PAPER, LIFT_ON_INK, "DiscVault"),
   "app-icon.svg": appIcon(DISC_STANDARD, 0.8, 7.5),
   "app-icon-small.svg": appIcon(DISC_SMALL, 0.92, 6),
   "favicon.svg": appIcon(DISC_SMALL, 0.92, 6),
@@ -119,8 +121,8 @@ writeFileSync(
         { src: "icon-192.png", sizes: "192x192", type: "image/png" },
         { src: "icon-512.png", sizes: "512x512", type: "image/png" },
       ],
-      theme_color: ULTRA,
-      background_color: "#F5F5FA",
+      theme_color: INK,
+      background_color: "#FCFCFB",
       display: "standalone",
     },
     null,

@@ -195,7 +195,7 @@ export function KeysDialog({ onClose }: { onClose: () => void }) {
   const global = new Set(["/", "?", keys.upload, keys.newFolder, keys.uploadFolder]);
   const list = keyList(keys).filter(([k]) => singleKeys || !(global.has(k) && isSingleKey(k)));
   return (
-    <Dialog open onClose={onClose} title="Keyboard shortcuts" size="m" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+    <Dialog open onClose={onClose} title="Keyboard shortcuts" size="l" className="dv-keysdlg" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
       <Switch
         checked={singleKeys}
         onChange={setSingleKeys}

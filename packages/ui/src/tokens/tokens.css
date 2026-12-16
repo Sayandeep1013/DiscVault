@@ -1,39 +1,48 @@
 /*
- * DiscVault design tokens: the "Pieces" direction (docs/redesign/design/pieces.html, R-D2).
+ * DiscVault design tokens: the "Pieces" look (restyle direction "archive", docs/redesign/PLAN.md R-D9).
+ * Monochrome, Geist and Geist Mono, flat, small radii, 160 ms. Light is the true inverse of dark.
  * Every value here is a CSS custom property prefixed --dv-, so nothing collides with a host app.
  *
  * Themes:  :root is light. Set data-theme="dark" on any ancestor (html, body or a wrapper) for dark,
  *          data-theme="system" to follow the OS, data-theme="light" to force light inside a dark area.
- * Motion:  prefers-reduced-motion, or data-motion="reduce" on any ancestor, cuts durations to 1 ms.
- * Density: data-density="compact" shortens rows (42 -> 34 px) and tree items (32 -> 28 px).
+ * Motion:  prefers-reduced-motion, or data-motion="reduce" on any ancestor, cuts durations to 1 ms
+ *          (fades to 120 ms at most) and sets --dv-move to 0, so nothing slides or scales.
+ * Density: data-density="compact" shortens rows (42 -> 34 px) and tree items (30 -> 28 px).
+ *
+ * Contrast (WCAG 2.1): text 17+ on every surface; text-2 at least 6.5; text-3 at least 4.7 (light) and
+ * 4.7 (dark) on every surface including hover and press; warm at least 4.7. Frames at rest are graphics (3:1).
  */
 
 :root {
-  /* --- type --- */
-  --dv-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  /* Bahnschrift ships with Windows 10/11. Elsewhere: DIN Alternate (macOS), then the bundled Barlow. */
-  --dv-font-display: "Bahnschrift", "DIN Alternate", "DV Barlow", "Segoe UI Variable Display", system-ui, sans-serif;
-  --dv-font-display-condensed: "Bahnschrift SemiBold SemiConden", "Bahnschrift SemiCondensed", "Bahnschrift",
-    "DIN Condensed", "DV Barlow Condensed", "Segoe UI Variable Display", system-ui, sans-serif;
-  --dv-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  /* --- type: Geist for words, Geist Mono for measurements (sizes, counts, IDs, key caps) --- */
+  --dv-font: "DV Geist", "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --dv-font-mono: "DV Geist Mono", "Geist Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  /* Kept so older rules still resolve; the look has one face for words. */
+  --dv-font-display: var(--dv-font);
+  --dv-font-display-condensed: var(--dv-font);
   --dv-fs-xs: 11px;
   --dv-fs-s: 12px;
   --dv-fs-sm: 12.5px;
-  --dv-fs: 13px; /* body */
+  --dv-fs: 13.5px; /* body */
   --dv-fs-m: 14px;
-  --dv-fs-l: 16px;
-  --dv-fs-xl: 19px; /* rail brand, details title */
-  --dv-fs-h3: 22px; /* dialog titles, empty states, settings sections */
-  --dv-fs-h2: 28px;
-  --dv-fs-h1: 36px; /* page titles */
-  --dv-fs-hero: 38px; /* folder titles */
-  --dv-lh: 1.45;
+  --dv-fs-l: 15px; /* section heads, the search field */
+  --dv-fs-xl: 18px; /* details title */
+  --dv-fs-h3: 18px; /* dialog titles */
+  --dv-fs-h2: 22px; /* empty states */
+  --dv-fs-h1: 30px; /* page titles */
+  --dv-fs-hero: 30px; /* folder titles */
+  --dv-fs-display: 44px; /* Sign in, Settings */
+  --dv-lh: 1.5;
   --dv-fw-regular: 400;
   --dv-fw-medium: 500;
-  --dv-fw-semibold: 600;
-  --dv-icon-stroke: 1.6;
+  --dv-fw-semibold: 500; /* the look has two weights; 600 only marks a search match */
+  --dv-ls-display: -0.05em; /* 44 px titles */
+  --dv-ls-title: -0.045em; /* folder titles */
+  --dv-ls-head: -0.02em; /* section heads, dialog titles */
+  --dv-ls-name: -0.01em; /* file names, buttons */
+  --dv-icon-stroke: 1.5;
 
-  /* --- spacing (4 / 8 / 12 / 16 / 24 / 32 / 48) --- */
+  /* --- spacing (4 px base: 4 / 8 / 12 / 16 / 24 / 32 / 48) --- */
   --dv-s1: 4px;
   --dv-s2: 8px;
   --dv-s3: 12px;
@@ -41,44 +50,63 @@
   --dv-s5: 24px;
   --dv-s6: 32px;
   --dv-s7: 48px;
+  --dv-gutter: 28px; /* content gutters */
 
-  /* --- radii --- */
-  --dv-r-xs: 4px; /* kbd, tags */
-  --dv-r-s: 5px; /* small controls, menu items */
-  --dv-r-m: 7px; /* buttons, rows, inputs */
-  --dv-r-l: 10px; /* cards */
-  --dv-r-xl: 12px; /* tiles, menus, selection bar */
-  --dv-r-2xl: 16px; /* dialogs, palette */
+  /* --- radii: pieces 0.5-1, chips 4, controls 5-6, big panels 12-14, round buttons 999 --- */
+  --dv-r-xs: 3px; /* key caps */
+  --dv-r-s: 4px; /* chips, menu items */
+  --dv-r-m: 5px; /* buttons, rows, inputs */
+  --dv-r-l: 6px; /* cards, the search field */
+  --dv-r-xl: 12px; /* menus, the palette */
+  --dv-r-2xl: 14px; /* dialogs */
   --dv-r-full: 999px;
 
   /* --- sizes --- */
   --dv-control-h: 32px;
   --dv-control-h-s: 28px;
   --dv-control-h-l: 40px;
-  --dv-input-h: 36px;
+  --dv-input-h: 34px;
   --dv-row-h: 42px;
-  --dv-tree-h: 32px;
+  --dv-tree-h: 30px;
   --dv-tree-indent: 14px;
 
-  /* --- motion --- */
-  --dv-ease: cubic-bezier(0.22, 1, 0.36, 1); /* "out-quint": fast start, soft landing */
-  --dv-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dv-dur-fast: 90ms; /* row hover, menu item hover */
-  --dv-dur: 150ms; /* state changes: hover, press, switch */
-  --dv-dur-menu: 140ms; /* menus pop from their origin */
-  --dv-dur-dialog: 200ms; /* dialogs scale in */
-  --dv-dur-toast: 220ms; /* toasts rise */
-  --dv-dur-tree: 220ms; /* tree children slide in */
-  --dv-dur-progress: 500ms; /* progress moves linearly */
-  --dv-dur-slow: 320ms; /* first-run card */
+  /* --- motion: one speed and one ease for most things; things enter fast and leave faster --- */
+  --dv-ease: cubic-bezier(0.2, 0, 0, 1); /* hover, press, selection, state changes */
+  --dv-ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* entering: menus, dialogs, panel, toasts */
+  --dv-ease-in: cubic-bezier(0.4, 0, 1, 1); /* leaving */
+  --dv-ease-in-out: var(--dv-ease);
+  --dv-dur-fast: 160ms; /* hover, press */
+  --dv-dur: 160ms; /* state changes */
+  --dv-dur-select: 120ms; /* a checkbox fills */
+  --dv-dur-swap: 120ms; /* crossfades: skeleton to rows, spinner to dot */
+  --dv-dur-menu: 160ms; /* menus open */
+  --dv-dur-menu-out: 120ms;
+  --dv-dur-scrim: 160ms;
+  --dv-dur-scrim-out: 120ms;
+  --dv-dur-dialog: 200ms; /* dialogs and the search palette open */
+  --dv-dur-dialog-out: 140ms;
+  --dv-dur-panel: 200ms; /* the details panel opens */
+  --dv-dur-panel-out: 140ms;
+  --dv-dur-toast: 220ms;
+  --dv-dur-toast-out: 160ms;
+  --dv-dur-tree: 160ms; /* tree children appear */
+  --dv-dur-progress: 160ms; /* a frame turns solid */
+  --dv-dur-enter: 280ms; /* the page entrance, once a session */
+  --dv-dur-slow: 200ms;
+  --dv-dur-spin: 600ms; /* the connecting spinner, one turn */
+  --dv-dur-shimmer: 1.6s; /* text and skeleton shimmer, one sweep */
+  --dv-dur-breathe: 900ms; /* the frame in flight */
+  --dv-move: 1; /* 0 under reduced motion: keyframes multiply their offsets by it */
 
-  /* --- brand palette (fixed in both themes) --- */
-  --dv-ultramarine: #2b2bc4;
-  --dv-ultramarine-deep: #2020a0;
-  --dv-ink: #14123b;
-  --dv-marigold: #ffb627;
-  --dv-marigold-ink: #7a5200; /* marigold-coloured text on light backgrounds */
+  /* --- fixed colours (the same in both themes) --- */
+  --dv-ink: #0a0a0a;
+  --dv-paper: #fcfcfb;
   --dv-white: #ffffff;
+  /* Old brand names, kept so older rules still resolve. The look has no hue. */
+  --dv-ultramarine: #0a0a0a;
+  --dv-ultramarine-deep: #000000;
+  --dv-marigold: #0a0a0a;
+  --dv-marigold-ink: #0a0a0a;
 
   /* --- layers --- */
   --dv-z-sticky: 2;
@@ -92,157 +120,198 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  /* --- light theme --- */
-  --dv-bg: #f5f5fa; /* paper */
-  --dv-surface: #ffffff;
-  --dv-raised: #ffffff;
-  --dv-hover: #efeff7;
-  --dv-press: #e5e5f1;
-  --dv-track: #e6e5f0;
-  --dv-line: #e6e5f0; /* lilac hairline */
-  --dv-line-2: #d6d5e6;
-  --dv-line-3: #b5b3cc;
-  --dv-text: #14123b;
-  --dv-text-2: #5f5e85;
-  --dv-text-3: #9897b5;
-  --dv-accent: #2b2bc4;
-  --dv-accent-hover: #3535d6;
-  --dv-accent-press: #2121a8;
-  --dv-on-accent: #ffffff;
-  --dv-accent-soft: #e9e9fb;
-  --dv-accent-ink: #2b2bc4;
-  --dv-piece: #ffb627;
-  --dv-piece-ink: #7a5200;
-  --dv-piece-soft: #fff0cc;
-  --dv-sel: #ececfc;
-  --dv-sel-hover: #e4e4fa;
-  --dv-ok: #11855a;
-  --dv-ok-soft: #e1f4ec;
-  --dv-warn: #b35c00;
-  --dv-warn-soft: #fff1db;
-  --dv-danger: #d3344a;
-  --dv-danger-hover: #c02a3f;
-  --dv-danger-soft: #fdebee;
-  --dv-folder: #2b2bc4;
-  --dv-star: #f2a100;
-  --dv-focus: #2b2bc4;
-  --dv-mark-bg: #ffe3a6; /* search-hit highlight */
-  --dv-scrim: rgba(20, 18, 59, 0.36);
-  --dv-scroll: rgba(95, 94, 133, 0.35);
-  --dv-rail: #2b2bc4;
-  --dv-rail-deep: #2020a0;
-  --dv-selbar-bg: #14123b;
-  --dv-selbar-text: #ffffff;
-  --dv-toast-bg: #14123b;
-  --dv-toast-text: #ffffff;
-  --dv-toast-link: #ffb627;
-  --dv-thumb-video-from: #24227a;
-  --dv-thumb-video-to: #14123b;
+  /* --- light: paper and ink --- */
+  --dv-bg: #fcfcfb; /* paper */
+  --dv-rail: #f3f3f1; /* the shelf */
+  --dv-rail-deep: #f6f6f4;
+  --dv-surface: #f6f6f4; /* panels */
+  --dv-raised: #ffffff; /* menus, dialogs, the palette */
+  --dv-current: #ffffff; /* the current place in the rail */
+  --dv-hover: #efefec;
+  --dv-press: #e6e6e2;
+  --dv-track: #e3e3df;
+  --dv-line: rgba(0, 0, 0, 0.08);
+  --dv-line-2: rgba(0, 0, 0, 0.14);
+  --dv-line-3: rgba(0, 0, 0, 0.3);
+  --dv-text: #0a0a0a; /* ink */
+  --dv-text-2: #4f4f4a;
+  --dv-text-3: #63635e;
+  --dv-accent: #0a0a0a; /* the primary fill */
+  --dv-accent-hover: #2a2a28;
+  --dv-accent-press: #3a3a37;
+  --dv-on-accent: #f2f2ee;
+  --dv-accent-soft: rgba(0, 0, 0, 0.05);
+  --dv-accent-ink: #0a0a0a;
+  --dv-frame: #8d8d88; /* a stored piece at rest */
+  --dv-frame-on: #0a0a0a; /* a stored piece in focus */
+  --dv-piece: #0a0a0a;
+  --dv-piece-ink: #0a0a0a;
+  --dv-piece-soft: rgba(0, 0, 0, 0.05);
+  --dv-sel: rgba(0, 0, 0, 0.05);
+  --dv-sel-hover: rgba(0, 0, 0, 0.075);
+  --dv-warm: #ab430d; /* the one warm hue: Delete, offline, warnings */
+  --dv-warm-soft: rgba(171, 67, 13, 0.07);
+  --dv-ok: #4f4f4a;
+  --dv-ok-soft: #efefec;
+  --dv-warn: #ab430d;
+  --dv-warn-soft: rgba(171, 67, 13, 0.07);
+  --dv-danger: #ab430d;
+  --dv-danger-hover: #923a0b;
+  --dv-on-danger: #ffffff;
+  --dv-danger-soft: rgba(171, 67, 13, 0.07);
+  --dv-folder: #4f4f4a;
+  --dv-star: #0a0a0a;
+  --dv-focus: #0a0a0a;
+  --dv-mark-bg: rgba(0, 0, 0, 0.075); /* search-hit highlight */
+  --dv-scrim: rgba(12, 12, 10, 0.2);
+  --dv-scroll: rgba(0, 0, 0, 0.3);
+  --dv-selbar-bg: transparent;
+  --dv-selbar-text: #0a0a0a;
+  --dv-toast-bg: #ffffff;
+  --dv-toast-text: #0a0a0a;
+  --dv-toast-link: #0a0a0a;
+  --dv-thumb-video-from: #2a2a28;
+  --dv-thumb-video-to: #0a0a0a;
+  --dv-shimmer-lo: #a3a39e; /* shimmer text */
+  --dv-shimmer-hi: #0a0a0a;
+  --dv-skel: #e9e9e5; /* skeleton bars */
+  --dv-skel-hi: #f6f6f4;
 
-  /* --- elevation --- */
-  --dv-sh-1: 0 1px 2px rgba(20, 18, 59, 0.06);
-  --dv-sh-2: 0 6px 20px rgba(20, 18, 59, 0.08);
-  --dv-sh-3: 0 18px 48px rgba(20, 18, 59, 0.18), 0 2px 6px rgba(20, 18, 59, 0.08);
-  --dv-sh-primary: 0 1px 2px rgba(20, 18, 59, 0.12);
-
+  /* --- depth: flat; hairlines carry structure, one soft drop under floating things --- */
+  --dv-sh-1: none;
+  --dv-sh-2: 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --dv-sh-3: 0 0 0 1px rgba(0, 0, 0, 0.14), 0 24px 48px -24px rgba(0, 0, 0, 0.22);
+  --dv-sh-palette: 0 0 0 1px rgba(0, 0, 0, 0.14), 0 32px 64px -32px rgba(0, 0, 0, 0.3);
+  --dv-sh-primary: none;
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --dv-bg: #0f0e28;
-  --dv-surface: #16153a;
-  --dv-raised: #1d1b48;
-  --dv-hover: #1f1d4a;
-  --dv-press: #272559;
-  --dv-track: #2a2858;
-  --dv-line: #24224d;
-  --dv-line-2: #33316a;
-  --dv-line-3: #4a4888;
-  --dv-text: #eeedff;
-  --dv-text-2: #a9a7d6;
-  --dv-text-3: #706ea3;
-  --dv-accent: #6b6bff;
-  --dv-accent-hover: #7d7dff;
-  --dv-accent-press: #5a5af0;
-  --dv-on-accent: #ffffff;
-  --dv-accent-soft: rgba(107, 107, 255, 0.16);
-  --dv-accent-ink: #a5a5ff;
-  --dv-piece-ink: #ffb627;
-  --dv-piece-soft: rgba(255, 182, 39, 0.16);
-  --dv-sel: rgba(107, 107, 255, 0.16);
-  --dv-sel-hover: rgba(107, 107, 255, 0.22);
-  --dv-ok: #43d19b;
-  --dv-ok-soft: rgba(67, 209, 155, 0.14);
-  --dv-warn: #ffb44d;
-  --dv-warn-soft: rgba(255, 180, 77, 0.14);
-  --dv-danger: #ff7389;
-  --dv-danger-hover: #ff8a9c;
-  --dv-danger-soft: rgba(255, 115, 137, 0.14);
-  --dv-folder: #a5a5ff;
-  --dv-focus: #a5a5ff;
-  --dv-mark-bg: rgba(255, 182, 39, 0.3);
-  --dv-scrim: rgba(5, 4, 20, 0.6);
-  --dv-scroll: rgba(169, 167, 214, 0.28);
-  --dv-rail: #2626b8;
-  --dv-rail-deep: #1c1c96;
-  --dv-selbar-bg: #ffb627;
-  --dv-selbar-text: #14123b;
-  --dv-toast-bg: #ffb627;
-  --dv-toast-text: #14123b;
-  --dv-toast-link: #14123b;
-  --dv-sh-1: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --dv-sh-2: 0 6px 20px rgba(0, 0, 0, 0.35);
-  --dv-sh-3: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  /* --- dark: vault black and off-white --- */
+  --dv-bg: #000000;
+  --dv-rail: #0a0a0a;
+  --dv-rail-deep: #0f0f0f;
+  --dv-surface: #0f0f0f;
+  --dv-raised: #141414;
+  --dv-current: #1a1a1a;
+  --dv-hover: #1a1a1a;
+  --dv-press: #222222;
+  --dv-track: #222222;
+  --dv-line: rgba(255, 255, 255, 0.08);
+  --dv-line-2: rgba(255, 255, 255, 0.13);
+  --dv-line-3: rgba(255, 255, 255, 0.28);
+  --dv-text: #f2f2ee;
+  --dv-text-2: #b4b4af;
+  --dv-text-3: #8c8c87;
+  --dv-accent: #ededed;
+  --dv-accent-hover: #d9d9d5;
+  --dv-accent-press: #c4c4c0;
+  --dv-on-accent: #000000;
+  --dv-accent-soft: rgba(255, 255, 255, 0.065);
+  --dv-accent-ink: #f2f2ee;
+  --dv-frame: #63635f;
+  --dv-frame-on: #f2f2ee;
+  --dv-piece: #f2f2ee;
+  --dv-piece-ink: #f2f2ee;
+  --dv-piece-soft: rgba(255, 255, 255, 0.065);
+  --dv-sel: rgba(255, 255, 255, 0.065);
+  --dv-sel-hover: rgba(255, 255, 255, 0.09);
+  --dv-warm: #f0884a;
+  --dv-warm-soft: rgba(240, 136, 74, 0.1);
+  --dv-ok: #b4b4af;
+  --dv-ok-soft: #1a1a1a;
+  --dv-warn: #f0884a;
+  --dv-warn-soft: rgba(240, 136, 74, 0.1);
+  --dv-danger: #f0884a;
+  --dv-danger-hover: #f39d68;
+  --dv-on-danger: #000000;
+  --dv-danger-soft: rgba(240, 136, 74, 0.1);
+  --dv-folder: #b4b4af;
+  --dv-star: #f2f2ee;
+  --dv-focus: #f2f2ee;
+  --dv-mark-bg: rgba(255, 255, 255, 0.09);
+  --dv-scrim: rgba(0, 0, 0, 0.6);
+  --dv-scroll: rgba(255, 255, 255, 0.28);
+  --dv-selbar-bg: transparent;
+  --dv-selbar-text: #f2f2ee;
+  --dv-toast-bg: #141414;
+  --dv-toast-text: #f2f2ee;
+  --dv-toast-link: #f2f2ee;
+  --dv-thumb-video-from: #1f1f1f;
+  --dv-thumb-video-to: #0a0a0a;
+  --dv-shimmer-lo: #5c5c58;
+  --dv-shimmer-hi: #f2f2ee;
+  --dv-skel: #161616;
+  --dv-skel-hi: #262626;
+  --dv-sh-1: none;
+  --dv-sh-2: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --dv-sh-3: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 24px 48px -24px rgba(0, 0, 0, 0.6);
+  --dv-sh-palette: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 32px 64px -32px rgba(0, 0, 0, 0.8);
   --dv-sh-primary: none;
 }
 
 @media (prefers-color-scheme: dark) {
   [data-theme="system"] {
     color-scheme: dark;
-    --dv-bg: #0f0e28;
-    --dv-surface: #16153a;
-    --dv-raised: #1d1b48;
-    --dv-hover: #1f1d4a;
-    --dv-press: #272559;
-    --dv-track: #2a2858;
-    --dv-line: #24224d;
-    --dv-line-2: #33316a;
-    --dv-line-3: #4a4888;
-    --dv-text: #eeedff;
-    --dv-text-2: #a9a7d6;
-    --dv-text-3: #706ea3;
-    --dv-accent: #6b6bff;
-    --dv-accent-hover: #7d7dff;
-    --dv-accent-press: #5a5af0;
-    --dv-on-accent: #ffffff;
-    --dv-accent-soft: rgba(107, 107, 255, 0.16);
-    --dv-accent-ink: #a5a5ff;
-    --dv-piece-ink: #ffb627;
-    --dv-piece-soft: rgba(255, 182, 39, 0.16);
-    --dv-sel: rgba(107, 107, 255, 0.16);
-    --dv-sel-hover: rgba(107, 107, 255, 0.22);
-    --dv-ok: #43d19b;
-    --dv-ok-soft: rgba(67, 209, 155, 0.14);
-    --dv-warn: #ffb44d;
-    --dv-warn-soft: rgba(255, 180, 77, 0.14);
-    --dv-danger: #ff7389;
-    --dv-danger-hover: #ff8a9c;
-    --dv-danger-soft: rgba(255, 115, 137, 0.14);
-    --dv-folder: #a5a5ff;
-    --dv-focus: #a5a5ff;
-    --dv-mark-bg: rgba(255, 182, 39, 0.3);
-    --dv-scrim: rgba(5, 4, 20, 0.6);
-    --dv-scroll: rgba(169, 167, 214, 0.28);
-    --dv-rail: #2626b8;
-    --dv-rail-deep: #1c1c96;
-    --dv-selbar-bg: #ffb627;
-    --dv-selbar-text: #14123b;
-    --dv-toast-bg: #ffb627;
-    --dv-toast-text: #14123b;
-    --dv-toast-link: #14123b;
-    --dv-sh-1: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --dv-sh-2: 0 6px 20px rgba(0, 0, 0, 0.35);
-    --dv-sh-3: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
+    --dv-bg: #000000;
+    --dv-rail: #0a0a0a;
+    --dv-rail-deep: #0f0f0f;
+    --dv-surface: #0f0f0f;
+    --dv-raised: #141414;
+    --dv-current: #1a1a1a;
+    --dv-hover: #1a1a1a;
+    --dv-press: #222222;
+    --dv-track: #222222;
+    --dv-line: rgba(255, 255, 255, 0.08);
+    --dv-line-2: rgba(255, 255, 255, 0.13);
+    --dv-line-3: rgba(255, 255, 255, 0.28);
+    --dv-text: #f2f2ee;
+    --dv-text-2: #b4b4af;
+    --dv-text-3: #8c8c87;
+    --dv-accent: #ededed;
+    --dv-accent-hover: #d9d9d5;
+    --dv-accent-press: #c4c4c0;
+    --dv-on-accent: #000000;
+    --dv-accent-soft: rgba(255, 255, 255, 0.065);
+    --dv-accent-ink: #f2f2ee;
+    --dv-frame: #63635f;
+    --dv-frame-on: #f2f2ee;
+    --dv-piece: #f2f2ee;
+    --dv-piece-ink: #f2f2ee;
+    --dv-piece-soft: rgba(255, 255, 255, 0.065);
+    --dv-sel: rgba(255, 255, 255, 0.065);
+    --dv-sel-hover: rgba(255, 255, 255, 0.09);
+    --dv-warm: #f0884a;
+    --dv-warm-soft: rgba(240, 136, 74, 0.1);
+    --dv-ok: #b4b4af;
+    --dv-ok-soft: #1a1a1a;
+    --dv-warn: #f0884a;
+    --dv-warn-soft: rgba(240, 136, 74, 0.1);
+    --dv-danger: #f0884a;
+    --dv-danger-hover: #f39d68;
+    --dv-on-danger: #000000;
+    --dv-danger-soft: rgba(240, 136, 74, 0.1);
+    --dv-folder: #b4b4af;
+    --dv-star: #f2f2ee;
+    --dv-focus: #f2f2ee;
+    --dv-mark-bg: rgba(255, 255, 255, 0.09);
+    --dv-scrim: rgba(0, 0, 0, 0.6);
+    --dv-scroll: rgba(255, 255, 255, 0.28);
+    --dv-selbar-bg: transparent;
+    --dv-selbar-text: #f2f2ee;
+    --dv-toast-bg: #141414;
+    --dv-toast-text: #f2f2ee;
+    --dv-toast-link: #f2f2ee;
+    --dv-thumb-video-from: #1f1f1f;
+    --dv-thumb-video-to: #0a0a0a;
+    --dv-shimmer-lo: #5c5c58;
+    --dv-shimmer-hi: #f2f2ee;
+    --dv-skel: #161616;
+    --dv-skel-hi: #262626;
+    --dv-sh-1: none;
+    --dv-sh-2: 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --dv-sh-3: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 24px 48px -24px rgba(0, 0, 0, 0.6);
+    --dv-sh-palette: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 32px 64px -32px rgba(0, 0, 0, 0.8);
     --dv-sh-primary: none;
   }
 }
@@ -252,50 +321,57 @@
   --dv-tree-h: 28px;
 }
 
-/* Reduced motion: every duration token collapses, so components that use them stop moving. */
+/*
+ * Reduced motion: transitions drop to 1 ms; fades that remain stay at 120 ms or less, and --dv-move: 0
+ * turns every slide and scale into a plain fade. Loops (spinner, shimmer, breathing frame) stop in base.css.
+ */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dv-dur-fast: 1ms;
     --dv-dur: 1ms;
-    --dv-dur-menu: 1ms;
-    --dv-dur-dialog: 1ms;
-    --dv-dur-toast: 1ms;
+    --dv-dur-select: 1ms;
+    --dv-dur-swap: 100ms;
+    --dv-dur-menu: 100ms;
+    --dv-dur-menu-out: 100ms;
+    --dv-dur-scrim: 100ms;
+    --dv-dur-scrim-out: 100ms;
+    --dv-dur-dialog: 100ms;
+    --dv-dur-dialog-out: 100ms;
+    --dv-dur-panel: 100ms;
+    --dv-dur-panel-out: 100ms;
+    --dv-dur-toast: 100ms;
+    --dv-dur-toast-out: 100ms;
     --dv-dur-tree: 1ms;
     --dv-dur-progress: 1ms;
+    --dv-dur-enter: 1ms;
     --dv-dur-slow: 1ms;
+    --dv-move: 0;
   }
 }
 [data-motion="reduce"] {
   --dv-dur-fast: 1ms;
   --dv-dur: 1ms;
-  --dv-dur-menu: 1ms;
-  --dv-dur-dialog: 1ms;
-  --dv-dur-toast: 1ms;
+  --dv-dur-select: 1ms;
+  --dv-dur-swap: 100ms;
+  --dv-dur-menu: 100ms;
+  --dv-dur-menu-out: 100ms;
+  --dv-dur-scrim: 100ms;
+  --dv-dur-scrim-out: 100ms;
+  --dv-dur-dialog: 100ms;
+  --dv-dur-dialog-out: 100ms;
+  --dv-dur-panel: 100ms;
+  --dv-dur-panel-out: 100ms;
+  --dv-dur-toast: 100ms;
+  --dv-dur-toast-out: 100ms;
   --dv-dur-tree: 1ms;
   --dv-dur-progress: 1ms;
+  --dv-dur-enter: 1ms;
   --dv-dur-slow: 1ms;
+  --dv-move: 0;
 }
 
-/*
- * Coloured surfaces re-map the neutral tokens for what sits on them, the way the mockup's rail does.
- * data-surface="rail": the ultramarine sidebar (white text, marigold focus and current-item bar).
- */
+/* The rail is the shelf: a quiet surface one step off the page, with the page's own text colours. */
 [data-surface="rail"] {
   background: var(--dv-rail);
-  color: #fff;
-  --dv-hover: rgba(255, 255, 255, 0.09);
-  --dv-press: rgba(255, 255, 255, 0.14);
-  --dv-sel: rgba(255, 255, 255, 0.16);
-  --dv-sel-hover: rgba(255, 255, 255, 0.2);
-  --dv-text: #fff;
-  --dv-text-2: rgba(255, 255, 255, 0.72);
-  --dv-text-3: rgba(255, 255, 255, 0.5);
-  --dv-folder: rgba(255, 255, 255, 0.75);
-  --dv-track: rgba(255, 255, 255, 0.2);
-  --dv-line: rgba(255, 255, 255, 0.14);
-  --dv-line-2: rgba(255, 255, 255, 0.35);
-  --dv-accent-soft: rgba(255, 255, 255, 0.16);
-  --dv-accent-ink: #fff;
-  --dv-focus: var(--dv-marigold);
-  --dv-surface: transparent;
+  color: var(--dv-text);
 }

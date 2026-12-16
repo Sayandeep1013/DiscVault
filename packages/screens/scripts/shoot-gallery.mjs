@@ -1,5 +1,5 @@
 // Headless screenshots of every scene in the built screens gallery (dist-gallery/index.html), at
-// 1280 x 800, for review against docs/redesign/design/shots/. Runs in CI; never opens a window.
+// 1280 x 800, in light and dark, for review. Runs in CI; never opens a window.
 // Usage: node scripts/shoot-gallery.mjs [outDir]
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -23,31 +23,32 @@ try {
   if (!scenes.length) throw new Error("The gallery listed no scenes");
   await page.screenshot({ path: join(out, "index.png"), fullPage: true });
 
-  // Every scene in its own theme, then the rest in dark too.
-  const dark = new Set(["drive-session", "drive-top", "trash", "upload-confirm", "members", "firstrun", "connecting", "transfers"]);
+  // Every scene in light and in dark.
   for (const s of scenes) {
-    for (const theme of ["", ...(dark.has(s.id) ? ["dark"] : [])]) {
-      await page.goto(`${url}?scene=${s.id}${theme ? `&theme=${theme}` : ""}&reduce`);
+    for (const theme of ["light", "dark"]) {
+      await page.goto(`${url}?scene=${s.id}&theme=${theme}&reduce`);
       await page.evaluate(() => document.fonts.ready);
       await page.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => errors.push(`${s.id}: never ready`));
       await page.waitForTimeout(s.id === "transfers" ? 1600 : 400);
-      await page.screenshot({ path: join(out, `${s.id}${theme ? `-${theme}` : ""}.png`) });
+      await page.screenshot({ path: join(out, `${s.id}-${theme}.png`) });
     }
   }
 
   // Narrow window: the rail becomes a drawer.
   await page.setViewportSize({ width: 760, height: 900 });
-  await page.goto(`${url}?scene=drive-session&reduce`);
-  await page.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => {});
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: join(out, "narrow.png") });
+  for (const theme of ["light", "dark"]) {
+    await page.goto(`${url}?scene=drive-session&theme=${theme}&reduce`);
+    await page.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => {});
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(out, `narrow-${theme}.png`) });
+  }
 
   // A phone (390 x 844, touch, no hover): nothing may sit off-screen or scroll sideways (WCAG 1.4.10).
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const p2 = await phone.newPage();
   p2.on("pageerror", (e) => errors.push(`phone ${p2.url()}: ${e}`));
-  for (const id of ["drive-top", "drive-session", "recent", "drive-grid"]) {
-    await p2.goto(`${url}?scene=${id}&reduce`);
+  for (const [id, theme] of ["drive-top", "drive-session", "recent", "drive-grid"].flatMap((id) => [[id, "light"], [id, "dark"]])) {
+    await p2.goto(`${url}?scene=${id}&theme=${theme}&reduce`);
     await p2.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => errors.push(`phone ${id}: never ready`));
     await p2.waitForTimeout(400);
     const wide = await p2.evaluate(() => {
@@ -67,8 +68,8 @@ try {
       }
       return out;
     });
-    for (const w of wide) errors.push(`phone ${id}: ${w}`);
-    await p2.screenshot({ path: join(out, `phone-${id}.png`) });
+    for (const w of wide) errors.push(`phone ${id} ${theme}: ${w}`);
+    await p2.screenshot({ path: join(out, `phone-${id}-${theme}.png`) });
   }
   // The drawer, open.
   await p2.goto(`${url}?scene=drive-session&reduce`);

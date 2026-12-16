@@ -1,6 +1,6 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
-import { Breadcrumbs, type BreadcrumbsHandle, Button, type Crumb, cx, EmptyState, formatSize, Icon, IconButton, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
+import { Breadcrumbs, type BreadcrumbsHandle, Button, type Crumb, cx, EmptyState, formatCount, formatSize, Icon, IconButton, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
 import { type DragEvent, useMemo, useRef, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
@@ -124,7 +124,6 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
   ) : drive ? (
     loc.folder ? (
       <EmptyState
-        art="folder"
         title="This folder is empty"
         actions={
           canUpload ? (
@@ -214,15 +213,18 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
         </div>
         <p className="dv-app__meta">
           {failed ? null : (!loc.place || listing.loading) && !loc.folder?.stats ? (
-            <Skeleton width={160} height={10} />
+            <span className="dv-shimmer dv-loop">Reading the shelf</span>
           ) : (
             <>
+              {/* One sentence, joined with commas; the numbers are mono, the words Geist. */}
               {sum.files ? (
                 <span>
-                  {plural(sum.files, "file")} · {formatSize(sum.bytes)}
+                  <b className="dv-num">{formatCount(sum.files)}</b> {sum.files === 1 ? "file" : "files"}, <SizeNum bytes={sum.bytes} />
                 </span>
               ) : subfolders ? (
-                <span>{plural(subfolders, "folder")}</span>
+                <span>
+                  <b className="dv-num">{formatCount(subfolders)}</b> {subfolders === 1 ? "folder" : "folders"}
+                </span>
               ) : null}
               {below.length ? (
                 <span className="dv-app__uploading">

@@ -25,6 +25,7 @@ import {
   type MenuEntry,
   MenuButton,
   MenuList,
+  type PieceState,
   PiecesStrip,
   ProgressBar,
   SearchField,
@@ -99,8 +100,8 @@ const withMeta = (nodes: TreeNode[]): TreeNode[] =>
 function Brand() {
   const [k, setK] = useState(0);
   return (
-    <Section id="brand" title="Brand: the disc mark" note="A disc cut into eight pieces, one lifted out. Sizes of 20 px and under use the small-size geometry (wider cuts, bigger lift).">
-      <Row label="Colour">
+    <Section id="brand" title="Brand: the disc mark" note="A disc cut into eight pieces, one lifted out, in ink (off-white in dark); the lifted piece is the same ink, lighter. Sizes of 20 px and under use the small-size geometry (wider cuts, bigger lift).">
+      <Row label="Ink">
         {[16, 20, 28, 48, 96].map((s) => (
           <span key={s} className="g-mark">
             <DiscMark size={s} />
@@ -108,10 +109,7 @@ function Brand() {
           </span>
         ))}
       </Row>
-      <Row label="Reverse, mono, faint">
-        <span className="g-tile-ultra">
-          <DiscMark size={48} variant="reverse" />
-        </span>
+      <Row label="App icon, mono, faint">
         <span className="g-tile-ink">
           <DiscMark size={48} variant="reverse" />
         </span>
@@ -125,8 +123,8 @@ function Brand() {
           <DiscMark size={28} variant="reverse" />
           <span>DiscVault</span>
         </span>
-        <span className="g-tile-ultra g-tile-ultra--big">
-          <DiscMark key={k} size={120} variant="reverse" assemble />
+        <span className="g-tile-big">
+          <DiscMark key={k} size={120} assemble />
         </span>
         <Button size="s" icon="refresh" onClick={() => setK((x) => x + 1)}>
           Replay
@@ -137,31 +135,28 @@ function Brand() {
 }
 
 const SWATCHES: Array<[string, string]> = [
-  ["bg", "Paper / background"],
-  ["surface", "Surface"],
+  ["bg", "Page: paper / vault black"],
+  ["rail", "Shelf (rail)"],
+  ["surface", "Panel"],
   ["raised", "Raised (menus, dialogs)"],
   ["hover", "Hover"],
   ["press", "Pressed"],
   ["line", "Hairline"],
   ["line-2", "Line 2"],
-  ["text", "Text"],
-  ["text-2", "Secondary text"],
-  ["text-3", "Tertiary text"],
-  ["accent", "Accent"],
-  ["accent-soft", "Accent soft"],
+  ["line-3", "Line 3"],
+  ["text", "Text: ink / off-white"],
+  ["text-2", "Text 2"],
+  ["text-3", "Text 3"],
+  ["accent", "Fill (primary button)"],
   ["sel", "Selection"],
-  ["piece", "Pieces (marigold)"],
-  ["ok", "OK"],
-  ["warn", "Warning"],
-  ["danger", "Danger"],
-  ["rail", "Rail"],
-  ["ink", "Ink"],
-  ["ultramarine", "Ultramarine"],
+  ["frame", "Frame at rest"],
+  ["frame-on", "Frame inked"],
+  ["warm", "Warm: Delete, offline, warnings"],
 ];
 
 function Tokens() {
   return (
-    <Section id="tokens" title="Tokens" note="CSS variables (--dv-*) set for light and dark. Spacing 4/8/12/16/24/32/48; motion collapses to 1 ms with reduced motion.">
+    <Section id="tokens" title="Tokens" note="CSS variables (--dv-*) for light and dark; light is the inverse of dark. Spacing on a 4 px base; motion drops to 1 ms (fades to 100 ms) with reduced motion.">
       <div className="g-swatches">
         {SWATCHES.map(([n, l]) => (
           <div key={n} className="g-swatch">
@@ -174,53 +169,49 @@ function Tokens() {
         ))}
       </div>
       <div className="g-type">
+        <div className="dv-title" style={{ fontSize: "var(--dv-fs-display)", letterSpacing: "var(--dv-ls-display)" }}>
+          Sign in
+        </div>
+        <small>Sign in, Settings: Geist 500, 44, -0.05em</small>
         <div className="dv-title" style={{ fontSize: "var(--dv-fs-hero)" }}>
           Session 1
         </div>
-        <small>Folder title · Bahnschrift SemiCondensed 38</small>
-        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h1)" }}>
-          Transfers
+        <small>Folder title: Geist 500, 30, -0.045em</small>
+        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h2)", letterSpacing: "-0.035em" }}>
+          Upload your first file
         </div>
-        <small>Page title · 36</small>
-        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h3)" }}>
+        <small>Empty state: 22</small>
+        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h3)", letterSpacing: "var(--dv-ls-head)" }}>
           Upload 192 files to The Series?
         </div>
-        <small>Dialog title · 22</small>
+        <small>Dialog title: 18</small>
         <div style={{ fontSize: "var(--dv-fs)" }}>Every file is cut into 9 MB pieces and kept in your own Discord server.</div>
-        <small>Body · Segoe UI Variable Text 13</small>
+        <small>Body: Geist 400, 13.5</small>
         <div className="g-nums">
-          <span>
-            <b className="dv-num">8</b> files
-          </span>
-          <span>
-            <b className="dv-num">4.24</b> GB
-          </span>
-          <span>
-            <b className="dv-num">488</b> pieces on Discord
-          </span>
+          <b className="dv-num">8</b> files, <b className="dv-num">4.24</b> GB, <b className="dv-num">488</b> pieces on Discord
         </div>
-        <small>Numbers · Bahnschrift, tabular</small>
+        <small>Measurements: Geist Mono for the numbers, Geist for the words</small>
       </div>
       <Row label="Spacing">
         {[1, 2, 3, 4, 5, 6, 7].map((s) => (
           <span key={s} className="g-space" style={{ width: `var(--dv-s${s})` }} title={`--dv-s${s}`} />
         ))}
       </Row>
-      <Row label="Radii and shadows">
+      <Row label="Radii and depth">
         {["r-s", "r-m", "r-l", "r-xl", "r-2xl"].map((r) => (
           <span key={r} className="g-radius" style={{ borderRadius: `var(--dv-${r})` }}>
             {r}
           </span>
         ))}
-        {["sh-1", "sh-2", "sh-3"].map((s) => (
+        {["sh-2", "sh-3", "sh-palette"].map((s) => (
           <span key={s} className="g-radius g-shadow" style={{ boxShadow: `var(--dv-${s})` }}>
             {s}
           </span>
         ))}
       </Row>
       <Row label="Motion">
-        <span className="g-motion">Hover me: 150 ms, out-quint</span>
-        <small className="dv-dim">menus 140 · dialogs 200 · toasts 220 · tree 220 · progress 500 linear</small>
+        <span className="g-motion">Hover me: 160 ms</span>
+        <small className="dv-dim">menus 160 in, 120 out; dialogs 200 in, 140 out; panel 200; toasts 220 in, 160 out; selection 0</small>
       </Row>
     </Section>
   );
@@ -452,7 +443,7 @@ function Dialogs() {
 function Toasts() {
   const { show } = useToast();
   return (
-    <Section id="toasts" title="Toasts" note="Ink in light, marigold in dark. They rise in, wait while hovered or focused, and say what happened in plain words.">
+    <Section id="toasts" title="Toasts" note="Raised, one hairline ring, bottom right. They rise 8 px in 220 ms, wait while hovered or focused, and say what happened in plain words.">
       <div className="g-stack g-stack--start">
         <ToastView message="2 items moved to Trash" icon="trash" action={{ label: "Undo", onClick: () => {} }} onDismiss={() => {}} />
         <ToastView message="The Series is uploading: 192 files" icon="upload" tone="ok" action={{ label: "Show", onClick: () => {} }} onDismiss={() => {}} />
@@ -599,22 +590,25 @@ function Files() {
 
 function Pieces() {
   const live = useMemo(
-    () => Array.from({ length: 69 }, (_, i) => (i < 40 ? "done" : i === 52 || i === 53 ? "failed" : "pending") as "done" | "pending" | "failed"),
+    () => Array.from({ length: 69 }, (_, i) => (i < 40 ? "done" : i === 40 ? "active" : "pending") as PieceState),
     []
   );
+  const stuck = useMemo(() => Array.from({ length: 24 }, (_, i) => (i < 17 ? "done" : i === 17 ? "failed" : "pending") as PieceState), []);
   return (
-    <Section id="pieces" title="Pieces and progress" note="Every file is a run of 9 MB pieces. Stored pieces are quiet ticks that light up on hover; moving ones are coloured by state; progress fills piece by piece.">
-      <Row label="File (quiet, lit)">
-        <PiecesStrip total={43} style={{ width: 160 }} />
-        <PiecesStrip total={69} className="is-lit" style={{ width: 160 }} />
-        <PiecesStrip total={420} max={60} />
+    <Section id="pieces" title="The reel" note="Every file is a reel: a clear leader, then one frame per 9 MB piece, counted in tens. Frames are grey at rest and ink in on hover or selection. A long reel fades out; the count beside it says the rest. While uploading, sent frames are solid, the one in flight breathes and waiting frames are open.">
+      <Row label="File (rest, inked, long)">
+        <PiecesStrip total={7} />
+        <PiecesStrip total={23} />
+        <PiecesStrip total={23} className="is-lit" />
+        <PiecesStrip total={420} />
       </Row>
-      <Row label="Folder (one block per file)">
+      <Row label="Folder (one frame per file)">
         <PiecesStrip variant="blocks" total={14} />
-        <PiecesStrip variant="blocks" total={192} max={30} />
+        <PiecesStrip variant="blocks" total={192} />
       </Row>
-      <Row label="Uploading">
+      <Row label="Uploading, failed">
         <PiecesStrip states={live} max={69} />
+        <PiecesStrip states={stuck} />
       </Row>
       <div className="g-split">
         <div className="g-ink">
@@ -644,15 +638,6 @@ function Pieces() {
             <ProgressBar label="Finished upload" value={1} status="done" size="s" />
           </div>
         </div>
-      </div>
-      <div className="g-band">
-        <span className="g-band__nums">
-          <b className="dv-num">162</b> files <b className="dv-num">84.5</b> GB <b className="dv-num">9,614</b> pieces on Discord
-          <span className="g-band__up">
-            <Icon name="upload" size={14} className="dv-bob dv-loop" /> 170 files still uploading
-          </span>
-        </span>
-        <ProgressBar label="The Series band" done={61} total={96} className="g-band__bar" />
       </div>
     </Section>
   );
@@ -747,6 +732,7 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
   const sum = summarize(session1, sel);
   const files = session1.filter((f) => f.kind !== "folder");
   const totalPieces = summarize(files, new Set(files.map((f) => f.id))).pieces;
+  const railReel = useMemo(() => Array.from({ length: 64 }, (_, i) => (i < 38 ? "done" : i === 38 ? "active" : "pending") as PieceState), []);
   return (
     <DvRoot theme={theme} className="g-app">
       <aside className="g-app__rail" data-surface="rail">
@@ -790,10 +776,10 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
         </nav>
         <div className="g-app__tr">
           <span className="g-app__tr-top">
-            4 transfers <Badge tone="marigold">1 needs you</Badge>
+            4 transfers <span className="g-app__tr-count">38 of 64</span>
           </span>
           <span className="g-app__tr-name">The Series, 22 of 192 files</span>
-          <ProgressBar label="All transfers" value={0.11} size="s" />
+          <PiecesStrip states={railReel} max={64} label="38 of 64 pieces sent" className="g-app__reel" />
         </div>
       </aside>
       <main className="g-app__main">
@@ -823,17 +809,8 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
               <div className="g-app__titles">
                 <h1 className="dv-title g-app__h1">Session 1</h1>
                 <div className="g-app__nums">
-                  <span>
-                    <b className="dv-num">8</b> files
-                  </span>
-                  <span>
-                    <b className="dv-num">4.24</b> GB
-                  </span>
-                  <span>
-                    <b className="dv-num">{totalPieces}</b> pieces on Discord
-                  </span>
+                  <b className="dv-num">8</b> files, <b className="dv-num">4.24</b> GB, <b className="dv-num">{totalPieces}</b> pieces on Discord
                 </div>
-                <ProgressBar label="Pieces in this folder" done={96} total={96} tone="accent" className="g-app__band" />
               </div>
               <div className="g-app__actions">
                 <MenuButton

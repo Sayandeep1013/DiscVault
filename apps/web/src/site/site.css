@@ -6,8 +6,22 @@ body {
   height: 100%;
   margin: 0;
 }
-body {
+html {
   background: var(--dv-bg);
+}
+/* The page behind the app matches its theme (the theme is set on .dv-root, not on <html>), so an
+   overscroll or a slow paint never shows the other colour. */
+html:has(.dv-root[data-theme="dark"]) {
+  background: #000000;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  html:has(.dv-root[data-theme="system"]) {
+    background: #000000;
+    color-scheme: dark;
+  }
+}
+body {
   color: var(--dv-text);
   font-family: var(--dv-font);
 }
@@ -23,7 +37,7 @@ a.dv-btn {
   display: flex;
   flex-direction: column;
   /* until the app mounts: the same two colours it opens with, the rail and the page */
-  background: linear-gradient(to right, var(--dv-rail) 244px, var(--dv-bg) 244px);
+  background: linear-gradient(to right, var(--dv-rail) 232px, var(--dv-line) 232px 233px, var(--dv-bg) 233px);
 }
 .dv-web-drive > .dv-app-root {
   flex: 1;
@@ -49,16 +63,24 @@ a.dv-btn {
   gap: 24px;
   height: 56px;
   flex: none;
-  padding: 0 24px;
+  padding: 0 var(--dv-gutter);
+  border-bottom: 1px solid var(--dv-line);
+}
+.dv-site__bar[data-surface="rail"] {
+  background: var(--dv-bg);
 }
 .dv-site__brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  color: #fff;
-  font: 400 19px/1 var(--dv-font-display-condensed);
-  font-stretch: semi-condensed;
+  gap: 9px;
+  color: var(--dv-text);
+  font: 500 14.5px/1 var(--dv-font);
+  letter-spacing: -0.03em;
   text-decoration: none;
+}
+.dv-site__brand .dv-mark {
+  width: 20px;
+  height: 20px;
 }
 .dv-site__nav {
   display: flex;
@@ -66,16 +88,18 @@ a.dv-btn {
   margin-left: auto;
 }
 .dv-site__nav a {
-  padding: 7px 12px;
+  padding: 7px 10px;
   border-radius: var(--dv-r-m);
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--dv-text-2);
   font-size: 13px;
   text-decoration: none;
-  transition: background var(--dv-dur-fast) var(--dv-ease);
+  transition:
+    background-color var(--dv-dur-fast) var(--dv-ease),
+    color var(--dv-dur-fast) var(--dv-ease);
 }
 .dv-site__nav a:hover {
   background: var(--dv-hover);
-  color: #fff;
+  color: var(--dv-text);
 }
 .dv-site__nav a:focus-visible,
 .dv-site__brand:focus-visible {
@@ -84,31 +108,62 @@ a.dv-btn {
 }
 .dv-site__main {
   width: 100%;
-  max-width: 720px;
+  max-width: 880px;
   margin: 0 auto;
-  padding: 36px 24px 64px;
+  padding: 56px var(--dv-gutter) 80px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 0;
 }
 .dv-site__main.is-wide {
   max-width: 1040px;
 }
 .dv-site__h1 {
-  margin: 0;
-  font-size: var(--dv-fs-hero);
-  line-height: 1.05;
+  margin: 0 0 14px;
+  font-size: var(--dv-fs-display);
+  letter-spacing: var(--dv-ls-display);
+  line-height: 1;
 }
 .dv-site__lead {
-  margin: -6px 0 4px;
+  max-width: 560px;
+  margin: 0 0 32px;
+  font-size: 15px;
+  letter-spacing: var(--dv-ls-name);
   color: var(--dv-text-2);
   line-height: 1.55;
 }
+.dv-site__h1 + .dv-site__sec {
+  margin-top: 22px;
+}
+/* A card index, not stacked cards: the heading in a 220 px column on the left, the content on the
+   right, sections divided by hairlines. */
 .dv-site__sec {
-  padding: 20px 22px 22px;
-  border: 1px solid var(--dv-line);
-  border-radius: var(--dv-r-xl);
-  background: var(--dv-surface);
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  column-gap: 40px;
+  align-items: start;
+  padding: 26px 0 28px;
+  border-top: 1px solid var(--dv-line);
+}
+.dv-site__sec > * {
+  grid-column: 2;
+}
+/* No row gap: the heading spans the rows, and empty rows must not add space. */
+.dv-site__sec > * + :not(.dv-site__sechead) {
+  margin-top: 12px;
+}
+.dv-site__sec > .dv-site__sechead + * {
+  margin-top: 0;
+}
+.dv-site__sec > .dv-site__sechead {
+  grid-column: 1;
+  grid-row: 1 / span 8;
+  flex-direction: column;
+  align-items: flex-start;
+  margin: 0;
+}
+.dv-site__sec > .dv-seg {
+  justify-self: start;
 }
 .dv-site__sechead {
   display: flex;
@@ -119,7 +174,10 @@ a.dv-btn {
 }
 .dv-site__sechead h2 {
   margin: 0;
-  font-size: var(--dv-fs-h3);
+  font-size: var(--dv-fs-l);
+  font-weight: 500;
+  letter-spacing: var(--dv-ls-head);
+  line-height: 1.3;
 }
 .dv-site__p {
   margin: 0 0 12px;
@@ -142,13 +200,15 @@ a.dv-btn {
   padding: 12px 14px;
   border-radius: var(--dv-r-l);
   background: var(--dv-danger-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dv-warm) 30%, transparent);
   color: var(--dv-danger);
   font-size: 13px;
   line-height: 1.5;
 }
 .dv-site__alert.is-ok {
-  background: var(--dv-ok-soft);
-  color: var(--dv-ok);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line-2);
+  color: var(--dv-text);
 }
 .dv-site__alert .dv-icon {
   flex: none;
@@ -162,11 +222,11 @@ a.dv-btn {
   font-size: 12.5px;
 }
 .dv-site__ids dt {
-  color: var(--dv-text-2);
+  color: var(--dv-text-3);
 }
 .dv-site__ids dd {
   margin: 0;
-  font-family: var(--dv-font-mono);
+  font: 400 12.5px/1.3 var(--dv-font-mono);
   overflow-wrap: anywhere;
 }
 .dv-site__list {
@@ -178,7 +238,7 @@ a.dv-btn {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 0;
+  padding: 13px 0;
   border-top: 1px solid var(--dv-line);
 }
 .dv-site__list > li:first-child {
@@ -195,11 +255,12 @@ a.dv-btn {
   gap: 2px;
 }
 .dv-site__t b {
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: var(--dv-ls-name);
 }
 .dv-site__t span {
   font-size: 12px;
-  color: var(--dv-text-2);
+  color: var(--dv-text-3);
 }
 .dv-site__form {
   display: flex;
@@ -224,16 +285,17 @@ a.dv-btn {
   top: 0;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--dv-r-s);
   border: 1px solid var(--dv-line-2);
-  font: 600 12.5px/1 var(--dv-font-display);
+  color: var(--dv-text-2);
+  font: 400 11.5px/1 var(--dv-font-mono);
 }
 .dv-site__steps > li > b {
   display: block;
   margin: 4px 0 6px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-site__steps p {
   margin: 0 0 10px;
@@ -243,7 +305,7 @@ a.dv-btn {
 }
 .dv-site details > summary {
   cursor: pointer;
-  font-weight: 600;
+  font-weight: 500;
   list-style: none;
 }
 .dv-site details > summary::-webkit-details-marker {
@@ -269,14 +331,17 @@ a.dv-btn {
 .dv-site code {
   padding: 1px 5px;
   border-radius: var(--dv-r-xs);
-  background: var(--dv-accent-soft);
-  color: var(--dv-accent-ink);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line-2);
+  color: var(--dv-text);
   font-family: var(--dv-font-mono);
   font-size: 0.92em;
 }
 .dv-site__faq h3 {
   margin: 18px 0 6px;
   font-size: 14px;
+  font-weight: 500;
+  letter-spacing: var(--dv-ls-head);
 }
 .dv-site__faq h3:first-child {
   margin-top: 0;
@@ -307,53 +372,78 @@ a.dv-btn {
 
 .dv-split {
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) minmax(360px, 1fr);
+  grid-template-columns: minmax(360px, 1.1fr) minmax(380px, 1fr);
   min-height: 100vh;
   background: var(--dv-bg);
 }
 .dv-split__art {
+  position: relative;
   display: flex;
   flex-direction: column;
-  padding: 28px 44px 44px;
+  padding: 28px 40px 40px;
+  border-right: 1px solid var(--dv-line);
+  background: var(--dv-bg);
+  color: var(--dv-text);
   overflow: hidden;
 }
-.dv-split__disc {
+/* The only dithered image: black dots on transparent, so the light page shows ink and the dark page
+   (inverted) off-white. Pixelated so the dots stay square. */
+.dv-split__dither {
   flex: 1;
   align-self: center;
-  width: min(300px, 70%);
+  width: min(560px, 82%);
   height: auto;
+  min-height: 0;
   margin: 24px 0;
+  object-fit: contain;
+  image-rendering: pixelated;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.dv-root[data-theme="dark"] .dv-split__dither {
+  filter: invert(0.95);
+}
+@media (prefers-color-scheme: dark) {
+  .dv-root[data-theme="system"] .dv-split__dither {
+    filter: invert(0.95);
+  }
 }
 .dv-split__claim {
-  max-width: 400px;
+  max-width: 380px;
   margin: 0;
-  font: 500 17px/1.45 var(--dv-font-display);
+  font: 400 15px/1.5 var(--dv-font);
+  letter-spacing: var(--dv-ls-name);
+  color: var(--dv-text-2);
 }
 .dv-split__body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 16px;
+  gap: 18px;
   width: 100%;
-  max-width: 480px;
+  max-width: 440px;
   padding: 40px 48px;
   justify-self: center;
 }
 .dv-split__h {
   margin: 0;
-  font-size: 34px;
-  line-height: 1.1;
+  font-size: var(--dv-fs-display);
+  font-weight: 500;
+  letter-spacing: var(--dv-ls-display);
+  line-height: 1;
   overflow-wrap: anywhere;
 }
 .dv-split__sub {
   margin: 0;
+  font-size: 15px;
+  letter-spacing: var(--dv-ls-name);
   color: var(--dv-text-2);
   line-height: 1.55;
 }
 .dv-split__note {
   margin: 0;
   font-size: 12.5px;
-  color: var(--dv-text-2);
+  color: var(--dv-text-3);
 }
 .dv-split__stats {
   display: grid;
@@ -372,12 +462,16 @@ a.dv-btn {
   font-size: 12px;
   color: var(--dv-text-2);
 }
+.dv-split__stats dt {
+  color: var(--dv-text-3);
+}
 .dv-split__stats dd {
   margin: 4px 0 0;
-  font-size: 18px;
-  font-weight: 600;
+  font: 400 18px/1.2 var(--dv-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .dv-split__actions {
+  margin-top: 6px;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -400,6 +494,23 @@ a.dv-btn {
   .dv-site__keys {
     grid-template-columns: 1fr;
   }
+  .dv-site__sec {
+    grid-template-columns: 1fr;
+  }
+  .dv-site__sec > .dv-site__sechead {
+    grid-row: auto;
+    grid-column: 1;
+  }
+  .dv-site__sec > .dv-site__sechead + * {
+    margin-top: 12px;
+  }
+  .dv-site__sec > * {
+    grid-column: 1;
+  }
+  .dv-site__h1,
+  .dv-split__h {
+    font-size: 34px;
+  }
 }
 
 /* a whole row that links somewhere (Settings > Your drives) */
@@ -409,7 +520,7 @@ a.dv-site__t {
   border-radius: var(--dv-r-s);
 }
 a.dv-site__t:hover b {
-  color: var(--dv-accent-ink);
+  color: var(--dv-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -419,5 +530,5 @@ a.dv-site__t:focus-visible {
 }
 .dv-site__failed > svg {
   flex: none;
-  color: var(--dv-marigold);
+  color: var(--dv-warm);
 }

@@ -59,7 +59,9 @@ export {
   StatusPill,
   type ConnectionStatus,
   type EmptyStateProps,
+  type SkeletonColumn,
   type SkeletonProps,
+  type SkeletonRowsProps,
   type StatusPillProps,
 } from "./components/Feedback";
 export { Avatar, AvatarStack, Badge, colorFor, type AvatarProps, type AvatarStackProps, type BadgeProps } from "./components/People";

@@ -134,7 +134,7 @@ export function Dialog({
     if (!mounted) return;
     setLeaving(true);
     restoreFocus();
-    const t = setTimeout(() => setMounted(false), 260);
+    const t = setTimeout(() => setMounted(false), 160); // the 140 ms exit, and a frame
     return () => clearTimeout(t);
     // biome-ignore lint/correctness/useExhaustiveDependencies: runs on open changes only
   }, [open]);

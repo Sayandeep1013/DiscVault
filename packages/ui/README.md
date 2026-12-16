@@ -42,7 +42,9 @@ Why not the alternatives:
 
 Plain CSS works the same in Next, Vite, Vitest (styles aren't needed for behaviour tests) and a static HTML build. Themes switch at runtime with one attribute and no re-render. The selectors are single classes, so they beat element resets such as Tailwind's preflight, and an app can still override any of them with one later rule. There are no cascade layers on purpose: unlayered resets would otherwise win over every component style.
 
-Fonts: Bahnschrift (headings and numbers) ships with Windows and isn't redistributable, so it is listed first and never bundled. Barlow and Barlow Condensed (SIL OFL, already in the desktop app) are bundled as fallbacks for other systems and for CI screenshots. Body text uses Segoe UI Variable with a system stack.
+Look: the "Pieces" restyle (direction "archive", picked in R-D9): monochrome, flat, small radii, 160 ms motion. Light is the true inverse of dark (paper `#FCFCFB` and ink `#0A0A0A`; vault black `#000` and off-white `#F2F2EE`). The one warm hue (`--dv-warm`) is for Delete, offline and warnings only. The signature is the reel: `PiecesStrip` draws every 9 MB piece as a frame.
+
+Fonts: **Geist** for words (weights 400 and 500; 600 only marks a search match) and **Geist Mono** for measurements (sizes, piece counts, IDs, key caps). Both are SIL OFL 1.1 (Vercel; `src/fonts/OFL-Geist.txt`) and bundled as variable woff2 files (`src/fonts/`), so the website, the desktop app and CI screenshots set the same type. `.dv-num` sets a number in Geist Mono; `.dv-title` sets a heading in Geist 500 with tight tracking.
 
 ## Components
 

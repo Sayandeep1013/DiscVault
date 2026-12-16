@@ -73,7 +73,7 @@ describe("sorting", () => {
     const files = () =>
       within(within(box).getByRole("group", { name: "Files" }))
         .getAllByRole("option")
-        .map((o) => o.querySelector(".dv-tile__nm")?.textContent);
+        .map((o) => o.querySelector(".dv-tile__nm")?.getAttribute("title"));
     expect(files()).toEqual(["Wedding film.mp4", "Passport scan.pdf", "Tax papers 2025.pdf"]);
     expect(screen.getByRole("button", { name: "Sort: Size, Largest first" })).toBeInTheDocument();
     // Trash keeps its own; back in a folder, Size is remembered.
