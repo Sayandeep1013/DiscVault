@@ -13,6 +13,7 @@ mod commands;
 mod profile;
 mod tray;
 mod updates;
+mod walk;
 mod window;
 
 use std::{
@@ -130,6 +131,7 @@ pub fn run(edition: Edition) {
             commands::pick_channel,
             commands::check_for_updates,
             commands::restart_to_update,
+            commands::walk_paths,
         ])
         .on_window_event(window::on_event)
         .setup(move |app| {

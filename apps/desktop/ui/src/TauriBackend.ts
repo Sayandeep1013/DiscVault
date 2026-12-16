@@ -10,11 +10,13 @@ import {
   type DriveFile,
   type DriveFolder,
   type DriveId,
+  type DropPosition,
   type FolderRef,
   type Invite,
   type InvitePreview,
   type Listing,
   type Member,
+  type NativeDrop,
   type NewInvite,
   PIECE_SIZE,
   type Place,
@@ -23,6 +25,7 @@ import {
   type Transfer,
   type UploadItem,
   type UploadPlan,
+  type UploadSource,
 } from "@discvault/drive";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -44,15 +47,27 @@ import type { TransferRow } from "./generated/TransferRow";
  * engine those commands.
  *
  * Desktop extras outside the interface: start(), signIn(), onSnapshot() for the
- * sign-in gate and status line, and onNativeDrop() for Explorer drops.
+ * sign-in gate and status line, and fromPaths() (the screens' Pickers.fromPaths,
+ * which they require next to onNativeDrop) for walking Explorer drops.
  */
 
-/** An Explorer drag over the window, with full paths on enter and drop. */
-export type NativeDrop =
-  | { type: "enter"; paths: string[] }
-  | { type: "over" }
-  | { type: "drop"; paths: string[] }
-  | { type: "leave" };
+/**
+ * Dropped paths walked by the shell (`walk_paths`): the shape of the screens'
+ * DroppedTree, every file with its size and its path relative to the drop, every
+ * folder (empty ones too). `skipped`: full paths left out (folder links, unreadable).
+ */
+export interface WalkedDrop {
+  entries: { path: string; size: number; source: UploadSource }[];
+  folders: string[];
+  hasFolders: boolean;
+  skipped: string[];
+}
+
+/** Tauri's physical pixels as the CSS pixels the page lays out in. */
+function cssPosition(p: { x: number; y: number }): DropPosition {
+  const ratio = window.devicePixelRatio || 1;
+  return { x: p.x / ratio, y: p.y / ratio };
+}
 
 /** The drive for files in no shared server (an account without shared servers has only this one). */
 export const OWN_DRIVE: DriveId = "";
@@ -189,13 +204,13 @@ export class TauriBackend implements DriveBackend {
         const p = event.payload;
         switch (p.type) {
           case "enter":
-            this.dispatchDrop({ type: "enter", paths: p.paths });
+            this.dispatchDrop({ type: "enter", paths: p.paths, position: cssPosition(p.position) });
             break;
           case "drop":
-            this.dispatchDrop({ type: "drop", paths: p.paths });
+            this.dispatchDrop({ type: "drop", paths: p.paths, position: cssPosition(p.position) });
             break;
           case "over":
-            this.dispatchDrop({ type: "over" });
+            this.dispatchDrop({ type: "over", position: cssPosition(p.position) });
             break;
           default:
             this.dispatchDrop({ type: "leave" });
@@ -205,6 +220,14 @@ export class TauriBackend implements DriveBackend {
     return () => {
       this.dropHandlers.delete(handler);
     };
+  }
+
+  /**
+   * Dropped paths as a tree (Pickers.fromPaths in @discvault/screens): folders
+   * walked by the shell, every file with its real size, empty folders kept.
+   */
+  fromPaths(paths: string[]): Promise<WalkedDrop> {
+    return call<WalkedDrop>("walk_paths", { paths });
   }
 
   /** Hands a drop to the handlers: from the webview event, or from the CI test hook (main.tsx). */
