@@ -6,4 +6,7 @@ import type { Snapshot } from "./Snapshot";
 import type { Status } from "./Status";
 import type { TransferRow } from "./TransferRow";
 
+/**
+ * One push to the webview. JSON: `{ "event": "files", "data": [ … ] }`.
+ */
 export type DriveEvent = { "event": "snapshot", "data": Snapshot } | { "event": "gate", "data": Gate } | { "event": "account", "data": Account | null } | { "event": "files", "data": Array<FileRow> } | { "event": "transfer", "data": TransferRow } | { "event": "transferGone", "data": string } | { "event": "status", "data": Status };

@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { launchApp, type RunningApp } from "./app";
+import { launchApp } from "./app";
 import { startFakeServer } from "./fake-server.mjs";
 
 // The T1.4 smoke test (ARCHITECTURE §8): the list shows the fixtures; an
@@ -11,7 +11,7 @@ import { startFakeServer } from "./fake-server.mjs";
 
 const MiB = 1024 * 1024;
 let server: Awaited<ReturnType<typeof startFakeServer>>;
-let app: RunningApp;
+let app: Awaited<ReturnType<typeof launchApp>>;
 
 test.describe.configure({ mode: "serial" });
 
@@ -45,6 +45,7 @@ async function drop(paths: string[]) {
 }
 
 test("the page is served from the exe, not a dev server", async () => {
+  test.info().annotations.push({ type: "cdp-route", description: `${app.route}: ${app.notes.join(" | ")}` });
   expect(app.page.url()).toMatch(/^http:\/\/tauri\.localhost\//);
 });
 

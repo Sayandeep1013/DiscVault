@@ -58,8 +58,28 @@ pub fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // WebView2's cache with DiscVault's data, not under %LOCALAPPDATA%\<identifier>
         .data_directory(store::data_dir().join("webview"));
     #[cfg(feature = "test-hooks")]
-    let builder = builder.initialization_script("window.__DISCVAULT_TEST_HOOKS__ = true;");
+    let builder = test_hooks(builder);
     builder.build()
+}
+
+/// CI only: the JS drop hook, and WebView2's remote debugging through Tauri's
+/// own setting when `DISCVAULT_CDP_PORT` is set (the e2e-ui fallback when the
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` route gives no port). Setting
+/// browser args replaces wry's defaults, so they are repeated here.
+#[cfg(feature = "test-hooks")]
+fn test_hooks<'a>(
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let builder = builder.initialization_script("window.__DISCVAULT_TEST_HOOKS__ = true;");
+    match std::env::var("DISCVAULT_CDP_PORT")
+        .ok()
+        .and_then(|p| p.trim().parse::<u16>().ok())
+    {
+        Some(port) => builder.additional_browser_args(&format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
+        )),
+        None => builder,
+    }
 }
 
 /// Close hides to the tray (unless Settings says closing quits); the webview

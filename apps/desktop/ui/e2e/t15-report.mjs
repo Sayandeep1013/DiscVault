@@ -23,10 +23,11 @@ const rows = [
   ["DiscVaultNext.exe", `${exe.exeMB} MB`, "≤ 12 MB", exe.exeMB <= 12],
   ["UI bundle, JS + CSS", `${(ui.code / KB).toFixed(1)} KB`, "≤ 1.5 MB", ui.code <= 1.5 * KB * KB],
   ["UI fonts", `${(ui.fonts / KB).toFixed(1)} KB`, "≤ 600 KB", ui.fonts <= 600 * KB],
-  ["Memory, window open, idle 30 s, whole tree (working set)", `${open.workingSetMiB} MiB`, "≤ 220 MB", open.workingSetMiB <= 220],
-  ["  same, private bytes", `${open.privateMiB} MiB`, "", null],
-  ["Memory, hidden to tray (not yet destroyed), whole tree", `${hidden.workingSetMiB} MiB (private ${hidden.privateMiB})`, "(no budget)", null],
-  ["Memory, tray, 2 min after close, whole tree", `${tray.workingSetMiB} MiB (private ${tray.privateMiB}), ${tray.processes} process(es)`, "≤ 60 MB", tray.workingSetMiB <= 60],
+  ["Memory, window open, idle 30 s, whole tree, private working set", `${open.privateWorkingSetMiB} MiB`, "≤ 220 MB", open.privateWorkingSetMiB <= 220],
+  ["  same, summed working sets (shared pages counted per process)", `${open.workingSetMiB} MiB`, "≤ 220 MB", open.workingSetMiB <= 220],
+  ["  same, private bytes (committed)", `${open.privateMiB} MiB`, "", null],
+  ["Memory, hidden (memory target low, not yet destroyed), private working set", `${hidden.privateWorkingSetMiB} MiB (working sets ${hidden.workingSetMiB}, private bytes ${hidden.privateMiB})`, "(no budget)", null],
+  ["Memory, tray, 2 min after close, whole tree", `${tray.workingSetMiB} MiB working set (private working set ${tray.privateWorkingSetMiB}), ${tray.processes} process(es)`, "≤ 60 MB", tray.workingSetMiB <= 60],
   ["CPU idle, window open, 30 s", `${open.cpuPercentOfOneCore} %`, "≤ 0.1 %", open.cpuPercentOfOneCore <= 0.1],
   ["CPU idle, hidden, 30 s", `${hidden.cpuPercentOfOneCore} %`, "≤ 0.1 %", hidden.cpuPercentOfOneCore <= 0.1],
   ["CPU idle, tray, 30 s", `${tray.cpuPercentOfOneCore} %`, "≤ 0.1 %", tray.cpuPercentOfOneCore <= 0.1],
@@ -46,7 +47,8 @@ const lines = [
   "Processes per state:",
   "",
   ...m.states.map(
-    (s) => `- ${s.state}: ${s.byProcess.map((p) => `${p.name} ${p.workingSetMiB}/${p.privateMiB}`).join("; ")} (working set/private MiB)`,
+    (s) =>
+      `- ${s.state}: ${s.byProcess.map((p) => `${p.name} ${p.workingSetMiB}/${p.privateWorkingSetMiB}/${p.privateMiB} MiB ${p.cpuPercent}%`).join("; ")} (working set/private working set/private bytes, CPU)`,
   ),
   "",
 ];

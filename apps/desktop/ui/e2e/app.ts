@@ -19,50 +19,98 @@ export function exePath(): string {
   return exe;
 }
 
+export type CdpRoute = "env" | "tauri-args";
+
 /**
  * Starts the app against the fake server with its own profile and data
  * folder, with WebView2's remote debugging on `cdpPort`, then connects
  * Playwright to the app's page.
+ *
+ * Route "env" is Playwright's WebView2 guide: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS,
+ * which WebView2 appends to wry's own arguments. Route "tauri-args" sets the
+ * port through Tauri's additional_browser_args (the shell's test-hooks build
+ * reads DISCVAULT_CDP_PORT). The env route is tried first; if no port opens,
+ * what the WebView2 processes were started with is logged and the app is
+ * started again the other way.
  */
-export async function launchApp(server: string, cdpPort: number, env: Record<string, string> = {}): Promise<RunningApp> {
+export async function launchApp(server: string, cdpPort: number): Promise<RunningApp & { route: CdpRoute; notes: string[] }> {
+  const notes: string[] = [];
   const dataDir = mkdtempSync(join(tmpdir(), "dvnext-e2e-"));
-  const child = spawn(exePath(), [], {
-    env: {
-      ...process.env,
-      DISCVAULT_PROFILE: "ci",
-      DISCVAULT_DATA_DIR: dataDir,
-      DISCVAULT_SERVER: server,
-      DISCVAULT_DISCORD_API: server,
-      DISCVAULT_TEST_SESSION: "ci-device-session",
-      // Playwright's WebView2 route; mixes with wry's own --disable-features args (§10)
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
-      ...env,
-    },
-    stdio: "ignore",
-  });
-  const endpoint = `http://127.0.0.1:${cdpPort}`;
-  await waitFor(async () => (await fetch(`${endpoint}/json/version`)).ok, 60_000, "WebView2's debugging port");
-  const browser = await chromium.connectOverCDP(endpoint);
-  let page: Page | undefined;
-  await waitFor(
-    async () => {
-      page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith("http://tauri.localhost"));
-      return page !== undefined;
-    },
-    30_000,
-    "the app's page",
-  );
-  if (!page) throw new Error("no app page");
-  return {
-    child,
-    browser,
-    page,
-    dataDir,
-    async close() {
-      await browser.close().catch(() => {});
+  for (const route of ["env", "tauri-args"] as const) {
+    const port = route === "env" ? cdpPort : cdpPort + 1;
+    const child = spawn(exePath(), [], {
+      env: {
+        ...process.env,
+        DISCVAULT_PROFILE: "ci",
+        DISCVAULT_DATA_DIR: dataDir,
+        DISCVAULT_SERVER: server,
+        DISCVAULT_DISCORD_API: server,
+        DISCVAULT_TEST_SESSION: "ci-device-session",
+        ...(route === "env"
+          ? { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` }
+          : { DISCVAULT_CDP_PORT: String(port) }),
+      },
+      stdio: "ignore",
+    });
+    const endpoint = `http://127.0.0.1:${port}`;
+    try {
+      await waitFor(async () => (await fetch(`${endpoint}/json/version`)).ok, 45_000, `WebView2's debugging port (${route})`);
+    } catch (e) {
+      notes.push(`${route}: no debugging port after 45 s; app running: ${child.exitCode === null}`);
+      notes.push(diagnose(child.pid));
+      console.warn(notes.join("\n"));
       killTree(child.pid);
-    },
-  };
+      await new Promise((r) => setTimeout(r, 2000));
+      if (route === "tauri-args") throw e;
+      continue;
+    }
+    notes.push(`${route}: debugging port open`);
+    console.log(notes.join("\n"));
+    const browser = await chromium.connectOverCDP(endpoint);
+    let page: Page | undefined;
+    await waitFor(
+      async () => {
+        page = browser
+          .contexts()
+          .flatMap((c) => c.pages())
+          .find((p) => p.url().startsWith("http://tauri.localhost"));
+        return page !== undefined;
+      },
+      30_000,
+      "the app's page",
+    );
+    if (!page) throw new Error("no app page");
+    return {
+      child,
+      browser,
+      page,
+      dataDir,
+      route,
+      notes,
+      async close() {
+        await browser.close().catch(() => {});
+        killTree(child.pid);
+      },
+    };
+  }
+  throw new Error("unreachable");
+}
+
+/** The WebView2 processes under the app, their command lines, and the TCP ports they listen on. */
+function diagnose(pid: number | undefined): string {
+  if (!pid) return "no pid";
+  const script = `
+$all = Get-CimInstance Win32_Process
+$ids = @(${pid}); $i = 0
+while ($i -lt $ids.Count) { $ids += @($all | Where-Object ParentProcessId -eq $ids[$i] | ForEach-Object ProcessId); $i++ }
+$all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { "$($_.ProcessId) $($_.Name): $($_.CommandLine)" }
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess } | ForEach-Object { "listening: $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)" }
+`;
+  try {
+    return execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  } catch (e) {
+    return `diagnose failed: ${String(e)}`;
+  }
 }
 
 /** Ends the app and every WebView2 process under it (Windows doesn't on its own). */

@@ -8,11 +8,11 @@
 //
 //   node e2e/measure.mjs <out.json>      (DISCVAULT_NEXT_EXE = the exe)
 //
-// Memory is the sum over the process tree of the working set and of private
-// bytes (Win32_Process WorkingSetSize, PrivatePageCount). Summed working sets
-// count pages shared between WebView2's processes more than once, so they
-// overstate a little. CPU is the tree's user + kernel time over the 30 s
-// window, as a share of one core.
+// Memory is summed over the process tree three ways: working set (counts the
+// pages WebView2's processes share once per process, so it overstates),
+// private working set (what Task Manager's Memory column shows; the fairest
+// sum) and private bytes (committed). CPU is the tree's user + kernel time
+// over the 30 s window, as a share of one core, also per process.
 
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -32,9 +32,12 @@ function tree(root) {
   const ps = [
     "-NoProfile",
     "-Command",
-    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,WorkingSetSize,PrivatePageCount,UserModeTime,KernelModeTime | ConvertTo-Json -Compress",
+    "@{ procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,WorkingSetSize,PrivatePageCount,UserModeTime,KernelModeTime); " +
+      "perf = @(Get-CimInstance Win32_PerfRawData_PerfProc_Process | Select-Object IDProcess,WorkingSetPrivate) } | ConvertTo-Json -Compress -Depth 3",
   ];
-  const all = JSON.parse(execFileSync("powershell", ps, { encoding: "utf8", maxBuffer: 64 * MiB }));
+  const got = JSON.parse(execFileSync("powershell", ps, { encoding: "utf8", maxBuffer: 64 * MiB }));
+  const all = got.procs;
+  const privateWs = new Map(got.perf.map((p) => [p.IDProcess, Number(p.WorkingSetPrivate)]));
   const kids = new Map();
   for (const p of all) {
     if (!kids.has(p.ParentProcessId)) kids.set(p.ParentProcessId, []);
@@ -48,6 +51,7 @@ function tree(root) {
     pid: p.ProcessId,
     name: p.Name,
     ws: Number(p.WorkingSetSize),
+    pws: privateWs.get(p.ProcessId) ?? 0,
     priv: Number(p.PrivatePageCount),
     cpu100ns: Number(p.UserModeTime) + Number(p.KernelModeTime),
   }));
@@ -59,6 +63,7 @@ function sample(root) {
     at: Date.now(),
     procs,
     ws: procs.reduce((n, p) => n + p.ws, 0),
+    pws: procs.reduce((n, p) => n + p.pws, 0),
     priv: procs.reduce((n, p) => n + p.priv, 0),
     cpu100ns: procs.reduce((n, p) => n + p.cpu100ns, 0),
   };
@@ -70,18 +75,26 @@ async function measure(root, label, ms) {
   await sleep(ms);
   const b = sample(root);
   const before = new Map(a.procs.map((p) => [p.pid, p.cpu100ns]));
-  let cpu = 0;
-  for (const p of b.procs) cpu += p.cpu100ns - (before.get(p.pid) ?? p.cpu100ns);
   const secs = (b.at - a.at) / 1000;
+  const pct = (p) => ((p.cpu100ns - (before.get(p.pid) ?? p.cpu100ns)) / 1e7 / secs) * 100;
+  const cpu = b.procs.reduce((n, p) => n + pct(p), 0);
   const result = {
     state: label,
     seconds: secs,
     processes: b.procs.length,
     workingSetMiB: +(b.ws / MiB).toFixed(1),
+    privateWorkingSetMiB: +(b.pws / MiB).toFixed(1),
     privateMiB: +(b.priv / MiB).toFixed(1),
     exeWorkingSetMiB: +((b.procs.find((p) => p.pid === root)?.ws ?? 0) / MiB).toFixed(1),
-    cpuPercentOfOneCore: +((cpu / 1e7 / secs) * 100).toFixed(3),
-    byProcess: b.procs.map((p) => ({ name: p.name, pid: p.pid, workingSetMiB: +(p.ws / MiB).toFixed(1), privateMiB: +(p.priv / MiB).toFixed(1) })),
+    cpuPercentOfOneCore: +cpu.toFixed(3),
+    byProcess: b.procs.map((p) => ({
+      name: p.name,
+      pid: p.pid,
+      workingSetMiB: +(p.ws / MiB).toFixed(1),
+      privateWorkingSetMiB: +(p.pws / MiB).toFixed(1),
+      privateMiB: +(p.priv / MiB).toFixed(1),
+      cpuPercent: +pct(p).toFixed(3),
+    })),
   };
   console.log(JSON.stringify({ ...result, byProcess: undefined }));
   return result;
@@ -108,7 +121,7 @@ const child = spawn(exe, [], {
 const pid = child.pid;
 const results = { exe, startedAt: new Date().toISOString(), states: [] };
 try {
-  await sleep(15_000); // start, first paint, the library read
+  await sleep(30_000); // start, first paint, the library read, WebView2's first-run work
   const requests = server.stats().requests;
   results.states.push(await measure(pid, "open", 30_000));
   results.serverRequestsWhileOpenIdle = server.stats().requests - requests;
