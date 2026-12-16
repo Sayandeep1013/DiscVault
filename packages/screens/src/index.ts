@@ -17,6 +17,8 @@ export {
   sameRoute,
   segmentsFromPathname,
   segmentsOf,
+  type SearchKind,
+  type SearchRoute,
   type ViewName,
 } from "./app/routes";
 export { useMemoryNav } from "./app/useMemoryNav";

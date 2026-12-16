@@ -38,7 +38,7 @@ export function JoinView({ state, code, onJoin, onSignIn }: { state: JoinState; 
         <p className="dv-split__sub">Ask the person who sent it for a new link.</p>
         <div className="dv-split__actions">
           <a href="/" className="dv-btn dv-btn--secondary">
-            <span className="dv-btn__label">Go to your files</span>
+            <span className="dv-btn__label">Go to My files</span>
           </a>
         </div>
       </>

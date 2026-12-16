@@ -45,9 +45,9 @@ export {
   type SwitchProps,
   type TextFieldProps,
 } from "./components/Controls";
-export { Breadcrumbs, type BreadcrumbsProps, type Crumb } from "./components/Breadcrumbs";
+export { Breadcrumbs, type BreadcrumbsHandle, type BreadcrumbsProps, type Crumb } from "./components/Breadcrumbs";
 export { Tree, type TreeNode, type TreeProps } from "./components/Tree";
-export { FileList, type FileColumn, type FileCollectionProps, type FileListProps, type RowAction } from "./components/FileList";
+export { FileList, type FileColumn, type FileCollectionProps, type FileListProps, nameTail, type RowAction } from "./components/FileList";
 export { FileGrid, type FileGridProps } from "./components/FileGrid";
 export { SelectionBar, type SelectionAction, type SelectionBarProps } from "./components/SelectionBar";
 export { PiecesStrip, type PiecesStripProps } from "./components/PiecesStrip";

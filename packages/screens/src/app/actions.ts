@@ -1,6 +1,6 @@
 "use client";
 import { type ActionResult, type Drive, DriveError, type DriveItem, type FolderRef, refOf } from "@discvault/drive";
-import { plural, useToast } from "@discvault/ui";
+import { formatSize, plural, useToast } from "@discvault/ui";
 import { useMemo } from "react";
 import { describe } from "../lib/items";
 import type { UploadEntry } from "../lib/pick";
@@ -139,15 +139,15 @@ export function useActions() {
       deleteForever(items: DriveItem[]) {
         ctx.openDialog({
           kind: "confirm",
-          title: items.length === 1 ? `Delete ${describe(items)} for good?` : `Delete ${describe(items)} for good?`,
+          title: `Delete ${describe(items)} forever?`,
           body: "Their pieces leave Discord now. This can't be undone.",
-          confirm: "Delete for good",
+          confirm: "Delete forever",
           danger: true,
           onConfirm: async () => {
             try {
               const r = await backend.deleteForever(items.map(refOf));
               refresh();
-              if (r.done) toast.show({ icon: "trash", message: `Deleted ${describe(items)} for good` });
+              if (r.done) toast.show({ icon: "trash", message: `Deleted ${describe(items)} forever` });
               warnRefused(r, "delete");
             } catch (err) {
               fail(err);
@@ -203,7 +203,8 @@ export function useActions() {
           await navigator.clipboard.writeText(url);
           toast.show({ icon: "link", message: "Link copied. People in this drive can open it." });
         } catch {
-          toast.show({ icon: "link", message: url, duration: 10000 });
+          // A toast can't be selected and goes away: give the link a field to copy it from.
+          ctx.openDialog({ kind: "copy", title: `Copy the link to “${it.name}”`, url });
         }
       },
       async createFolder(at: FolderRef, name: string): Promise<string | null> {
@@ -221,6 +222,28 @@ export function useActions() {
         if (!entries.length) return;
         if (drive && !drive.canUpload) {
           fail(new DriveError(`You can download from ${drive.name}, but not upload: you have no channel there.`));
+          return;
+        }
+        // Files over the website's limit would only fail later: say so before anything starts.
+        const limit = drive?.uploadLimitBytes ?? null;
+        const over = limit ? entries.filter((e) => e.size > limit) : [];
+        if (limit && over.length) {
+          const fine = entries.filter((e) => e.size <= limit);
+          const what =
+            over.length === 1
+              ? `“${over[0]?.path.split("/").pop()}” is over ${formatSize(limit)}`
+              : `${over.length} files are over ${formatSize(limit)}`;
+          if (!fine.length) {
+            fail(new DriveError(`${what}, so ${over.length === 1 ? "it" : "they"} can only go up from the desktop app.`));
+            return;
+          }
+          ctx.openDialog({
+            kind: "confirm",
+            title: `Upload the other ${plural(fine.length, "file")}?`,
+            body: `${what} and can only go up from the desktop app. The rest can go up now.`,
+            confirm: `Upload ${plural(fine.length, "file")}`,
+            onConfirm: () => a.uploadFiles(to, folderPath, fine, drive),
+          });
           return;
         }
         try {

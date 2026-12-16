@@ -3,6 +3,7 @@ import { Avatar, IconButton, MenuButton, type MenuEntry, SearchTrigger, StatusPi
 import type { Ref } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
+import { useKeys } from "../app/keys";
 
 const THEME_ICON = { light: "sun", dark: "moon", system: "monitor" } as const;
 const THEME_LABEL = { light: "Light", dark: "Dark", system: "System" } as const;
@@ -15,6 +16,7 @@ const THEME_LABEL = { light: "Light", dark: "Dark", system: "System" } as const;
 export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; menuOpen?: boolean; menuRef?: Ref<HTMLButtonElement> }) {
   const { me, connection, openDialog, transfers, panel, setPanel, theme, setTheme, links } = useDrive();
   const actions = useActions();
+  const keys = useKeys();
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued").length;
   const failed = transfers.filter((t) => t.status === "failed").length;
 
@@ -26,7 +28,7 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
       id: "transfers",
       label: active ? `Transfers (${active} moving)` : failed ? `Transfers (${failed} failed)` : "Transfers",
       icon: "transfer",
-      keys: "Ctrl+J",
+      keys: keys.transfers,
       onSelect: () => setPanel("transfers"),
     },
     { type: "separator" },
@@ -35,7 +37,7 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
       (t): MenuEntry => ({ id: `theme-${t}`, label: THEME_LABEL[t], icon: THEME_ICON[t], checked: theme === t, onSelect: () => setTheme(t) })
     ),
     { type: "separator" },
-    { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: "?", onSelect: () => openDialog({ kind: "keys" }) },
+    { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: keys.help, onSelect: () => openDialog({ kind: "keys" }) },
     ...(links.help ? [{ id: "help", label: "Help", icon: "info" as const, onSelect: () => go(links.help) }] : []),
     { type: "separator" },
     {
@@ -65,7 +67,7 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
         <IconButton
           icon="transfer"
           label={failed && !active ? `Transfers: ${failed} failed` : `Transfers: ${active} moving`}
-          keys="Ctrl+J"
+          keys={keys.transfers}
           badge={active || failed}
           pressed={panel === "transfers"}
           onClick={() => setPanel(panel === "transfers" ? null : "transfers")}

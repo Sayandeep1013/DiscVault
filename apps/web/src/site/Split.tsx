@@ -27,7 +27,7 @@ export function Split({ children, claim }: { children: ReactNode; claim?: ReactN
             </a>
             <DiscMark size={300} variant="reverse" assemble className="dv-split__disc" />
             <p className="dv-split__claim">
-              {claim ?? "Your files, kept in pieces on a Discord server you own. Any size, and they're yours to get back whenever you want."}
+              {claim ?? "Your files, kept in pieces on a Discord server you own. Big files too (the desktop app has no size limit), and they're yours to get back whenever you want."}
             </p>
           </div>
           <main className="dv-split__body">{children}</main>

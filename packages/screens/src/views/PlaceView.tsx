@@ -1,17 +1,6 @@
 "use client";
 import { type Drive, type DriveItem, TRASH_DAYS } from "@discvault/drive";
-import {
-  Badge,
-  Button,
-  cx,
-  EmptyState,
-  formatCount,
-  formatSize,
-  IconButton,
-  initials,
-  SegmentedControl,
-  SkeletonRows,
-} from "@discvault/ui";
+import { Badge, Button, cx, EmptyState, formatCount, formatSize, initials, plural, SkeletonRows } from "@discvault/ui";
 import { useMemo } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
@@ -19,7 +8,7 @@ import type { Loc } from "../app/location";
 import { totals } from "../lib/items";
 import { ItemsView } from "../parts/ItemsView";
 import { LoadFailed } from "../parts/LoadFailed";
-import { SizeNum } from "./FolderView";
+import { ViewControls } from "./FolderView";
 
 const TITLES = { starred: "Starred", recent: "Recent", trash: "Trash" } as const;
 
@@ -31,7 +20,7 @@ export interface PlaceViewProps {
 
 /** Starred, Recent and Trash: lists across every drive. */
 export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) {
-  const { view, setView, panel, setPanel, nav } = useDrive();
+  const { nav } = useDrive();
   const actions = useActions();
   const listing = useListing(loc.place);
   const which = loc.route.view as keyof typeof TITLES;
@@ -49,7 +38,7 @@ export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) 
         Star the files and folders you open often: select them and press S, or pick Star in their menu. They'll wait for you here, from every drive.
       </EmptyState>
     ) : which === "recent" ? (
-      <EmptyState art="clock" title="Nothing opened yet" actions={<Button onClick={() => nav.go({ view: "drive", path: [] })}>Go to your files</Button>}>
+      <EmptyState art="clock" title="Nothing opened yet" actions={<Button onClick={() => nav.go({ view: "drive", path: [] })}>Go to My files</Button>}>
         Files you download show up here, newest first, so you can find them again.
       </EmptyState>
     ) : (
@@ -61,45 +50,33 @@ export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) 
   return (
     <div className="dv-app__content">
       <header className="dv-app__head">
-        <div className="dv-app__titlerow">
-          <div className="dv-app__titles">
-            <h1 className="dv-title dv-app__h1">{TITLES[which]}</h1>
-            <div className="dv-app__nums">
-              {which === "trash" ? (
-                <span>
-                  Things stay here {TRASH_DAYS} days, then they're deleted for good and their pieces leave Discord. Restore puts one back where it was.
-                </span>
-              ) : listing.loading || failed ? null : (
-                <>
-                  <span>
-                    <b className="dv-num">{formatCount(items.length)}</b> {items.length === 1 ? "item" : "items"}
-                  </span>
-                  <SizeNum bytes={sum.bytes} />
-                  <span className="dv-dim">from every drive</span>
-                </>
-              )}
-            </div>
-          </div>
-          <div className="dv-app__actions">
+        <div className="dv-app__loc">
+          <h1 className="dv-title dv-app__h1">{TITLES[which]}</h1>
+        </div>
+        <p className="dv-app__meta">
+          {which === "trash" ? (
+            <span>
+              Things stay here {TRASH_DAYS} days, then they're deleted forever and their pieces leave Discord. Restore puts one back where it was.
+            </span>
+          ) : listing.loading || failed || !items.length ? null : (
+            <span>
+              {plural(items.length, "item")} · {formatSize(sum.bytes)} · from every drive
+            </span>
+          )}
+        </p>
+      </header>
+      <ItemsView
+        commands={
+          <>
             {which === "trash" && items.length ? (
               <Button variant="danger" icon="trash" onClick={() => actions.emptyTrash(items)}>
                 Empty Trash
               </Button>
             ) : null}
-            <SegmentedControl
-              label="View"
-              value={view}
-              onChange={setView}
-              options={[
-                { value: "list", label: "List", icon: "list", iconOnly: true },
-                { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
-              ]}
-            />
-            <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
-          </div>
-        </div>
-      </header>
-      <ItemsView
+            <span className="dv-app__grow" />
+            <ViewControls />
+          </>
+        }
         items={items}
         label={TITLES[which]}
         mode={which === "trash" ? "trash" : "flat"}
@@ -143,20 +120,20 @@ export function SharedView() {
   return (
     <div className="dv-app__content">
       <header className="dv-app__head">
-        <div className="dv-app__titlerow">
-          <div className="dv-app__titles">
-            <h1 className="dv-title dv-app__h1">Shared with me</h1>
-            <div className="dv-app__nums">
-              <span>Drives your friends invited you to. Everything in them is yours to download.</span>
-            </div>
-          </div>
-          <div className="dv-app__actions">
-            <Button icon="link" onClick={() => openDialog({ kind: "join" })}>
-              Join with a link
-            </Button>
-          </div>
+        <div className="dv-app__loc">
+          <h1 className="dv-title dv-app__h1">Shared with me</h1>
         </div>
+        <p className="dv-app__meta">
+          <span>Drives your friends invited you to. Everything in them is yours to download.</span>
+        </p>
       </header>
+      <div className="dv-app__bar">
+        <div className="dv-app__cmd" role="toolbar" aria-label="Commands">
+          <Button icon="link" onClick={() => openDialog({ kind: "join" })}>
+            Join with a link
+          </Button>
+        </div>
+      </div>
       {!drives && drivesError ? (
         <LoadFailed what="Your drives" error={drivesError} onRetry={reloadDrives} />
       ) : !drives ? (
