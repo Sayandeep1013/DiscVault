@@ -142,9 +142,12 @@ function SceneApp({ def, backend, storage, theme }: { def: SceneDef; backend: Dr
       theme={theme}
       scene={scene}
       links={{ setup: "#setup", settings: "#settings", classic: "#classic" }}
+      now={fixtureNow}
     />
   );
 }
+
+const fixtureNow = () => FIXTURE_NOW;
 
 function Frame({ def, theme }: { def: SceneDef; theme: Theme }) {
   const [ready, setReady] = useState<{ backend: FakeBackend; storage: StorageLike } | null>(null);

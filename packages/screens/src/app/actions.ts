@@ -10,6 +10,16 @@ import type { Route } from "./routes";
 const message = (err: unknown): string =>
   err instanceof DriveError || err instanceof Error ? err.message : "Something went wrong. Try again.";
 
+/** "3 folders with 12 files inside, and 2 files": what emptying Trash deletes, folders' contents included. */
+export function trashCount(items: readonly DriveItem[]): string {
+  const folders = items.filter((i) => i.kind === "folder");
+  const files = items.length - folders.length;
+  const inside = folders.reduce((n, f) => n + (f.kind === "folder" ? (f.stats?.files ?? 0) : 0), 0);
+  if (!folders.length) return plural(files, "file");
+  const head = inside ? `${plural(folders.length, "folder")} with ${plural(inside, "file")} inside` : plural(folders.length, "folder");
+  return files ? `${head}, and ${plural(files, "file")}` : head;
+}
+
 /** Every action the screens offer, with its toast. Dialogs call these too. */
 export function useActions() {
   const ctx = useDrive();
@@ -97,7 +107,16 @@ export function useActions() {
               action: {
                 label: "Undo",
                 onClick: () => {
-                  void backend.restore(gone.map(refOf)).then(() => refresh());
+                  void backend
+                    .restore(gone.map(refOf))
+                    .then((u) => {
+                      refresh();
+                      warnRefused(u, "put back");
+                    })
+                    .catch((err: unknown) => {
+                      refresh();
+                      toast.show({ tone: "warn", icon: "warn", message: `Couldn't undo, so it's still in Trash. ${message(err)}`, duration: 8000 });
+                    });
                 },
               },
             });
@@ -136,11 +155,12 @@ export function useActions() {
           },
         });
       },
-      emptyTrash(count: number) {
+      /** `items`: Trash's rows. Folders count with what's inside them. */
+      emptyTrash(items: DriveItem[]) {
         ctx.openDialog({
           kind: "confirm",
           title: "Empty Trash?",
-          body: `${plural(count, "item")} will be deleted for good, and their pieces leave Discord. This can't be undone.`,
+          body: `${trashCount(items)} will be deleted for good, and their pieces leave Discord. This can't be undone.`,
           confirm: "Empty Trash",
           danger: true,
           onConfirm: async () => {
@@ -154,6 +174,28 @@ export function useActions() {
             }
           },
         });
+      },
+      /** Signs out on the server, and forgets this person's saved lists here even if that fails. */
+      async signOut() {
+        let failed: unknown = null;
+        try {
+          await backend.signOut();
+        } catch (err) {
+          failed = err;
+        }
+        ctx.store.clear();
+        if (failed) {
+          toast.show({
+            tone: "warn",
+            icon: "warn",
+            message: `Couldn't reach DiscVault to sign out, so try again to end the session. This browser has forgotten your files. ${message(failed)}`,
+            duration: 10000,
+          });
+          return false;
+        }
+        const to = backend.signInUrl();
+        if (to && typeof window !== "undefined") window.location.assign(to);
+        return true;
       },
       async copyLink(it: DriveItem) {
         const url = ctx.absolute(nav.href(routeOf(it)));

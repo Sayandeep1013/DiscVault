@@ -187,6 +187,10 @@ describe("upload a folder", () => {
     await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
     const dialog = await screen.findByRole("dialog", { name: "Upload “Book 6”" });
     expect(within(dialog).getAllByText(/6 files/).length).toBeGreaterThan(0);
+    // Book 6, Book 1 and two sessions: the top folder counts, the same in the subtitle, the tile and the root row.
+    expect(within(dialog).getByText("4 folders, 6 files, with every folder kept as it is.")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("4 folders, 6 files")).toHaveLength(1);
+    expect(within(dialog).getByText("folders").previousElementSibling?.textContent).toBe("4");
     const tree = within(dialog).getByRole("tree", { name: "What will go up" });
     expect(within(tree).getByRole("treeitem", { name: /^Session 1/ })).toBeInTheDocument();
     expect(within(tree).getByRole("treeitem", { name: /^Session 2/ })).toBeInTheDocument();

@@ -27,18 +27,36 @@ interface Option {
   more?: boolean;
 }
 
-function highlight(text: string, q: string): ReactNode {
-  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+/**
+ * Where `needle` first occurs in `text`, ignoring case, as offsets into `text` itself. Lower-casing
+ * can change a string's length ("İ" becomes two characters), so offsets found in a lower-cased
+ * copy would mark the wrong letters.
+ */
+export function findIgnoringCase(text: string, needle: string): [number, number] | null {
+  const n = needle.toLowerCase();
+  if (!n) return null;
+  for (let i = 0; i < text.length; i++) {
+    let low = "";
+    for (let j = i; j < text.length; j++) {
+      low += text.charAt(j).toLowerCase();
+      if (low === n) return [i, j + 1];
+      if (!n.startsWith(low)) break;
+    }
+  }
+  return null;
+}
+
+export function highlight(text: string, q: string): ReactNode {
+  const words = q.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return text;
-  const lower = text.toLowerCase();
   // Mark the longest matching run: the whole query, else each word.
-  const whole = lower.indexOf(q.trim().toLowerCase());
+  const whole = findIgnoringCase(text, q.trim());
   const spans: Array<[number, number]> = [];
-  if (whole >= 0) spans.push([whole, whole + q.trim().length]);
+  if (whole) spans.push(whole);
   else
     for (const w of words) {
-      const i = lower.indexOf(w);
-      if (i >= 0) spans.push([i, i + w.length]);
+      const at = findIgnoringCase(text, w);
+      if (at) spans.push(at);
     }
   if (!spans.length) return text;
   spans.sort((a, b) => a[0] - b[0]);

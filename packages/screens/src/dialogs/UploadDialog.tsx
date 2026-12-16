@@ -9,9 +9,11 @@ import { summarizeUpload, type TreeSummary, type UploadEntry } from "../lib/pick
 
 const TOP = "__top__";
 
-function counts(n: TreeSummary): string {
+/** Folders and files in `n`. `withSelf` counts `n` too: the folder being uploaded is one of them. */
+function counts(n: TreeSummary, withSelf = false): string {
+  const folders = n.folders + (withSelf ? 1 : 0);
   const parts = [];
-  if (n.folders) parts.push(plural(n.folders, "folder"));
+  if (folders) parts.push(plural(folders, "folder"));
   parts.push(plural(n.files, "file"));
   return parts.join(", ");
 }
@@ -42,6 +44,8 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
   const tree = useMemo(() => summarizeUpload(entries, folders), [entries, folders]);
   const roots = tree.children;
   const single = roots.length === 1 && roots[0] && tree.files === roots[0].files ? roots[0] : null;
+  // Every folder that will exist after the upload, the top one included: the same number everywhere.
+  const folderTotal = single ? single.folders + 1 : tree.folders;
   const pieces = useMemo(() => entries.reduce((s, e) => s + piecesOf(e.size), 0), [entries]);
   const targets = (drives ?? []).filter((d) => d.canUpload);
   const [driveId, setDriveId] = useState(to.driveId);
@@ -83,7 +87,7 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
       open
       onClose={onClose}
       title={title}
-      description={single ? `${counts(single)}, with every folder kept as it is.` : "Folders keep their tree."}
+      description={single ? `${counts(single, true)}, with every folder kept as it is.` : "Folders keep their tree."}
       size="l"
       className="dv-up"
       footer={
@@ -125,8 +129,8 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
               <span>pieces</span>
             </div>
             <div>
-              <b className="dv-num">{formatCount(single ? single.folders : tree.folders)}</b>
-              <span>folders</span>
+              <b className="dv-num">{formatCount(folderTotal)}</b>
+              <span>{folderTotal === 1 ? "folder" : "folders"}</span>
             </div>
           </div>
           <div className="dv-up__tree">
@@ -134,7 +138,7 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
               <div className="dv-up__root">
                 <Icon name="folderOpen" size={17} />
                 <b>{single.name}</b>
-                <span className="dv-dim">{counts(single)}</span>
+                <span className="dv-dim">{counts(single, true)}</span>
                 <span className="dv-num dv-up__rootsize">{formatSize(single.bytes)}</span>
               </div>
             ) : null}

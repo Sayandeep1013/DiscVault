@@ -29,10 +29,25 @@ function DriveGlyph({ drive }: { drive: Drive }) {
 }
 
 function DriveSwitcher({ drive, drives }: { drive: Drive | undefined; drives: Drive[] | undefined }) {
-  const { nav, openDialog } = useDrive();
+  const { nav, openDialog, drivesError, reloadDrives } = useDrive();
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement | null>(null);
-  if (!drive) {
+  if (!drives && drivesError) {
+    // The list didn't come: say so and offer another try, never a skeleton that waits forever.
+    return (
+      <button type="button" className="dv-app__drive is-error" onClick={reloadDrives} title="Try loading your drives again">
+        <span className="dv-app__glyph" aria-hidden="true">
+          <Icon name="warn" size={16} />
+        </span>
+        <span className="dv-app__drive-t">
+          <b>Drives didn't load</b>
+          <span>Try again</span>
+        </span>
+        <Icon name="refresh" size={16} />
+      </button>
+    );
+  }
+  if (!drives) {
     return (
       <div className="dv-app__drive is-loading" aria-hidden="true">
         <Skeleton width={32} height={32} radius={9} />
@@ -43,8 +58,10 @@ function DriveSwitcher({ drive, drives }: { drive: Drive | undefined; drives: Dr
       </div>
     );
   }
-  const mine = (drives ?? []).filter((d) => d.role === "owner");
-  const shared = (drives ?? []).filter((d) => d.role !== "owner");
+  const listed = drives.filter((d) => d.id !== "other");
+  const mine = drives.filter((d) => d.role === "owner");
+  const shared = drives.filter((d) => d.role !== "owner");
+  const go = (d: Drive) => nav.go({ view: "drive", driveId: d.id, path: [] });
   return (
     <>
       <button
@@ -54,13 +71,32 @@ function DriveSwitcher({ drive, drives }: { drive: Drive | undefined; drives: Dr
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        title="Switch drive"
+        title={drive ? "Switch drive" : "Open a drive"}
       >
-        <DriveGlyph drive={drive} />
-        <span className="dv-app__drive-t">
-          <b>{drive.name}</b>
-          <span>{driveSub(drive)}</span>
-        </span>
+        {drive ? (
+          <>
+            <DriveGlyph drive={drive} />
+            <span className="dv-app__drive-t">
+              <b>{drive.name}</b>
+              <span>{driveSub(drive)}</span>
+            </span>
+          </>
+        ) : (
+          // Recent, Starred, Shared and Trash span every drive.
+          <>
+            <span className="dv-app__glyph" aria-hidden="true">
+              <Icon name="drive" size={17} />
+            </span>
+            <span className="dv-app__drive-t">
+              <b>All drives</b>
+              <span>
+                {listed.length
+                  ? `${plural(listed.length, "drive")}, ${formatSize(listed.reduce((n, d) => n + d.totalBytes, 0))}`
+                  : "None yet"}
+              </span>
+            </span>
+          </>
+        )}
         <Icon name="chevUpDown" size={16} />
       </button>
       <MenuPopup
@@ -75,18 +111,18 @@ function DriveSwitcher({ drive, drives }: { drive: Drive | undefined; drives: Dr
             id: `drive:${d.id}`,
             label: d.name,
             icon: "drive" as IconName,
-            checked: d.id === drive.id,
-            onSelect: () => nav.go({ view: "drive", driveId: d.id, path: [] }),
+            checked: d.id === drive?.id,
+            onSelect: () => go(d),
           })),
           ...(shared.length ? [{ type: "heading" as const, label: "Shared with you" }] : []),
           ...shared.map((d) => ({
             id: `drive:${d.id}`,
             label: d.name,
             icon: "users" as IconName,
-            checked: d.id === drive.id,
-            onSelect: () => nav.go({ view: "drive", driveId: d.id, path: [] }),
+            checked: d.id === drive?.id,
+            onSelect: () => go(d),
           })),
-          { type: "separator" as const },
+          ...(drives.length ? [{ type: "separator" as const }] : []),
           { id: "join", label: "Join a drive with a link…", icon: "link", onSelect: () => openDialog({ kind: "join" }) },
         ]}
       />

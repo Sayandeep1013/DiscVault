@@ -1,5 +1,5 @@
 "use client";
-import type { Drive, DriveItem } from "@discvault/drive";
+import { type Drive, type DriveItem, TRASH_DAYS } from "@discvault/drive";
 import {
   Badge,
   Button,
@@ -18,6 +18,7 @@ import { useDrive, useListing } from "../app/context";
 import type { Loc } from "../app/location";
 import { totals } from "../lib/items";
 import { ItemsView } from "../parts/ItemsView";
+import { LoadFailed } from "../parts/LoadFailed";
 import { SizeNum } from "./FolderView";
 
 const TITLES = { starred: "Starred", recent: "Recent", trash: "Trash" } as const;
@@ -40,8 +41,10 @@ export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) 
   );
   const sum = totals(items);
 
-  const empty =
-    which === "starred" ? (
+  const failed = !!listing.error && !listing.data;
+  const empty = failed ? (
+    <LoadFailed what={TITLES[which]} error={listing.error} onRetry={listing.reload} />
+  ) : which === "starred" ? (
       <EmptyState art="star" title="Nothing starred yet">
         Star the files and folders you open often: select them and press S, or pick Star in their menu. They'll wait for you here, from every drive.
       </EmptyState>
@@ -51,7 +54,7 @@ export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) 
       </EmptyState>
     ) : (
       <EmptyState art="trash" title="Trash is empty">
-        Deleted files and folders stay here for 30 days, so you can restore them. After that, their pieces leave Discord for good.
+        Deleted files and folders stay here for {TRASH_DAYS} days, so you can restore them. After that, their pieces leave Discord for good.
       </EmptyState>
     );
 
@@ -63,8 +66,10 @@ export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) 
             <h1 className="dv-title dv-app__h1">{TITLES[which]}</h1>
             <div className="dv-app__nums">
               {which === "trash" ? (
-                <span>Things here are deleted for good after 30 days. Their pieces leave Discord then.</span>
-              ) : listing.loading ? null : (
+                <span>
+                  Things stay here {TRASH_DAYS} days, then they're deleted for good and their pieces leave Discord. Restore puts one back where it was.
+                </span>
+              ) : listing.loading || failed ? null : (
                 <>
                   <span>
                     <b className="dv-num">{formatCount(items.length)}</b> {items.length === 1 ? "item" : "items"}
@@ -77,7 +82,7 @@ export function PlaceView({ loc, selected, onSelectionChange }: PlaceViewProps) 
           </div>
           <div className="dv-app__actions">
             {which === "trash" && items.length ? (
-              <Button variant="danger" icon="trash" onClick={() => actions.emptyTrash(items.length)}>
+              <Button variant="danger" icon="trash" onClick={() => actions.emptyTrash(items)}>
                 Empty Trash
               </Button>
             ) : null}
@@ -133,7 +138,7 @@ function DriveCard({ drive }: { drive: Drive }) {
 
 /** Drives other people shared with you. */
 export function SharedView() {
-  const { drives, openDialog } = useDrive();
+  const { drives, drivesError, reloadDrives, openDialog } = useDrive();
   const shared = (drives ?? []).filter((d) => d.role === "member");
   return (
     <div className="dv-app__content">
@@ -152,7 +157,9 @@ export function SharedView() {
           </div>
         </div>
       </header>
-      {!drives ? (
+      {!drives && drivesError ? (
+        <LoadFailed what="Your drives" error={drivesError} onRetry={reloadDrives} />
+      ) : !drives ? (
         <SkeletonRows rows={3} label="Loading drives" />
       ) : shared.length ? (
         <div className="dv-drivecards">

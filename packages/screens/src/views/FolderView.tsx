@@ -8,6 +8,7 @@ import type { Loc } from "../app/location";
 import { totals, uploadRow } from "../lib/items";
 import { entriesFromDrop } from "../lib/pick";
 import { ItemsView } from "../parts/ItemsView";
+import { LoadFailed } from "../parts/LoadFailed";
 
 /** "4.24 GB" as the mockup sets it: the number in Bahnschrift, the unit quiet. */
 export function SizeNum({ bytes }: { bytes: number }) {
@@ -74,14 +75,16 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
   const submitPath = (text: string) => {
     const parts = text.split(/\s*[/\\>]\s*/).map((s) => s.trim()).filter(Boolean);
     if (!parts.length || !drive) return;
-    const other = drives?.find((d) => d.name.toLowerCase() === parts[0]?.toLowerCase());
-    const target = other ?? drive;
-    const rest = other ? parts.slice(1) : parts;
-    if (target.id !== drive.id) return nav.go({ view: "drive", driveId: target.id, path: rest });
+    const named = (d: { name: string }) => d.name.toLowerCase() === parts[0]?.toLowerCase();
+    // This drive's own name first, then its folders: "Movies/2024" stays here when this drive has a
+    // "Movies" folder, even if a friend's drive is called "Movies".
+    const rest = named(drive) ? parts.slice(1) : parts;
     if (!rest.length) return nav.go({ view: "drive", driveId: drive.id, path: [] });
     const f = loc.index ? folderAt(loc.index, rest) : undefined;
-    if (f) nav.go({ view: "drive", driveId: drive.id, path: f.path.split("/") });
-    else toast.show({ icon: "warn", tone: "warn", message: `There's no folder “${rest.join(" / ")}” in ${drive.name}` });
+    if (f) return nav.go({ view: "drive", driveId: drive.id, path: f.path.split("/") });
+    const other = rest === parts ? drives?.find((d) => d.id !== drive.id && named(d)) : undefined;
+    if (other) return nav.go({ view: "drive", driveId: other.id, path: parts.slice(1) });
+    toast.show({ icon: "warn", tone: "warn", message: `There's no folder “${rest.join(" / ")}” in ${drive.name}` });
   };
 
   const canUpload = !!drive?.canUpload;
@@ -103,7 +106,10 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
     else void actions.uploadFiles(loc.here, folderPath, entries, drive);
   };
 
-  const empty = drive ? (
+  const failed = !!listing.error && !listing.data;
+  const empty = failed ? (
+    <LoadFailed what={`“${title}”`} error={listing.error} onRetry={listing.reload} />
+  ) : drive ? (
     loc.folder ? (
       <EmptyState
         art="folder"
@@ -171,7 +177,7 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
           <div className="dv-app__titles">
             <h1 className="dv-title dv-app__h1">{title}</h1>
             <div className="dv-app__nums">
-              {listing.loading && !loc.folder?.stats ? (
+              {failed ? null : (!loc.place || listing.loading) && !loc.folder?.stats ? (
                 <Skeleton width={260} height={12} />
               ) : (
                 <>

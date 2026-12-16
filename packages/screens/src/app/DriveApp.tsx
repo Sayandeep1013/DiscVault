@@ -9,6 +9,7 @@ import { InviteDialog, MembersDialog } from "../dialogs/Sharing";
 import { UploadDialog } from "../dialogs/UploadDialog";
 import { itemsByKey } from "../lib/items";
 import { browserPickers, type Pickers } from "../lib/pick";
+import { LoadFailed } from "../parts/LoadFailed";
 import { DetailsPanel, TransfersPanel } from "../parts/Panels";
 import { Rail } from "../shell/Rail";
 import { TopBar } from "../shell/TopBar";
@@ -28,7 +29,7 @@ import {
 } from "./context";
 import { useLoc } from "./location";
 import { type DriveNav, hrefOf, type Route } from "./routes";
-import { DriveStore, type StorageLike, useResource } from "./store";
+import { DriveStore, LAST_DRIVE_KEY, type StorageLike, useResource } from "./store";
 
 /** Opening state for the gallery and tests: what's selected, which dialog or panel is open. */
 export interface Scene {
@@ -48,10 +49,14 @@ export interface DriveAppProps {
   /** The theme before the person picks one (it's remembered after). */
   theme?: Theme;
   scene?: Scene;
+  /** The clock behind "gone in 28 days" and the date columns. Default: the real one. */
+  now?: () => Date;
   className?: string;
 }
 
-const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: "dv-last-drive", panel: "dv-panel" };
+const realNow = () => new Date();
+
+const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel" };
 
 function readPref<T extends string>(storage: StorageLike | null, key: string, ok: readonly T[], fallback: T): T {
   try {
@@ -106,6 +111,7 @@ function Shell({
   scene,
   theme,
   setTheme,
+  now = realNow,
 }: DriveAppProps & { theme: Theme; setTheme: (t: Theme) => void; storage: StorageLike | null }) {
   const [store] = useState(() => new DriveStore(storage));
   const [connection, setConnection] = useState<ConnectionState>(() => backend.connection());
@@ -183,6 +189,14 @@ function Shell({
   const me = useResource<Account | null>(store, "me", () => backend.me());
   const drivesRes = useResource<Drive[]>(store, "drives", () => backend.drives());
   const drives = drivesRes.data;
+  // Someone else signed in (the store has dropped the other person's saved lists): forget their last drive too.
+  const meId = me.data === undefined ? undefined : (me.data?.id ?? null);
+  const seenMe = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (meId === undefined || me.stale) return;
+    if (seenMe.current !== undefined && seenMe.current !== meId) setLastDrive(null);
+    seenMe.current = meId;
+  }, [meId, me.stale]);
 
   const refresh = useCallback(
     (_driveId?: string) => store.invalidate((k) => k !== "me" && !k.startsWith("members:") && !k.startsWith("invites:")),
@@ -199,6 +213,8 @@ function Shell({
     pickers,
     me: me.data,
     drives,
+    drivesError: drivesRes.data ? undefined : drivesRes.error,
+    reloadDrives: drivesRes.reload,
     connection,
     theme,
     setTheme,
@@ -212,6 +228,7 @@ function Shell({
     transfers,
     refresh,
     absolute,
+    now,
   };
 
   return (
@@ -227,6 +244,7 @@ function Shell({
             /* ignore */
           }
         }}
+        drivesFresh={!!drives && !drivesRes.stale}
         meLoading={me.loading}
         meUnreachable={!!me.error?.unreachable}
         drawer={drawer}
@@ -242,6 +260,7 @@ function Screen({
   route,
   lastDrive,
   setLastDrive,
+  drivesFresh,
   meLoading,
   meUnreachable,
   drawer,
@@ -252,6 +271,8 @@ function Screen({
   route: Route;
   lastDrive: string | null;
   setLastDrive: (id: string) => void;
+  /** The drives list came from the server, not from the saved cache. */
+  drivesFresh: boolean;
   meLoading: boolean;
   meUnreachable: boolean;
   drawer: boolean;
@@ -286,11 +307,13 @@ function Screen({
     }
   }, [pendingSelect, listing.data, placeHref, setPanel]);
 
-  // /drive with no drive: settle on one, and remember the last one opened.
+  // /drive with no drive: settle on one, and remember the last one opened. Only on the server's list:
+  // a saved one may be someone else's from before, and its drive may not be yours.
   useEffect(() => {
+    if (!drivesFresh) return;
     if (route.view === "drive" && !route.driveId && loc.drive) nav.go({ view: "drive", driveId: loc.drive.id, path: [] }, { replace: true });
     if (route.view === "drive" && loc.drive && loc.drive.id !== lastDrive) setLastDrive(loc.drive.id);
-  }, [route, loc.drive, nav, lastDrive, setLastDrive]);
+  }, [route, loc.drive, nav, lastDrive, setLastDrive, drivesFresh]);
 
   const items: DriveItem[] = useMemo(() => (listing.data ? [...listing.data.folders, ...listing.data.files] : []), [listing.data]);
   const byKey = useMemo(() => itemsByKey(items), [items]);
@@ -380,13 +403,7 @@ function Screen({
         label: "Sign out",
         icon: "logout",
         words: "log out leave account",
-        run: () => {
-          void backend.signOut().then(() => {
-            ctx.store.clear();
-            const to = backend.signInUrl();
-            if (to) window.location.assign(to);
-          });
-        },
+        run: () => void actions.signOut(),
       },
     ];
     return list;
@@ -434,7 +451,13 @@ function Screen({
   let content: ReactNode;
   if (route.view === "shared") content = <SharedView />;
   else if (route.view !== "drive") content = <PlaceView loc={loc} selected={selected} onSelectionChange={setSelected} />;
-  else if (loc.status === "no-drive") {
+  else if (loc.status === "error") {
+    content = (
+      <div className="dv-app__content">
+        <LoadFailed what={loc.drive ? `“${route.path[route.path.length - 1] ?? loc.drive.name}”` : "Your drives"} error={loc.error} onRetry={() => loc.retry?.()} />
+      </div>
+    );
+  } else if (loc.status === "no-drive") {
     content = (
       <div className="dv-app__content">
         <EmptyState

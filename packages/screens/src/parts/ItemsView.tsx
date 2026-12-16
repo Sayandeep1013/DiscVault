@@ -25,13 +25,28 @@ export interface ItemsViewProps {
 }
 
 const NOT_YOURS = "Only the uploader or the drive's owner can change this";
+const MIXED_DRIVES = "These are in different drives. Move things from one drive at a time.";
+
+/** Why Move is off for these items, or undefined when it's on. */
+export function cantMove(its: readonly DriveItem[]): string | undefined {
+  if (!its.every((i) => i.canEdit)) return NOT_YOURS;
+  if (new Set(its.map((i) => i.driveId)).size > 1) return MIXED_DRIVES;
+  return undefined;
+}
 
 /** The list or grid of a folder or a view, with the menu, the selection bar and the keys. */
 export function ItemsView(p: ItemsViewProps) {
   const ctx = useDrive();
   const actions = useActions();
   const byKey = useMemo(() => itemsByKey(p.items), [p.items]);
-  const rows = useMemo(() => [...p.items.map((i) => toFileItem(i, p.dateField)), ...(p.extraRows ?? [])], [p.items, p.extraRows, p.dateField]);
+  const meId = ctx.me?.id;
+  const now = ctx.now();
+  const today = now.toDateString();
+  const rows = useMemo(
+    () => [...p.items.map((i) => toFileItem(i, p.dateField, { me: meId, now })), ...(p.extraRows ?? [])],
+    // biome-ignore lint/correctness/useExhaustiveDependencies: the day, not the millisecond, changes what rows say
+    [p.items, p.extraRows, p.dateField, meId, today]
+  );
   const pick = (fs: FileItem[]) => fs.map((f) => byKey.get(f.id)).filter((x): x is DriveItem => !!x);
   const sel = useMemo(() => [...p.selected].map((k) => byKey.get(k)).filter((x): x is DriveItem => !!x), [p.selected, byKey]);
   const sum = summarize(rows, p.selected);
@@ -70,7 +85,7 @@ export function ItemsView(p: ItemsViewProps) {
       ...(one
         ? [{ id: "rename", label: "Rename…", icon: "rename" as const, keys: "F2", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS }]
         : []),
-      { id: "move", label: "Move…", icon: "move", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS },
+      { id: "move", label: "Move…", icon: "move", disabled: !!cantMove(its), why: cantMove(its) },
       { id: "star", label: starred ? "Remove from Starred" : "Star", icon: starred ? "starFill" : "star", keys: "S" },
       ...(one ? [{ id: "link", label: "Copy link", icon: "link" as const, keys: "Ctrl+L" }] : []),
       { id: "details", label: "Details", icon: "info", keys: "Ctrl+I" },
@@ -95,7 +110,7 @@ export function ItemsView(p: ItemsViewProps) {
         if (one) ctx.openDialog({ kind: "rename", item: one });
         break;
       case "move":
-        if (one) ctx.openDialog({ kind: "move", items: its, from: { driveId: one.driveId, folderId: one.kind === "folder" ? one.parentId : one.folderId } });
+        if (one && !cantMove(its)) ctx.openDialog({ kind: "move", items: its, from: { driveId: one.driveId, folderId: one.kind === "folder" ? one.parentId : one.folderId } });
         break;
       case "star":
         void actions.star(its, !its.every((i) => i.starred));
@@ -134,7 +149,7 @@ export function ItemsView(p: ItemsViewProps) {
             disabledReason: files.length < sel.length && !ctx.backend.capabilities.folderDownload ? "Folders download in the desktop app" : undefined,
           },
           { id: "star", label: allStarred ? "Unstar" : "Star", icon: allStarred ? "starFill" : "star", onClick: () => run("star", sel) },
-          { id: "move", label: "Move", icon: "move", onClick: () => run("move", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
+          { id: "move", label: "Move", icon: "move", onClick: () => run("move", sel), disabled: !!cantMove(sel), disabledReason: cantMove(sel) },
           ...(sel.length === 1 ? [{ id: "link", label: "Copy link", icon: "link" as const, onClick: () => run("link", sel) }] : []),
           { id: "trash", label: "Delete", icon: "trash", danger: true, onClick: () => run("trash", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
         ];
@@ -165,6 +180,7 @@ export function ItemsView(p: ItemsViewProps) {
       if (p.mode === "trash") actions.deleteForever(its);
       else void actions.trash(its.filter((i) => i.canEdit));
     },
+    rowAction: p.mode === "trash" ? ({ id: "restore", label: "Restore", icon: "restore" } as const) : undefined,
     onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
       const k = e.key.toLowerCase();
       if (k === "backspace" && p.onUp) {
@@ -184,7 +200,19 @@ export function ItemsView(p: ItemsViewProps) {
     <>
       <SelectionBar count={sel.length} size={sum.size} onClear={() => p.onSelectionChange(new Set())} actions={barActions} className="dv-app__selbar" />
       <div className="dv-app__list">
-        {ctx.view === "grid" ? <FileGrid {...common} /> : <FileList {...common} />}
+        {ctx.view === "grid" ? (
+          <FileGrid {...common} />
+        ) : (
+          <FileList
+            {...common}
+            now={now}
+            {...(p.mode === "trash"
+              ? { columnLabels: { modified: "Deleted" }, columnWidths: { pieces: "minmax(90px, 170px)", modified: "minmax(220px, 300px)" } }
+              : p.dateField === "opened"
+                ? { columnLabels: { modified: "Opened" } }
+                : {})}
+          />
+        )}
       </div>
     </>
   );

@@ -1,5 +1,5 @@
 "use client";
-import { ancestry, type Drive, type DriveFolder, type FolderIndex, folderAt, type FolderRef, indexFolders, type Place } from "@discvault/drive";
+import { ancestry, type Drive, type DriveError, type DriveFolder, type FolderIndex, folderAt, type FolderRef, indexFolders, type Place } from "@discvault/drive";
 import { useMemo } from "react";
 import { useDrive, useFolders } from "./context";
 import type { Route } from "./routes";
@@ -17,7 +17,11 @@ export interface Loc {
   here?: FolderRef;
   /** What to list. */
   place: Place | null;
-  status: "ok" | "loading" | "no-drive" | "no-folder" | "no-drives";
+  status: "ok" | "loading" | "error" | "no-drive" | "no-folder" | "no-drives";
+  /** What failed to load, when status is "error". */
+  error?: DriveError;
+  /** Try that load again. */
+  retry?: () => void;
 }
 
 /** Picks the drive for /drive (no id): the last one opened, else your first own drive, else any. */
@@ -26,7 +30,7 @@ export function defaultDrive(drives: Drive[], last: string | null): Drive | unde
 }
 
 export function useLoc(route: Route, lastDrive: string | null): Loc {
-  const { drives } = useDrive();
+  const { drives, drivesError, reloadDrives } = useDrive();
   const driveId =
     route.view === "drive" ? (route.driveId ?? (drives ? defaultDrive(drives, lastDrive)?.id : undefined)) : undefined;
   const drive = drives?.find((d) => d.id === driveId);
@@ -37,7 +41,11 @@ export function useLoc(route: Route, lastDrive: string | null): Loc {
       const place: Place | null = route.view === "shared" ? null : route.view === "trash" ? { view: "trash" } : { view: route.view };
       return { route, folder: null, crumbs: [], place, status: "ok" };
     }
-    if (!drives) return { route, folder: null, crumbs: [], place: null, status: "loading" };
+    if (!drives) {
+      return drivesError
+        ? { route, folder: null, crumbs: [], place: null, status: "error", error: drivesError, retry: reloadDrives }
+        : { route, folder: null, crumbs: [], place: null, status: "loading" };
+    }
     if (!drives.length) return { route, folder: null, crumbs: [], place: null, status: "no-drives" };
     if (!drive) return { route, folder: null, crumbs: [], place: null, status: "no-drive" };
     const here = { driveId: drive.id, folderId: null as string | null };
@@ -46,7 +54,11 @@ export function useLoc(route: Route, lastDrive: string | null): Loc {
       return { route, drive, folder: null, crumbs: [], index, here, place: { view: "folder", driveId: drive.id, folderId: null }, status: "ok" };
     }
     if (!folders.data) {
-      return { route, drive, folder: null, crumbs: [], place: null, status: folders.error ? "no-folder" : "loading" };
+      if (!folders.error) return { route, drive, folder: null, crumbs: [], place: null, status: "loading" };
+      // A 404 means the drive has no such folder; anything else is a failed load worth retrying.
+      return folders.error.status === 404
+        ? { route, drive, folder: null, crumbs: [], place: null, status: "no-folder" }
+        : { route, drive, folder: null, crumbs: [], place: null, status: "error", error: folders.error, retry: folders.reload };
     }
     const index = indexFolders(folders.data);
     const folder = folderAt(index, path);
@@ -62,5 +74,5 @@ export function useLoc(route: Route, lastDrive: string | null): Loc {
       status: "ok",
     };
     // biome-ignore lint/correctness/useExhaustiveDependencies: path is compared by value through the route
-  }, [route, drives, drive, folders.data, folders.error, path.join("/")]);
+  }, [route, drives, drivesError, reloadDrives, drive, folders.data, folders.error, folders.reload, path.join("/")]);
 }

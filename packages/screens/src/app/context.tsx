@@ -4,6 +4,7 @@ import type {
   ConnectionState,
   Drive,
   DriveBackend,
+  DriveError,
   DriveFolder,
   DriveItem,
   FolderRef,
@@ -61,6 +62,9 @@ export interface DriveContextValue {
   pickers: Pickers;
   me: Account | null | undefined;
   drives: Drive[] | undefined;
+  /** Set when the drives list failed and none is cached. */
+  drivesError?: DriveError;
+  reloadDrives: () => void;
   connection: ConnectionState;
   theme: Theme;
   setTheme: (t: Theme) => void;
@@ -76,6 +80,8 @@ export interface DriveContextValue {
   refresh: (driveId?: string) => void;
   /** Absolute URL for a route (Copy link). */
   absolute: (href: string) => string;
+  /** The clock for relative dates. */
+  now: () => Date;
 }
 
 export const DriveContext = createContext<DriveContextValue | null>(null);

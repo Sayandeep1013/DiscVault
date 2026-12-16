@@ -20,9 +20,39 @@ export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  /** localStorage has these; with them, clearing finds every key of ours. */
+  readonly length?: number;
+  key?(index: number): string | null;
 }
 
 const PERSIST = /^(me|drives|folders:|list:folder:)/;
+/** Where the saved lists live. Everything but "me" sits under the signed-in user's id. */
+export const CACHE_PREFIX = "dv-drive:v1:";
+/** Remembered per person and wiped with the cache: the drive /drive opens. */
+export const LAST_DRIVE_KEY = "dv-last-drive";
+
+/**
+ * Removes every saved list and the last-opened drive: on sign-out, and when someone else signs in.
+ * Hosts call it too (the website's Settings → Sign out). Theme and view stay; they aren't private.
+ */
+export function clearDriveCache(storage: StorageLike | null | undefined, prefix = CACHE_PREFIX): void {
+  if (!storage) return;
+  try {
+    const keys: string[] = [];
+    if (typeof storage.length === "number" && storage.key) {
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k?.startsWith(prefix)) keys.push(k);
+      }
+    } else {
+      keys.push(`${prefix}me`);
+    }
+    for (const k of keys) storage.removeItem(k);
+    storage.removeItem(LAST_DRIVE_KEY);
+  } catch {
+    /* storage blocked: nothing was saved either */
+  }
+}
 
 export class DriveStore {
   private entries = new Map<string, Entry<unknown>>();
@@ -30,10 +60,43 @@ export class DriveStore {
   private inflight = new Map<string, Promise<unknown>>();
   private loaders = new Map<string, () => Promise<unknown>>();
 
+  /** Whose lists the saved cache holds: from the saved "me" until the live one arrives. */
+  private user: string | null;
+  /** After clear(): nothing more is saved here, even if lists load again before the page goes. */
+  private signedOut = false;
+
   constructor(
     private storage: StorageLike | null = null,
-    private ns = "dv-drive:v1:"
-  ) {}
+    private ns = CACHE_PREFIX
+  ) {
+    this.user = null;
+    try {
+      const raw = storage?.getItem(`${ns}me`);
+      const me = raw ? (JSON.parse(raw) as { id?: unknown } | null) : null;
+      if (me && typeof me.id === "string") this.user = me.id;
+    } catch {
+      /* a broken cache: treated as empty */
+    }
+  }
+
+  /** The storage key for a cache key; null when nothing may be saved (nobody signed in). */
+  private storageKey(key: string): string | null {
+    if (!this.storage || this.signedOut || !PERSIST.test(key)) return null;
+    if (key === "me") return `${this.ns}me`;
+    return this.user ? `${this.ns}${this.user}:${key}` : null;
+  }
+
+  /** The signed-in user is known (or known to be nobody). Someone else's saved lists go. */
+  private setUser(id: string | null) {
+    if (id === this.user) return;
+    const hadSaved = this.user !== null;
+    clearDriveCache(this.storage, this.ns);
+    this.user = id;
+    if (hadSaved) {
+      // What came from the other person's cache must not stay on screen.
+      for (const k of [...this.entries.keys()]) if (k !== "me" && this.entries.get(k)?.stale) this.entries.delete(k);
+    }
+  }
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -46,9 +109,10 @@ export class DriveStore {
 
   get<T>(key: string): Entry<T> | undefined {
     let e = this.entries.get(key);
-    if (!e && this.storage && PERSIST.test(key)) {
+    const sk = e ? null : this.storageKey(key);
+    if (sk && this.storage) {
       try {
-        const raw = this.storage.getItem(this.ns + key);
+        const raw = this.storage.getItem(sk);
         if (raw) {
           e = { data: JSON.parse(raw), loading: false, stale: true };
           this.entries.set(key, e);
@@ -74,10 +138,12 @@ export class DriveStore {
     this.put(key, { ...prev, loading: true, stale: prev?.stale ?? false });
     const p = loader()
       .then((data) => {
+        if (key === "me") this.setUser((data as { id?: string } | null)?.id ?? null);
         this.put(key, { data, loading: false, stale: false });
-        if (this.storage && PERSIST.test(key)) {
+        const sk = data == null ? null : this.storageKey(key);
+        if (sk && this.storage) {
           try {
-            this.storage.setItem(this.ns + key, JSON.stringify(data));
+            this.storage.setItem(sk, JSON.stringify(data));
           } catch {
             /* storage full or blocked: the cache is optional */
           }
@@ -87,7 +153,9 @@ export class DriveStore {
       .catch((err: unknown) => {
         const error = err instanceof DriveError ? err : new DriveError(err instanceof Error ? err.message : String(err));
         const cur = this.get<T>(key);
-        this.put(key, { data: cur?.data, error, loading: false, stale: true });
+        // Not stale: a failed load waits for Try again, a change, or the connection coming back
+        // (retryFailed), instead of refetching in a loop on every render.
+        this.put(key, { data: cur?.data, error, loading: false, stale: false });
         return undefined;
       })
       .finally(() => this.inflight.delete(key));
@@ -112,7 +180,7 @@ export class DriveStore {
     if (any) this.emit();
   }
 
-  /** Refetch every entry that failed (after the connection comes back). */
+  /** Refetch every entry that failed (after the connection comes back). Marks them stale, so the ones on screen reload. */
   retryFailed() {
     this.invalidate((k) => !!this.entries.get(k)?.error);
   }
@@ -121,15 +189,12 @@ export class DriveStore {
     return this.loaders.has(key);
   }
 
+  /** Signing out: forget everything, here and in storage, and save nothing more from this page. */
   clear() {
+    this.signedOut = true;
     this.entries.clear();
-    if (this.storage) {
-      try {
-        for (const k of ["me", "drives"]) this.storage.removeItem(this.ns + k);
-      } catch {
-        /* ignore */
-      }
-    }
+    clearDriveCache(this.storage, this.ns);
+    this.user = null;
     this.emit();
   }
 }

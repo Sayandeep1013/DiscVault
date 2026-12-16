@@ -17,7 +17,7 @@ export function renderDrive(opts: { route?: Route; scene?: Scene; backend?: Fake
   function Host() {
     const nav = useMemoryNav(opts.route ?? session1);
     navRef.current = nav;
-    return <DriveApp backend={backend} nav={nav} storage={null} theme="light" scene={opts.scene} pickers={opts.pickers ?? noPickers()} />;
+    return <DriveApp backend={backend} nav={nav} storage={null} theme="light" scene={opts.scene} pickers={opts.pickers ?? noPickers()} now={() => FIXTURE_NOW} />;
   }
   const result = render(<Host />);
   return { ...result, backend, nav: () => navRef.current as DriveNav };

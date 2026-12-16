@@ -1,11 +1,13 @@
 "use client";
 import { Avatar, IconButton, MenuButton, type MenuEntry, SearchTrigger, StatusPill, type Theme } from "@discvault/ui";
+import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
 
 const THEME_ICON = { light: "sun", dark: "moon", system: "monitor" } as const;
 
 export function TopBar({ onMenu }: { onMenu?: () => void }) {
-  const { me, connection, openDialog, transfers, panel, setPanel, theme, setTheme, backend, links, store } = useDrive();
+  const { me, connection, openDialog, transfers, panel, setPanel, theme, setTheme, links } = useDrive();
+  const actions = useActions();
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued").length;
   const failed = transfers.filter((t) => t.status === "failed").length;
 
@@ -20,12 +22,7 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
       id: "signout",
       label: "Sign out",
       icon: "logout",
-      onSelect: () => {
-        void backend.signOut().then(() => {
-          store.clear();
-          go(backend.signInUrl() ?? undefined);
-        });
-      },
+      onSelect: () => void actions.signOut(),
     },
   ];
 

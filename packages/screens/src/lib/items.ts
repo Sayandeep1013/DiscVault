@@ -1,5 +1,5 @@
-import type { DriveFile, DriveFolder, DriveItem, ItemRef, Transfer } from "@discvault/drive";
-import { type FileItem, kindOf, type PieceState, piecesOf } from "@discvault/ui";
+import { type DriveFile, type DriveFolder, type DriveItem, type ItemRef, TRASH_DAYS, type Transfer } from "@discvault/drive";
+import { type FileItem, formatDate, kindOf, type PieceState, piecesOf } from "@discvault/ui";
 
 /** Files and folders share one list, so their row ids carry the kind: "file:vv_x", "folder:fo_y". */
 export const keyOf = (it: ItemRef): string => `${it.kind}:${it.id}`;
@@ -14,7 +14,39 @@ export function refFromKey(key: string): ItemRef | null {
 
 export type DateField = "added" | "opened" | "trashed";
 
-export function toFileItem(it: DriveItem, date: DateField = "added"): FileItem {
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Whole days left before Trash deletes it for good (0: any moment now). */
+export function daysLeft(trashedAt: string, now: Date): number {
+  const gone = new Date(trashedAt).getTime() + TRASH_DAYS * DAY;
+  return Math.max(0, Math.ceil((gone - now.getTime()) / DAY));
+}
+
+/** Who sent it to Trash, when that wasn't you: their name if the item knows it. */
+export function trashedByName(it: DriveItem, me: string | null | undefined): string | null {
+  if (!it.trashedBy || it.trashedBy === me) return null;
+  const known = it.kind === "file" ? it.uploader : it.createdBy;
+  return known && known.id === it.trashedBy ? known.name : "someone else";
+}
+
+/** "Deleted 14 Dec · gone in 28 days", with "by Priya" when someone else deleted it. */
+export function trashText(it: DriveItem, me: string | null | undefined, now: Date): string {
+  if (!it.trashedAt) return "";
+  const by = trashedByName(it, me);
+  const left = daysLeft(it.trashedAt, now);
+  const gone = left <= 1 ? "gone within a day" : `gone in ${left} days`;
+  const when = formatDate(it.trashedAt, now).replace(/^(Today|Yesterday)/, (m) => m.toLowerCase());
+  return `Deleted ${when}${by ? ` by ${by}` : ""} · ${gone}`;
+}
+
+export interface ItemOpts {
+  /** Your user id, to leave "by you" out. */
+  me?: string | null;
+  now?: Date;
+}
+
+export function toFileItem(it: DriveItem, date: DateField = "added", opts: ItemOpts = {}): FileItem {
+  const dateText = date === "trashed" && it.trashedAt ? trashText(it, opts.me, opts.now ?? new Date()) : undefined;
   if (it.kind === "folder") {
     return {
       id: keyOf(it),
@@ -24,6 +56,7 @@ export function toFileItem(it: DriveItem, date: DateField = "added"): FileItem {
       size: it.stats?.bytes,
       pieces: it.stats?.pieces,
       modified: date === "trashed" && it.trashedAt ? it.trashedAt : it.createdAt,
+      dateText,
       starred: it.starred,
     };
   }
@@ -34,6 +67,7 @@ export function toFileItem(it: DriveItem, date: DateField = "added"): FileItem {
     size: it.size,
     pieces: it.pieces,
     modified: date === "opened" && it.openedAt ? it.openedAt : date === "trashed" && it.trashedAt ? it.trashedAt : it.addedAt,
+    dateText,
     uploader: it.uploader ? { name: it.uploader.name } : undefined,
     starred: it.starred,
   };
