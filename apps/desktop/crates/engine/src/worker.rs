@@ -93,6 +93,9 @@ pub enum Cmd {
         dest: PathBuf,
     },
     Delete(String),
+    /// Read the account, its servers and library again (another account
+    /// may have added files to a shared server).
+    Refresh,
     Pause(String),
     Resume(String),
     Cancel(String),
@@ -559,6 +562,7 @@ impl Hands {
                 self.download(id).await;
             }
             Cmd::Delete(id) => self.delete(id).await,
+            Cmd::Refresh => self.refresh().await,
             Cmd::Pause(row) => {
                 if let Some(c) = self.state().running.get(&row) {
                     c.pause.store(true, Ordering::SeqCst);

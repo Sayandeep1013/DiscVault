@@ -520,6 +520,8 @@ For screen work, the light route is the gallery or desktop UI in a browser with 
 
 **"Open as…"** (PLAN.md, testing sharing): the UI sets the scope to `{ account: other }` for one drive view. The engine needs nothing more, because every call already names its account.
 
+**As built (T4):** `accounts::Engine` takes `AccountAsk::OpenAs { account, drive }` or `OpenLink { url }` with `discvault://open?account=<id or name>&drive=<id>` and answers `AccountsEvent::OpenDrive` without switching accounts. `accounts::link_from_args` reads such a link from argv, or `--open-as <account> --drive <drive>`; the shell registers the scheme later (T5.2). The live two-account check is `e2e <file> <folder> --accounts` (sign in rein1013 and saiyaan1013 when asked): one uploads to a shared drive, the other opens it from a link, downloads while the window switches away, and checks the bytes; then one signs out and the other must still work.
+
 **Web.** `capabilities.multiAccount = false`: one cookie session. The switcher shows the one account and a pointer to the desktop app.
 
 ---
