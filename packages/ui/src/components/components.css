@@ -1421,20 +1421,45 @@ a.dv-crumb:active {
   background: linear-gradient(90deg, var(--dv-skel) 0 40%, var(--dv-skel-hi) 50%, var(--dv-skel) 60% 100%) 0 0 / 300% 100%;
   animation: dv-shimmer var(--dv-dur-shimmer) linear infinite;
 }
+/* Nothing for the first 150 ms (fast loads never flash), then a 120 ms fade. */
 .dv-skel-rows {
   display: flex;
   flex-direction: column;
+  animation: dv-fade var(--dv-dur-swap) var(--dv-ease) 150ms both;
 }
 .dv-skel-row {
   display: grid;
-  grid-template-columns: 28px 1fr 120px 70px;
-  gap: 14px;
+  grid-template-columns: 22px 1fr 160px 70px 70px;
+  column-gap: 14px;
   align-items: center;
   height: var(--dv-row-h);
   padding: 0 10px;
 }
 .dv-skel-row__end {
   justify-self: end;
+}
+/* An empty reel: a leader and open frames, its length a guess; the same shimmer passes through it. */
+.dv-skel-reel {
+  display: block;
+  width: calc(min(var(--n, 12), 36) * 4px + 9px);
+  max-width: 100%;
+  height: 10px;
+  background:
+    linear-gradient(var(--dv-line-2), var(--dv-line-2)) 0 0 / 7px 10px no-repeat,
+    repeating-linear-gradient(90deg, var(--dv-line-2) 0 3px, transparent 3px 4px) 9px 0 / calc(100% - 9px) 10px no-repeat;
+  -webkit-mask: linear-gradient(90deg, #000 0 40%, rgba(0, 0, 0, 0.35) 50%, #000 60% 100%) 0 0 / 300% 100%;
+  mask: linear-gradient(90deg, #000 0 40%, rgba(0, 0, 0, 0.35) 50%, #000 60% 100%) 0 0 / 300% 100%;
+  animation: dv-shimmer-mask var(--dv-dur-shimmer) linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dv-skel,
+  .dv-skel-reel {
+    animation: none;
+  }
+}
+[data-motion="reduce"] .dv-skel,
+[data-motion="reduce"] .dv-skel-reel {
+  animation: none;
 }
 /* What an empty view says, with what to do next. It crossfades in; it never rises. */
 .dv-empty {
@@ -1727,6 +1752,10 @@ a.dv-crumb:active {
   min-width: 0;
   min-height: 0;
   height: 100%;
+}
+/* Real rows replace the skeletons with a 120 ms crossfade, no movement. */
+.dv-filelist.is-revealed > .dv-filelist__scroller {
+  animation: dv-fade var(--dv-dur-swap) var(--dv-ease) both;
 }
 .dv-filelist__scroller {
   position: relative;

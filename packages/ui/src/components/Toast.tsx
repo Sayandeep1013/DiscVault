@@ -91,7 +91,7 @@ export function ToastProvider({ children, max = 3 }: { children?: ReactNode; max
     if (tm?.t) clearTimeout(tm.t);
     timers.current.delete(id);
     setList((l) => l.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
-    setTimeout(() => setList((l) => l.filter((x) => x.id !== id)), 200);
+    setTimeout(() => setList((l) => l.filter((x) => x.id !== id)), 170); // the 160 ms exit
   }, []);
 
   const arm = useCallback(

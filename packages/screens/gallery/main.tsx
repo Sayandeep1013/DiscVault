@@ -113,6 +113,20 @@ const SCENES: SceneDef[] = [
       await store.load(`list:folder:${V}:fo_b1`, () => warm.list({ view: "folder", driveId: V, folderId: "fo_b1" }));
     },
   },
+  {
+    id: "loading",
+    title: "A folder's first load: skeleton rows with empty reels",
+    route: series("The Series", "Book 1"),
+    backend: { latencyMs: 10 * 60_000 },
+    setup: async (_b, storage) => {
+      // The drive is known from an earlier visit; this folder's list has never been read.
+      const warm = new FakeBackend({ now: FIXTURE_NOW });
+      const store = new DriveStore(storage);
+      await store.load("me", () => warm.me());
+      await store.load("drives", () => warm.drives());
+      await store.load(`folders:${V}`, () => warm.folders(V));
+    },
+  },
 ];
 
 declare global {

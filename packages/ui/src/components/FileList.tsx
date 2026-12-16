@@ -397,6 +397,12 @@ export function FileList(props: FileListProps) {
   }, [loading]);
 
   const n = c.rows.length;
+  // Rows that replace skeletons crossfade in (120 ms, no movement).
+  const sawLoading = useRef(false);
+  if (loading) sawLoading.current = true;
+  // No page entrance: rows that rise in are still animating when the app is meant to be idle
+  // (the desktop's idle-CPU check, ARCHITECTURE 5.2). The crossfade above is the only motion.
+
   const first = Math.max(0, Math.floor(view.top / rowHeight) - overscan);
   const last = Math.min(n, Math.ceil((view.top + view.height) / rowHeight) + overscan);
   const rowId = (id: string) => `${uid}-r-${id}`;
@@ -490,14 +496,14 @@ export function FileList(props: FileListProps) {
             </span>
           ))}
         </div>
-        <SkeletonRows rows={Math.min(12, Math.ceil(initialHeight / rowHeight))} label={`Loading ${label}`} />
+        <SkeletonRows rows={7} label={`Loading ${label}`} template={template} columns={columns} />
       </div>
     );
   }
 
   const visible = c.rows.slice(first, last);
   return (
-    <div className={cx("dv-filelist", className)} style={style}>
+    <div className={cx("dv-filelist", sawLoading.current && "is-revealed", className)} style={style}>
       <div
         ref={scroller}
         // Empty: no grid (a grid needs rows), only the empty state, in a group with the same name.
