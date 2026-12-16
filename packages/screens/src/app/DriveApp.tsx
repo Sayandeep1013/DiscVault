@@ -27,7 +27,7 @@ import {
   useListing,
   type ViewMode,
 } from "./context";
-import { useLoc } from "./location";
+import { defaultDrive, useLoc } from "./location";
 import { type DriveNav, hrefOf, type Route } from "./routes";
 import { DriveStore, LAST_DRIVE_KEY, type StorageLike, useResource } from "./store";
 
@@ -530,12 +530,15 @@ function Screen({
     );
   }
 
+  // The rail keeps the same shape everywhere: in Recent, Starred, Shared and Trash it still shows
+  // the drive you were last in (All files and its folders), with nothing marked as current.
+  const railDrive = loc.drive ?? (drives ? defaultDrive(drives, lastDrive) : undefined);
   const trashCount = trash.data ? trash.data.files.length + trash.data.folders.length : undefined;
   const status = meUnreachable && !me ? "connecting" : null;
 
   return (
     <div className={cx("dv-app", panel && "has-panel")} data-status={status ?? undefined}>
-      <Rail drive={loc.drive} folder={loc.folder} route={route} trashCount={trashCount} open={drawer} onNavigate={() => setDrawer(false)} />
+      <Rail drive={railDrive} folder={loc.folder} route={route} trashCount={trashCount} open={drawer} onNavigate={() => setDrawer(false)} />
       {drawer ? <div className="dv-app__veil" aria-hidden="true" onClick={() => setDrawer(false)} /> : null}
       <main className="dv-app__main">
         <TopBar onMenu={() => setDrawer(!drawer)} />

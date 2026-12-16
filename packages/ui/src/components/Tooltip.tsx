@@ -82,6 +82,10 @@ export function Tooltip({ content, keys, placement = "bottom", delay = 450, desc
   };
 
   useEffect(() => () => clearTimeout(timer.current), []);
+  // Turning the tooltip off (e.g. while its button's menu is open) hides it at once.
+  useEffect(() => {
+    if (disabled) hide();
+  }, [disabled]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

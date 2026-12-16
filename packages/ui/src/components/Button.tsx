@@ -113,9 +113,10 @@ export function IconButton({
       {badge != null ? <span className="dv-iconbtn__badge">{badge}</span> : null}
     </button>
   );
-  if (!tooltip) return btn;
+  // Always the same tree: unwrapping the tooltip would mount a new <button>, and anything holding
+  // the old one (a menu measuring its trigger, focus return) would point at a detached element.
   return (
-    <Tooltip content={label} keys={keys} describe={false} placement={tooltipPlacement}>
+    <Tooltip content={label} keys={keys} describe={false} placement={tooltipPlacement} disabled={!tooltip}>
       {btn}
     </Tooltip>
   );

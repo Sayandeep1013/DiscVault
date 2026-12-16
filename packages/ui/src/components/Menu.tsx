@@ -223,7 +223,8 @@ export function MenuPopup({ open, anchor, placement = "bottom-start", onClose, r
   }, [open, returnFocus]);
 
   useLayoutEffect(() => {
-    if (!open || !anchor || !panelEl) return;
+    // A trigger that left the page has no position: never place the menu from it (it would land at 0,0).
+    if (!open || !anchor || !panelEl || (anchor instanceof HTMLElement && !anchor.isConnected)) return;
     const r =
       anchor instanceof HTMLElement
         ? anchor.getBoundingClientRect()
