@@ -50,8 +50,8 @@ export interface SettingDef {
   id: string;
   section: SectionId;
   label: string;
-  /** One line under the label. */
-  description?: string;
+  /** One line under the label. A function when it names the system: Windows on the desktop app (it has local paths), "your device" on the website. */
+  description?: string | ((desktop: boolean) => string);
   /** More words that find it ("dark mode" finds Theme). */
   words?: string;
   /** "row": label left, control right. "block": the control under the label (lists, panels). */
@@ -123,7 +123,7 @@ export const SETTINGS: readonly SettingDef[] = [
     id: "appearance.theme",
     section: "appearance",
     label: "Theme",
-    description: "Light, dark, or the same as Windows.",
+    description: (desktop) => `Light, dark, or the same as ${desktop ? "Windows" : "your device"}.`,
     words: "dark light mode colours colors night system windows appearance",
   },
   {
@@ -137,7 +137,7 @@ export const SETTINGS: readonly SettingDef[] = [
     id: "appearance.motion",
     section: "appearance",
     label: "Reduce motion",
-    description: "Fewer animations. Windows' own setting is always respected too.",
+    description: (desktop) => `Fewer animations. ${desktop ? "Windows'" : "Your device's"} own setting is always respected too.`,
     words: "animation movement accessibility calm",
   },
   {
@@ -258,11 +258,16 @@ export function visibleSections(env: SettingsEnv): SectionDef[] {
 }
 
 /** Every word of `q` is in the label, the description, the words or the section's title. */
+/** A setting's line under its label, for the desktop app or the website. */
+export function describe(s: SettingDef, desktop: boolean): string {
+  return typeof s.description === "function" ? s.description(desktop) : (s.description ?? "");
+}
+
 export function settingMatches(s: SettingDef, q: string): boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const section = SECTIONS.find((x) => x.id === s.section)?.title ?? "";
-  const hay = `${s.label} ${s.description ?? ""} ${s.words ?? ""} ${section}`.toLowerCase();
+  const hay = `${s.label} ${describe(s, true)} ${describe(s, false)} ${s.words ?? ""} ${section}`.toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 

@@ -71,6 +71,21 @@ describe("Settings (T5)", () => {
     expect((row("keys.list") as HTMLElement).textContent).toMatch(/CtrlUUpload files/);
   });
 
+  it("Appearance names Windows only in the desktop app; the website says your device", async () => {
+    const { unmount } = renderDrive({ route: { view: "settings", section: "appearance" } });
+    await screen.findByRole("heading", { level: 2, name: "Appearance" });
+    const section = () => (row("appearance.theme")?.closest("section") ?? document.body) as HTMLElement;
+    expect(screen.getByRole("radio", { name: "Same as your device" })).toBeInTheDocument();
+    expect(screen.getByText("Light, dark, or the same as your device.")).toBeInTheDocument();
+    expect(screen.getByText("Fewer animations. Your device's own setting is always respected too.")).toBeInTheDocument();
+    expect(section().textContent).not.toMatch(/Windows/);
+    unmount();
+    renderDrive({ route: { view: "settings", section: "appearance" }, backend: { capabilities: { localPaths: true } } });
+    await screen.findByRole("heading", { level: 2, name: "Appearance" });
+    expect(screen.getByRole("radio", { name: "Same as Windows" })).toBeInTheDocument();
+    expect(screen.getByText("Fewer animations. Windows' own setting is always respected too.")).toBeInTheDocument();
+  });
+
   it("Appearance: theme, row height and reduce motion apply to the whole app", async () => {
     const user = userEvent.setup();
     const { container } = renderDrive({ route: { view: "settings", section: "appearance" } });
