@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /*
  * WCAG 2.2 contrast for every text colour on every surface it can sit on, in light and dark
  * (UX audit item 11: the old grey text was 2.6:1). Text needs 4.5:1; frames at rest are graphics (3:1).
  */
-const css = readFileSync(fileURLToPath(new URL("../src/tokens/tokens.css", import.meta.url)), "utf8");
+// Vitest runs in packages/ui (jsdom gives import.meta.url an http scheme, so no file URL here).
+const css = readFileSync(resolve(process.cwd(), "src/tokens/tokens.css"), "utf8");
 
 function block(selector: string): Record<string, string> {
   const start = css.indexOf(`${selector} {`);
