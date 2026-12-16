@@ -302,9 +302,9 @@ let _foldersBackfilled = false;
 export async function backfillFolders(p: Queryable, now = new Date().toISOString()): Promise<void> {
   await p.query(
     `WITH RECURSIVE prefixes AS (
-       SELECT DISTINCT s.id AS space_id, f.folder AS path
-       FROM files f JOIN spaces s ON s.guild_id = f.guild_id
-       WHERE f.deleted_at IS NULL AND f.trashed_at IS NULL AND f.folder <> ''
+       SELECT DISTINCT s.id AS space_id, lf.folder AS path
+       FROM files lf JOIN spaces s ON s.guild_id = lf.guild_id
+       WHERE lf.deleted_at IS NULL AND lf.trashed_at IS NULL AND lf.folder <> ''
        UNION
        SELECT space_id, left(path, length(path) - position('/' in reverse(path))) FROM prefixes
        WHERE position('/' in path) > 0
