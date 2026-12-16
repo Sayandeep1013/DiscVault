@@ -104,7 +104,7 @@ export function createMockApi(fixture: Fixture = seriesFixture(), clock: () => D
   const trashedFile = (f: DriveFile): ApiFile => ({
     ...apiFile(f),
     trashedAt: f.trashedAt ?? null,
-    trashedBy: f.trashedAt ? (f.uploader?.id ?? null) : null,
+    trashedBy: f.trashedAt ? (f.trashedBy ?? null) : null,
     trashedWith: f.trashedWith ?? null,
   });
   const apiFolder = (f: DriveFolder): ApiFolder => ({
@@ -116,7 +116,7 @@ export function createMockApi(fixture: Fixture = seriesFixture(), clock: () => D
     createdBy: f.createdBy,
     createdAt: f.createdAt,
     trashedAt: f.trashedAt ?? null,
-    trashedBy: f.trashedAt ? (f.createdBy?.id ?? null) : null,
+    trashedBy: f.trashedAt ? (f.trashedBy ?? null) : null,
     trashedWith: f.trashedWith ?? null,
     canEdit: f.canEdit,
     starred: f.starred,

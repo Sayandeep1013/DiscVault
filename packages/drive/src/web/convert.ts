@@ -26,6 +26,7 @@ export function fileFromApi(f: ApiFile): DriveFile {
     canEdit: f.canEdit,
   };
   if (f.trashedAt !== undefined) out.trashedAt = f.trashedAt;
+  if (f.trashedBy !== undefined) out.trashedBy = f.trashedBy;
   if (f.trashedWith !== undefined) out.trashedWith = f.trashedWith;
   if (f.openedAt !== undefined) out.openedAt = f.openedAt;
   return out;
@@ -44,6 +45,7 @@ export function folderFromApi(f: ApiFolder): DriveFolder {
     starred: f.starred === true,
     canEdit: f.canEdit,
     trashedAt: f.trashedAt,
+    trashedBy: f.trashedBy,
     trashedWith: f.trashedWith,
   };
 }

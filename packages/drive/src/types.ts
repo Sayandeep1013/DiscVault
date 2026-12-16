@@ -64,6 +64,8 @@ export interface DriveFile {
   /** Rename, move and delete: the uploader, or the drive's owner. */
   canEdit: boolean;
   trashedAt?: string | null;
+  /** Who sent it to Trash (a Discord user id). */
+  trashedBy?: UserId | null;
   /** The folder whose deletion took it to Trash, if any. */
   trashedWith?: string | null;
   openedAt?: string;
@@ -83,6 +85,8 @@ export interface DriveFolder {
   /** Rename, move and delete: the drive's owner, or someone whose own things are all that's inside. */
   canEdit: boolean;
   trashedAt?: string | null;
+  /** Who sent it to Trash (a Discord user id). */
+  trashedBy?: UserId | null;
   trashedWith?: string | null;
   /** Totals of the live files inside, at every depth. Filled in by folders() and by list() for a folder or Starred. */
   stats?: FolderStats;
@@ -95,6 +99,9 @@ export interface FolderStats {
 }
 
 export type DriveItem = DriveFile | DriveFolder;
+
+/** Things in Trash are deleted for good this many days after they went there (the server's purge). */
+export const TRASH_DAYS = 30;
 
 /** A file or folder, by id. */
 export interface ItemRef {

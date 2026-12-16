@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DriveBackend } from "../src/backend";
-import { DRIVE_IDS } from "../src/fake/fixture";
+import { DRIVE_IDS, FIXTURE_USERS } from "../src/fake/fixture";
 import { indexFolders } from "../src/paths";
 import { type Account, DriveError, type DriveFile, type DriveFolder } from "../src/types";
 
@@ -139,7 +139,8 @@ export function runContract(name: string, make: () => Promise<{ backend: DriveBa
     it("sends a file and a folder to Trash, lists them, and restores them in place", async () => {
       const initial = await b.list({ view: "trash" });
       expect(initial.folders.map((f) => f.id)).toEqual(["fo_temp"]);
-      expect(initial.files.map((f) => f.id)).toEqual(["vv_olddraft"]); // Scratch.txt is inside Temp
+      expect(initial.files.map((f) => f.id)).toEqual(["vv_goareel0", "vv_olddraft"]); // newest first; Scratch.txt is inside Temp
+      expect(initial.files.map((f) => f.trashedBy)).toEqual([FIXTURE_USERS.priya.id, FIXTURE_USERS.sayan.id]);
 
       const r = await b.trash([{ kind: "file", id: "vv_passport" }, { kind: "folder", id: "fo_b3" }]);
       expect(r).toEqual({ done: 2, refused: [] });
@@ -152,6 +153,7 @@ export function runContract(name: string, make: () => Promise<{ backend: DriveBa
       expect(t.folders.map((f) => f.id)).not.toContain("fo_b3s1");
       expect(t.files.map((f) => f.id)).toContain("vv_passport");
       expect(t.files.map((f) => f.id)).not.toContain("vv_b3s1a1");
+      expect(t.files.find((f) => f.id === "vv_passport")?.trashedBy).toBe(FIXTURE_USERS.sayan.id);
 
       expect((await b.restore([{ kind: "folder", id: "fo_b3" }, { kind: "file", id: "vv_passport" }])).done).toBe(2);
       expect((await session(3, 4)).files).toHaveLength(8);

@@ -4,7 +4,7 @@
  * No React, no Next, no Tauri.
  */
 export type * from "./types";
-export { DriveError, refOf } from "./types";
+export { DriveError, refOf, TRASH_DAYS } from "./types";
 export type { Capabilities, DriveBackend } from "./backend";
 export * from "./paths";
 export { driveStats, statsByPath, withStats } from "./stats";

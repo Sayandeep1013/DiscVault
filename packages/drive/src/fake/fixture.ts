@@ -211,9 +211,19 @@ export function seriesFixture(now: Date = FIXTURE_NOW): Fixture {
     starred: false,
     canEdit: true,
     trashedAt: at(2026, 12, 14, 16),
+    trashedBy: sayan.id,
     trashedWith: "fo_temp",
   };
-  const trashFile = (id: string, parent: DriveFolder | null, name: string, size: number, addedAt: string, trashedAt: string, trashedWith: string | null): DriveFile => ({
+  const trashFile = (
+    id: string,
+    parent: DriveFolder | null,
+    name: string,
+    size: number,
+    by: Person,
+    addedAt: string,
+    trashedAt: string,
+    trashedWith: string | null
+  ): DriveFile => ({
     kind: "file",
     id,
     driveId: V,
@@ -226,16 +236,20 @@ export function seriesFixture(now: Date = FIXTURE_NOW): Fixture {
     folderId: parent?.id ?? null,
     folderPath: parent?.path ?? "",
     addedAt,
-    uploader: { ...sayan },
+    uploader: { ...by },
     starred: false,
     canEdit: true,
     trashedAt,
+    // Whoever uploaded it deleted it.
+    trashedBy: by.id,
     trashedWith,
   });
   const trash = {
     files: [
-      trashFile("vv_olddraft", null, "Old draft.docx", 48_211, at(2026, 11, 20, 15), at(2026, 12, 13, 12), null),
-      trashFile("vv_scratch0", temp, "Scratch.txt", 3_102, at(2026, 12, 1, 10, 5), at(2026, 12, 14, 16), "fo_temp"),
+      trashFile("vv_olddraft", null, "Old draft.docx", 48_211, sayan, at(2026, 11, 20, 15), at(2026, 12, 13, 12), null),
+      trashFile("vv_scratch0", temp, "Scratch.txt", 3_102, sayan, at(2026, 12, 1, 10, 5), at(2026, 12, 14, 16), "fo_temp"),
+      // Priya's own upload to Sayan's vault, deleted by her: Sayan sees it as the drive's owner.
+      trashFile("vv_goareel0", null, "Goa reel.mp4", 212 * MiB, priya, at(2026, 12, 14, 20), at(2026, 12, 15, 11), null),
     ],
     folders: [temp],
   };

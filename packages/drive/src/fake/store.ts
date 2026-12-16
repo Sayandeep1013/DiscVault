@@ -469,6 +469,7 @@ export class FakeStore {
         if (!f || !this.isMember(f.driveId)) throw new DriveError(MESSAGES.fileNotFound, 404);
         if (!this.canEditFile(f)) throw new DriveError(MESSAGES.notEditable, 403);
         f.trashedAt = at;
+        f.trashedBy = this.me?.id ?? null;
         f.trashedWith = null;
         return;
       }
@@ -479,12 +480,14 @@ export class FakeStore {
       for (const x of this.folders) {
         if (ids.has(x.id) && !x.trashedAt) {
           x.trashedAt = at;
+          x.trashedBy = this.me?.id ?? null;
           x.trashedWith = f.id;
         }
       }
       for (const x of this.files) {
         if (x.folderId && ids.has(x.folderId) && !x.trashedAt) {
           x.trashedAt = at;
+          x.trashedBy = this.me?.id ?? null;
           x.trashedWith = f.id;
         }
       }
@@ -501,6 +504,7 @@ export class FakeStore {
         f.folderId = home?.id ?? null;
         f.folderPath = home?.path ?? "";
         f.trashedAt = null;
+        f.trashedBy = null;
         f.trashedWith = null;
         return;
       }
@@ -514,12 +518,14 @@ export class FakeStore {
       for (const x of this.folders) {
         if (x.trashedWith === f.id) {
           x.trashedAt = null;
+          x.trashedBy = null;
           x.trashedWith = null;
         }
       }
       for (const x of this.files) {
         if (x.trashedWith === f.id) {
           x.trashedAt = null;
+          x.trashedBy = null;
           x.trashedWith = null;
         }
       }

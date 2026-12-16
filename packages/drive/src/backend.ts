@@ -70,7 +70,7 @@ export interface DriveBackend {
   rename(item: ItemRef, name: string): Promise<void>;
   move(items: ItemRef[], to: FolderRef): Promise<ActionResult>;
   star(items: ItemRef[], on: boolean): Promise<ActionResult>;
-  /** To Trash, for 30 days. */
+  /** To Trash, for TRASH_DAYS (30) days. */
   trash(items: ItemRef[]): Promise<ActionResult>;
   restore(items: ItemRef[]): Promise<ActionResult>;
   /** Delete for good, from Trash: the pieces leave Discord. */
