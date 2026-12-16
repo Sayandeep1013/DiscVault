@@ -1,20 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
-import { getMembership } from "@/lib/db";
-import { FOLDER_NOT_FOUND_MESSAGE, getFolder, renameOrMoveFolder, trashFolder, type FolderInfo } from "@/lib/drive-db";
+import { FOLDER_NOT_FOUND_MESSAGE, liveFolderFor, renameOrMoveFolder, trashFolder } from "@/lib/drive-db";
 import { normalizeFolderName } from "@/lib/folders";
 
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ folderId: string }> };
-
-/** A live folder in a server where the caller is an active member; otherwise 404 (nothing is said about it). */
-async function liveFolderFor(userId: string, folderId: string): Promise<FolderInfo | null> {
-  const f = await getFolder(folderId);
-  if (!f || f.trashedAt) return null;
-  const m = await getMembership(f.spaceId, userId);
-  return m?.status === "active" ? f : null;
-}
 
 // Rename and/or move a folder: { name?, parentId?: string | null } (null: the
 // top level). The folder's files and folders move with it, in one go. The

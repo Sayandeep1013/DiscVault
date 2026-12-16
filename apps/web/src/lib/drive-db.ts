@@ -5,7 +5,10 @@
 // read and write) always names a live folder.
 
 import type { PoolClient } from "pg";
-import { dbQuery, newFolderId, withTx, type Queryable } from "./db";
+import type { Manifest } from "@discvault/core";
+import {
+  dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, withTx, type Queryable, type VaultFileEntry,
+} from "./db";
 import { MAX_FOLDER_PATH, parentPath, pathLength, pathPrefixes } from "./folders";
 
 /** A folder as the API returns it. */
@@ -21,6 +24,8 @@ export interface Folder {
   createdAt: string;
   trashedAt: string | null;
   trashedBy: string | null;
+  /** In Trash: the folder whose deletion took it there (itself for the folder that was deleted) */
+  trashedWith: string | null;
   /** May rename, move and delete it: the server's owner, or anyone whose own things are all that's in it */
   canEdit: boolean;
 }
@@ -36,16 +41,18 @@ export interface FolderInfo {
   path: string;
   createdBy: string | null;
   trashedAt: string | null;
+  trashedBy: string | null;
   trashedWith: string | null;
 }
 
 type RawFolder = {
   id: string; space_id: string; parent_id: string | null; name: string; path: string; created_by: string | null;
   created_by_name: string | null; created_at: string; trashed_at: string | null; trashed_by: string | null;
+  trashed_with: string | null;
 };
 
 const FOLDER_COLS = `fo.id, fo.space_id, fo.parent_id, fo.name, fo.path, fo.created_by, cu.username AS created_by_name,
-  fo.created_at, fo.trashed_at, fo.trashed_by`;
+  fo.created_at, fo.trashed_at, fo.trashed_by, fo.trashed_with`;
 const FOLDER_FROM = `folders fo LEFT JOIN users cu ON cu.id = fo.created_by`;
 
 function toFolder(r: RawFolder, canEdit: boolean): Folder {
@@ -59,6 +66,7 @@ function toFolder(r: RawFolder, canEdit: boolean): Folder {
     createdAt: r.created_at,
     trashedAt: r.trashed_at,
     trashedBy: r.trashed_by,
+    trashedWith: r.trashed_with,
     canEdit,
   };
 }
@@ -70,7 +78,7 @@ export function inPath(col: string, p: string): string {
 
 type RawInfo = {
   id: string; space_id: string; guild_id: string; space_owner_id: string; parent_id: string | null; name: string;
-  path: string; created_by: string | null; trashed_at: string | null; trashed_with: string | null;
+  path: string; created_by: string | null; trashed_at: string | null; trashed_by: string | null; trashed_with: string | null;
 };
 
 const toInfo = (r: RawInfo): FolderInfo => ({
@@ -83,13 +91,14 @@ const toInfo = (r: RawInfo): FolderInfo => ({
   path: r.path,
   createdBy: r.created_by,
   trashedAt: r.trashed_at,
+  trashedBy: r.trashed_by,
   trashedWith: r.trashed_with,
 });
 
 async function readInfo(c: Queryable, folderId: string): Promise<FolderInfo | null> {
   const { rows } = await c.query(
     `SELECT fo.id, fo.space_id, sp.guild_id, sp.owner_id AS space_owner_id, fo.parent_id, fo.name, fo.path, fo.created_by,
-            fo.trashed_at, fo.trashed_with
+            fo.trashed_at, fo.trashed_by, fo.trashed_with
      FROM folders fo JOIN spaces sp ON sp.id = fo.space_id WHERE fo.id = $1`,
     [folderId]
   );
@@ -101,11 +110,19 @@ async function readInfo(c: Queryable, folderId: string): Promise<FolderInfo | nu
 export async function getFolder(folderId: string): Promise<FolderInfo | null> {
   const rows = await dbQuery<RawInfo>(
     `SELECT fo.id, fo.space_id, sp.guild_id, sp.owner_id AS space_owner_id, fo.parent_id, fo.name, fo.path, fo.created_by,
-            fo.trashed_at, fo.trashed_with
+            fo.trashed_at, fo.trashed_by, fo.trashed_with
      FROM folders fo JOIN spaces sp ON sp.id = fo.space_id WHERE fo.id = $1`,
     [folderId]
   );
   return rows[0] ? toInfo(rows[0]) : null;
+}
+
+/** A live folder in a server where the user is an active member; null otherwise (nothing is said about it). */
+export async function liveFolderFor(userId: string, folderId: string): Promise<FolderInfo | null> {
+  const f = await getFolder(folderId);
+  if (!f || f.trashedAt) return null;
+  const m = await getMembership(f.spaceId, userId);
+  return m?.status === "active" ? f : null;
 }
 
 async function readFolder(c: Queryable, folderId: string, canEdit: boolean): Promise<Folder> {
@@ -339,4 +356,239 @@ export async function trashFolder(
     );
     return { ok: true, value: { folders: folders.length, files: files.length } };
   });
+}
+
+// ── Trash (F3, decision R-D7) ─────────────────────────────────────────────────
+
+/** How long things stay in Trash before their pieces leave Discord. */
+export const TRASH_DAYS = 30;
+
+/** A file in Trash, as the lists return it. */
+export interface TrashedFileEntry extends VaultFileEntry {
+  trashedAt: string;
+  trashedBy: string | null;
+  trashedWith: string | null;
+}
+
+/**
+ * The files in Trash this user may restore or delete for good: their own
+ * uploads, and anything in a server they own. Newest first.
+ */
+export async function listTrashedFiles(userId: string, serverId: string | null = null): Promise<TrashedFileEntry[]> {
+  const rows = await dbQuery<{
+    manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string;
+    folder: string; space_id: string | null; space_owner_id: string | null; uploader_name: string | null;
+    trashed_at: string; trashed_by: string | null; trashed_with: string | null;
+  }>(
+    `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at, f.folder,
+            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name,
+            f.trashed_at, f.trashed_by, f.trashed_with
+     FROM files f
+     LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
+     LEFT JOIN users u ON u.id = f.owner_id
+     WHERE f.deleted_at IS NULL AND f.trashed_at IS NOT NULL
+       AND (f.owner_id = $1 OR sp.owner_id = $1)
+       AND ($2::text IS NULL OR sp.id = $2::text)
+     ORDER BY f.trashed_at DESC, f.id`,
+    [userId, serverId]
+  );
+  return rows.map((r) => ({
+    manifest: JSON.parse(r.manifest_json) as Manifest,
+    ownerId: r.owner_id,
+    guildId: r.guild_id,
+    webhookId: r.webhook_id,
+    createdAt: r.created_at,
+    folder: r.folder ?? "",
+    serverId: r.space_id ?? null,
+    spaceOwnerId: r.space_owner_id ?? null,
+    uploaderName: r.uploader_name ?? null,
+    folderId: null,
+    trashedAt: r.trashed_at,
+    trashedBy: r.trashed_by,
+    trashedWith: r.trashed_with,
+  }));
+}
+
+/** SQL: may restore or delete this trashed folder for good. $1 is the user. */
+const MANAGES_TRASHED = `(sp.owner_id = $1 OR (fo.trashed_by = $1 AND EXISTS (
+  SELECT 1 FROM space_members tm WHERE tm.space_id = fo.space_id AND tm.user_id = $1 AND tm.status = 'active')))`;
+
+/**
+ * The folders this user deleted that are still in Trash (in a server where
+ * they are still an active member), and every deleted folder in servers they
+ * own. Only the folders that were deleted themselves, not those that went
+ * with them.
+ */
+export async function listTrashedFolders(userId: string, serverId: string | null = null): Promise<Folder[]> {
+  const rows = await dbQuery<RawFolder>(
+    `SELECT ${FOLDER_COLS} FROM ${FOLDER_FROM} JOIN spaces sp ON sp.id = fo.space_id
+     WHERE fo.trashed_at IS NOT NULL AND fo.trashed_with = fo.id AND ${MANAGES_TRASHED}
+       AND ($2::text IS NULL OR fo.space_id = $2::text)
+     ORDER BY fo.trashed_at DESC, fo.id`,
+    [userId, serverId]
+  );
+  return rows.map((r) => toFolder(r, true));
+}
+
+/** Whether this user may restore or delete for good this deleted folder. */
+export async function managesTrashedFolder(userId: string, folderId: string): Promise<boolean> {
+  const rows = await dbQuery<{ ok: boolean }>(
+    `SELECT ${MANAGES_TRASHED} AS ok FROM folders fo JOIN spaces sp ON sp.id = fo.space_id
+     WHERE fo.id = $2 AND fo.trashed_at IS NOT NULL AND fo.trashed_with = fo.id`,
+    [userId, folderId]
+  );
+  return rows[0]?.ok === true;
+}
+
+/** Sends live files to Trash on their own. Returns the ids that went. */
+export async function trashFiles(userId: string, fileIds: string[], now = new Date().toISOString()): Promise<string[]> {
+  if (fileIds.length === 0) return [];
+  const rows = await dbQuery<{ id: string }>(
+    `UPDATE files SET trashed_at = $2, trashed_by = $3, trashed_with = NULL
+     WHERE id = ANY($1::text[]) AND deleted_at IS NULL AND trashed_at IS NULL
+     RETURNING id`,
+    [fileIds, now, userId]
+  );
+  const went = new Set(rows.map((r) => r.id));
+  return fileIds.filter((id) => went.has(id));
+}
+
+/**
+ * Brings one file back from Trash to its folder path. When that folder is
+ * gone (deleted for good, or still in Trash), the path is made again, as an
+ * upload would. The caller checked the user may (canEditFile).
+ */
+export async function restoreFile(userId: string, fileId: string): Promise<boolean> {
+  return withTx(async (c) => {
+    const { rows } = await c.query(
+      `SELECT guild_id, folder FROM files WHERE id = $1 AND deleted_at IS NULL AND trashed_at IS NOT NULL`,
+      [fileId]
+    );
+    const f = rows[0] as { guild_id: string | null; folder: string } | undefined;
+    if (!f) return false;
+    const spaceId = f.guild_id ? await lockSpaceOfGuild(c, f.guild_id, "share") : null;
+    const folder = spaceId && f.folder ? (await ensureFolderPaths(c, spaceId, [f.folder], userId)).get(f.folder)!.path : f.folder;
+    await c.query(
+      `UPDATE files SET trashed_at = NULL, trashed_by = NULL, trashed_with = NULL, folder = $2 WHERE id = $1`,
+      [fileId, folder]
+    );
+    return true;
+  });
+}
+
+/** The next free name for a restored folder: "Name", then "Name (2)", "Name (3)"… within 64 characters. */
+export function restoredName(name: string, n: number): string {
+  if (n <= 1) return name;
+  const suffix = ` (${n})`;
+  const room = 64 - Array.from(suffix).length;
+  return Array.from(name).slice(0, room).join("") + suffix;
+}
+
+/**
+ * Brings a deleted folder back with exactly what its deletion took (rows with
+ * trashed_with = this folder). It goes back into its parent when that is live,
+ * else to the top level; a name taken meanwhile becomes "Name (2)". Paths
+ * inside are rewritten to the new place in the same transaction.
+ */
+export async function restoreFolder(folderId: string): Promise<FolderResult<{ folder: Folder; files: number }>> {
+  return withTx(async (c) => {
+    const first = await readInfo(c, folderId);
+    if (!first || !first.trashedAt) return { ok: false, status: 404, error: FOLDER_NOT_FOUND_MESSAGE };
+    await lockSpace(c, first.spaceId, "update");
+    const f = await readInfo(c, folderId);
+    if (!f || !f.trashedAt) return { ok: false, status: 404, error: FOLDER_NOT_FOUND_MESSAGE };
+    if (f.trashedWith !== f.id) {
+      return { ok: false, status: 409, error: "This folder went to Trash with the folder it was in: restore that one." };
+    }
+    let parent: { id: string; path: string } | null = null;
+    if (f.parentId) {
+      const { rows } = await c.query(`SELECT id, path FROM folders WHERE id = $1 AND trashed_at IS NULL`, [f.parentId]);
+      parent = (rows[0] as { id: string; path: string } | undefined) ?? null;
+    }
+    let name = f.name;
+    let path = "";
+    for (let n = 1; ; n++) {
+      if (n > 100) return { ok: false, status: 409, error: FOLDER_EXISTS_MESSAGE };
+      name = restoredName(f.name, n);
+      path = parent ? `${parent.path}/${name}` : name;
+      const { rows } = await c.query(
+        `SELECT 1 FROM folders WHERE space_id = $1 AND trashed_at IS NULL AND lower(path) = lower($2)`,
+        [f.spaceId, path]
+      );
+      if (rows.length === 0) break;
+    }
+    const { rows: longest } = await c.query(
+      `SELECT GREATEST(
+         (SELECT max(length(path)) FROM folders WHERE trashed_with = $1),
+         (SELECT max(length(folder)) FROM files WHERE trashed_with = $1 AND deleted_at IS NULL)
+       ) AS n`,
+      [f.id]
+    );
+    const longestLen = Number((longest[0] as { n: number | string | null } | undefined)?.n ?? 0);
+    if (longestLen - pathLength(f.path) + pathLength(path) > MAX_FOLDER_PATH) {
+      return { ok: false, status: 400, error: FOLDER_PATH_TOO_LONG_MESSAGE };
+    }
+    await c.query(
+      `UPDATE folders SET
+         path = $3::text || substr(path, length($2::text) + 1),
+         name = CASE WHEN id = $1 THEN $4::text ELSE name END,
+         parent_id = CASE WHEN id = $1 THEN $5::text ELSE parent_id END,
+         trashed_at = NULL, trashed_by = NULL, trashed_with = NULL
+       WHERE trashed_with = $1`,
+      [f.id, f.path, path, name, parent?.id ?? null]
+    );
+    const { rows: files } = await c.query(
+      `UPDATE files SET folder = $3::text || substr(folder, length($2::text) + 1),
+         trashed_at = NULL, trashed_by = NULL, trashed_with = NULL
+       WHERE trashed_with = $1 AND deleted_at IS NULL
+       RETURNING id`,
+      [f.id, f.path, path]
+    );
+    return { ok: true, value: { folder: await readFolder(c, f.id, true), files: files.length } };
+  });
+}
+
+/** The files still in Trash that went there with this deleted folder. */
+export async function trashedFileIdsOf(folderId: string): Promise<string[]> {
+  const rows = await dbQuery<{ id: string }>(
+    `SELECT id FROM files WHERE trashed_with = $1 AND trashed_at IS NOT NULL AND deleted_at IS NULL ORDER BY id`,
+    [folderId]
+  );
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Forgets a deleted folder and the folders that went with it, once none of
+ * their files is left in Trash. Returns whether it went.
+ */
+export async function forgetTrashedFolder(folderId: string): Promise<boolean> {
+  const rows = await dbQuery<{ id: string }>(
+    `DELETE FROM folders WHERE trashed_with = $1 AND trashed_at IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM files WHERE trashed_with = $1 AND trashed_at IS NOT NULL AND deleted_at IS NULL)
+     RETURNING id`,
+    [folderId]
+  );
+  return rows.length > 0;
+}
+
+/** Files that have been in Trash since before `cutoff`, oldest first. */
+export async function expiredTrashFileIds(cutoff: string, limit: number): Promise<string[]> {
+  const rows = await dbQuery<{ id: string }>(
+    `SELECT id FROM files WHERE trashed_at IS NOT NULL AND trashed_at < $1 AND deleted_at IS NULL
+     ORDER BY trashed_at ASC, id LIMIT $2`,
+    [cutoff, limit]
+  );
+  return rows.map((r) => r.id);
+}
+
+/** Forgets folders in Trash since before `cutoff` whose files are all gone. Returns how many rows went. */
+export async function forgetExpiredFolders(cutoff: string): Promise<number> {
+  const rows = await dbQuery<{ id: string }>(
+    `DELETE FROM folders fo WHERE fo.trashed_at IS NOT NULL AND fo.trashed_at < $1
+       AND NOT EXISTS (SELECT 1 FROM files x
+                       WHERE x.trashed_with = fo.trashed_with AND x.trashed_at IS NOT NULL AND x.deleted_at IS NULL)
+     RETURNING fo.id`,
+    [cutoff]
+  );
+  return rows.length;
 }

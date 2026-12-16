@@ -1,20 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { serverGate } from "@/lib/access";
-import { createFolder, listFolders } from "@/lib/drive-db";
+import { createFolder, listFolders, listTrashedFolders } from "@/lib/drive-db";
+import { schedulePurge } from "@/lib/trash";
 import { normalizeFolderName } from "@/lib/folders";
 
 export const dynamic = "force-dynamic";
 
 // The live folders of one server (a drive), as a flat list sorted by path:
 // each has its parent, so a client builds the tree. Any active member.
+// ?trash=1: the deleted folders of that server the caller may restore (the
+// ones they deleted; all of them for the owner).
 export async function GET(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  schedulePurge();
   const serverId = req.nextUrl.searchParams.get("serverId");
   if (!serverId) return NextResponse.json({ error: "Send a serverId" }, { status: 400 });
   const gate = await serverGate(ctx.userId, serverId, "member");
   if (!gate.ok) return gate.res;
+  if (req.nextUrl.searchParams.get("trash") === "1") {
+    return NextResponse.json({ folders: await listTrashedFolders(ctx.userId, serverId) });
+  }
   return NextResponse.json({ folders: await listFolders(ctx.userId, serverId, gate.space.ownerId) });
 }
 
