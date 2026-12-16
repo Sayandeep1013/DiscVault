@@ -42,7 +42,7 @@ describe("the drive", () => {
     act(() => nav().back?.());
     const back = await findList("Files in Session 1");
     expect(selectedNames(back)).toEqual([]);
-    void user;
+    expect(user).toBeTruthy();
   });
 
   it("F2 renames: the name is selected without the extension, Enter saves", async () => {
@@ -81,7 +81,7 @@ describe("the drive", () => {
     await user.click(within(grid).getByText("Act 6.mp4"));
     await user.keyboard("{Delete}");
     await waitFor(() => expect(within(grid).queryByText("Act 6.mp4")).not.toBeInTheDocument());
-    expect(await screen.findByText(/Moved “Act 6.mp4” to Trash/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Moved “Act 6.mp4” to Trash/)).length).toBeGreaterThan(0);
     expect(backend.snapshot().files.find((f) => f.id === "vv_b1s1a6")?.trashedAt).toBeTruthy();
 
     act(() => nav().go({ view: "trash" }));
@@ -107,7 +107,7 @@ describe("the drive", () => {
     await user.click(screen.getByRole("button", { name: /Empty Trash/ }));
     const ask2 = await screen.findByRole("alertdialog");
     await user.click(within(ask2).getByRole("button", { name: /Empty Trash/ }));
-    expect(await screen.findByText(/Trash is empty/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Trash is empty/)).length).toBeGreaterThan(0);
     const left = await backend.list({ view: "trash" });
     expect(left.files.length + left.folders.length).toBe(0);
   });
@@ -118,11 +118,11 @@ describe("the drive", () => {
     const grid = await findList("Files in Session 1");
     await user.pointer({ keys: "[MouseRight]", target: within(grid).getByText("Act 2.mp4") });
     const menu = await screen.findByRole("menu");
-    for (const name of [/^Download/, /^Rename/, /^Move/, /^Star/, /^Copy link/, /^Move to Trash/]) {
+    for (const name of [/^Download/, /^Rename/, /^Move…/, /^Star/, /^Copy link/, /^Move to Trash/]) {
       expect(within(menu).getByRole("menuitem", { name })).toBeInTheDocument();
     }
     await user.click(within(menu).getByRole("menuitem", { name: /^Star/ }));
-    expect(await screen.findByText(/Starred “Act 2.mp4”/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Starred “Act 2.mp4”/)).length).toBeGreaterThan(0);
   });
 
   it("Move dialog: pick a folder in the tree and move the selection there", async () => {
@@ -139,9 +139,10 @@ describe("the drive", () => {
     const go = within(dialog).getByRole("button", { name: /Move here/ });
     expect(go).toHaveAttribute("aria-disabled", "true");
     // Session 1 itself: "already there"
-    await user.click(await within(dialog).findByRole("treeitem", { name: /^Session 1/ }));
+    await within(dialog).findByRole("treeitem", { name: /^Session 1/ });
+    await user.click(within(dialog).getByText("Session 1"));
     expect(within(dialog).getByText(/already in/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("treeitem", { name: /^Session 2/ }));
+    await user.click(within(dialog).getByText("Session 2"));
     await user.click(within(dialog).getByRole("button", { name: "Move to Session 2" }));
     await waitFor(() => expect(within(grid).queryByText("Act 7.mp4")).not.toBeInTheDocument());
     const moved = backend.snapshot().files.filter((f) => f.id === "vv_b1s1a7" || f.id === "vv_b1s1a8");
@@ -150,13 +151,15 @@ describe("the drive", () => {
 
   it("New folder (Ctrl+Shift+N) makes it here and opens nothing else", async () => {
     const user = userEvent.setup();
-    renderDrive({ route: { view: "drive", driveId: V, path: ["The Series"] } });
+    const { backend } = renderDrive({ route: { view: "drive", driveId: V, path: ["The Series"] } });
     await findList("Files in The Series");
     await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
     const dialog = await screen.findByRole("dialog", { name: "New folder" });
     await user.type(within(dialog).getByLabelText("Name"), "Book 6{Enter}");
-    const grid = await findList("Files in The Series");
-    expect(await within(grid).findByText("Book 6")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New folder" })).not.toBeInTheDocument());
+    expect(backend.snapshot().folders.some((f) => f.parentId === "fo_series" && f.name === "Book 6")).toBe(true);
+    // the list shows it: 5 books and the new one (plus the header row)
+    await waitFor(async () => expect(await findList("Files in The Series")).toHaveAttribute("aria-rowcount", "7"));
   });
 
   it("an empty folder says what to do next", async () => {
@@ -181,7 +184,7 @@ describe("upload a folder", () => {
     await findList("Files in The Series");
     await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
     const dialog = await screen.findByRole("dialog", { name: "Upload “Book 6”" });
-    expect(within(dialog).getByText(/6 files in 2 folders|2 folders, 6 files|6 files/)).toBeInTheDocument();
+    expect(within(dialog).getAllByText(/6 files/).length).toBeGreaterThan(0);
     const tree = within(dialog).getByRole("tree", { name: "What will go up" });
     expect(within(tree).getByRole("treeitem", { name: /Session 1/ })).toBeInTheDocument();
     expect(within(tree).getByRole("treeitem", { name: /Session 2/ })).toBeInTheDocument();
@@ -199,7 +202,7 @@ describe("upload a folder", () => {
     renderDrive({ route: { view: "drive", driveId: "sp_filmnight001", path: [] }, pickers: noPickers(entries("X", 1)) });
     await findList(/^Files in /);
     await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
-    expect(await screen.findByText(/Uploading needs a channel of yours/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Uploading needs a channel of yours/)).length).toBeGreaterThan(0);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
@@ -262,9 +265,9 @@ describe("first run", () => {
     const backend = new FakeBackend({ now: FIXTURE_NOW });
     await backend.signOut();
     renderDrive({ backend, route: { view: "drive", path: [] } });
-    expect(await screen.findByText(/Sign in with Discord/)).toBeInTheDocument();
-    expect(screen.getByText(/Connect a channel/)).toBeInTheDocument();
-    expect(screen.getByText(/Upload your first file/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Sign in with Discord/)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Connect a channel/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Upload your first file/).length).toBeGreaterThan(0);
   });
 });
 

@@ -272,6 +272,7 @@ function Screen({
   const [selection, setSelection] = useState<{ at: string; keys: Set<string> }>(() => ({ at: placeHref, keys: new Set(scene?.selected ?? []) }));
   const selected = selection.at === placeHref ? selection.keys : EMPTY;
   const setSelected = useCallback((keys: Set<string>) => setSelection({ at: placeHref, keys }), [placeHref]);
+  useEffect(() => setSelection((s) => (s.at === placeHref ? s : { at: placeHref, keys: new Set() })), [placeHref]);
 
   // A link with ?file= selects that file and opens its details once the folder is loaded.
   const pendingSelect = route.view === "drive" ? route.select : undefined;
