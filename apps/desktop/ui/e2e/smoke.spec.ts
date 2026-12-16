@@ -56,6 +56,19 @@ test("the list shows the fixtures", async () => {
   }
 });
 
+test("nothing animates while idle (ARCHITECTURE 5.2: idle CPU)", async () => {
+  const running = await app.page.evaluate(() =>
+    document
+      .getAnimations()
+      .filter((a) => a.playState === "running")
+      .map((a) => {
+        const target = (a.effect as KeyframeEffect | null)?.target;
+        return `${a.constructor.name} ${(a as CSSAnimation).animationName ?? ""} on ${target ? `${target.tagName}.${target.className}` : "?"}`;
+      }),
+  );
+  expect(running).toEqual([]);
+});
+
 test("a dropped path uploads with progress, then done", async () => {
   server.setPieceDelay(1500);
   const path = makeFile("e2e-upload.bin", 20 * MiB); // 3 pieces
