@@ -202,6 +202,9 @@ export interface MenuPopupProps extends Omit<MenuListProps, "style" | "className
 /** A menu floating next to an element or at a point (context menus), in the overlay layer. */
 export function MenuPopup({ open, anchor, placement = "bottom-start", onClose, returnFocus, className, ...list }: MenuPopupProps) {
   const panel = useRef<HTMLDivElement | null>(null);
+  // The panel as state too: it can mount a commit after `open` (the overlay layer appears late).
+  const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
+  const panelRef = useMergedRef<HTMLDivElement>(panel, setPanelEl);
   const [pos, setPos] = useState<{ top: number; left: number; origin: string; up: boolean } | null>(null);
   const before = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
@@ -220,15 +223,15 @@ export function MenuPopup({ open, anchor, placement = "bottom-start", onClose, r
   }, [open, returnFocus]);
 
   useLayoutEffect(() => {
-    if (!open || !anchor || !panel.current) return;
+    if (!open || !anchor || !panelEl) return;
     const r =
       anchor instanceof HTMLElement
         ? anchor.getBoundingClientRect()
         : { top: anchor.y, left: anchor.x, width: 0, height: 0 };
-    const size = panel.current.getBoundingClientRect();
+    const size = panelEl.getBoundingClientRect();
     const p = placePanel(r, { width: size.width, height: size.height }, placement, undefined, anchor instanceof HTMLElement ? 6 : 2);
     setPos({ top: p.top, left: p.left, origin: p.origin, up: p.placement.startsWith("top") });
-  }, [open, anchor, placement]);
+  }, [open, anchor, placement, panelEl]);
 
   useEffect(() => {
     if (!open) return;
@@ -255,7 +258,7 @@ export function MenuPopup({ open, anchor, placement = "bottom-start", onClose, r
     <Portal>
       <MenuList
         {...list}
-        ref={panel}
+        ref={panelRef}
         onClose={onClose}
         className={cx("dv-menu--floating", pos?.up && "is-up", className)}
         style={style}

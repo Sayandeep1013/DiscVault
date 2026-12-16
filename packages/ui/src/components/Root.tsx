@@ -1,11 +1,12 @@
 "use client";
-import { createContext, useContext, useEffect, useState, type HTMLAttributes, type ReactNode } from "react";
+import { createContext, useContext, useState, useSyncExternalStore, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../lib/cx";
 
 export type Theme = "light" | "dark" | "system";
 
-const LayerContext = createContext<HTMLElement | null>(null);
+/** undefined: no DvRoot above (use the shared layer); null: inside a DvRoot whose layer is not mounted yet. */
+const LayerContext = createContext<HTMLElement | null | undefined>(undefined);
 
 export interface DvRootProps extends HTMLAttributes<HTMLDivElement> {
   theme?: Theme;
@@ -47,14 +48,18 @@ function getGlobalLayer(): HTMLElement | null {
   return globalLayer;
 }
 
-/** The element overlays render into: the nearest DvRoot's layer, or one shared layer on <body>. */
+const noSubscribe = () => () => {};
+const noLayer = () => null;
+
+/**
+ * The element overlays render into: the nearest DvRoot's layer, or one shared layer on <body>.
+ * The shared layer is there on the first client render (an overlay that opens never renders
+ * empty first), and null on the server and during hydration.
+ */
 export function useLayer(): HTMLElement | null {
   const ctx = useContext(LayerContext);
-  const [fallback, setFallback] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    if (!ctx) setFallback(getGlobalLayer());
-  }, [ctx]);
-  return ctx ?? fallback;
+  const shared = useSyncExternalStore(noSubscribe, ctx === undefined ? getGlobalLayer : noLayer, noLayer);
+  return ctx === undefined ? shared : ctx;
 }
 
 /** Renders children into the overlay layer (client only; nothing on the server). */

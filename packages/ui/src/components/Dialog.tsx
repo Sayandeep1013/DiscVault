@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useMergedRef } from "../hooks/useMergedRef";
 import { cx } from "../lib/cx";
 import { tabbables } from "../lib/focus";
 import { IconButton } from "./Button";
@@ -108,6 +109,9 @@ export function Dialog({
   const [mounted, setMounted] = useState(open);
   const [leaving, setLeaving] = useState(false);
   const panel = useRef<HTMLDivElement | null>(null);
+  // The panel as state too: it can mount a commit after `open` (the overlay layer appears late).
+  const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
+  const panelRef = useMergedRef<HTMLDivElement>(panel, setPanelEl);
   const before = useRef<HTMLElement | null>(null);
   const key = useRef(Symbol("dialog"));
   const pressedOnScrim = useRef(false);
@@ -146,9 +150,8 @@ export function Dialog({
 
   // Move focus in once the panel exists.
   useEffect(() => {
-    if (!open || !mounted) return;
-    const root = panel.current;
-    if (!root) return;
+    const root = panelEl;
+    if (!open || !mounted || !root) return;
     stack.push(key.current);
     const pick =
       initialFocus?.current ??
@@ -175,7 +178,7 @@ export function Dialog({
       const i = stack.indexOf(key.current);
       if (i >= 0) stack.splice(i, 1);
     };
-  }, [open, mounted, initialFocus]);
+  }, [open, mounted, initialFocus, panelEl]);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (stack[stack.length - 1] !== key.current) return;
@@ -222,7 +225,7 @@ export function Dialog({
         }}
       >
         <DialogSurface
-          ref={panel}
+          ref={panelRef}
           role={role}
           aria-modal="true"
           aria-labelledby={titleId}

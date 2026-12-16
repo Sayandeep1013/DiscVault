@@ -59,7 +59,7 @@ export function Tooltip({ content, keys, placement = "bottom", delay = 450, desc
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
-  const bubble = useRef<HTMLDivElement | null>(null);
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const childProps = (isValidElement(children) ? children.props : {}) as Record<string, unknown> & { ref?: Ref<HTMLElement> };
@@ -92,15 +92,15 @@ export function Tooltip({ content, keys, placement = "bottom", delay = 450, desc
   }, [open]);
 
   useLayoutEffect(() => {
-    if (!open || !anchor.current || !bubble.current) {
+    if (!open || !anchor.current || !bubble) {
       setPos(null);
       return;
     }
     const a = anchor.current.getBoundingClientRect();
-    const b = bubble.current.getBoundingClientRect();
+    const b = bubble.getBoundingClientRect();
     const p = placePanel(a, { width: b.width, height: b.height }, placement);
     setPos({ top: p.top, left: p.left });
-  }, [open, placement]);
+  }, [open, placement, bubble]);
 
   const call = (name: string, e: unknown) => {
     const fn = childProps[name];
@@ -138,7 +138,7 @@ export function Tooltip({ content, keys, placement = "bottom", delay = 450, desc
       {trigger}
       {open ? (
         <Portal>
-          <TooltipBubble ref={bubble} id={id} content={content} keys={keys} className="dv-tooltip--floating" style={style} />
+          <TooltipBubble ref={setBubble} id={id} content={content} keys={keys} className="dv-tooltip--floating" style={style} />
         </Portal>
       ) : null}
     </>

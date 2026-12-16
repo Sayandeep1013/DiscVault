@@ -38,7 +38,7 @@ describe("Button", () => {
     expect(del).toHaveAttribute("aria-disabled", "true");
     await user.click(del);
     expect(onClick).toHaveBeenCalledTimes(1);
-    await user.tab();
+    upload.focus();
     await user.tab();
     expect(del).toHaveFocus(); // still focusable, so the reason can be read
     expect(screen.getByRole("tooltip")).toHaveTextContent("Only Rohit Das can delete this");

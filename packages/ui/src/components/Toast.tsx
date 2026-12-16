@@ -136,6 +136,12 @@ export function ToastProvider({ children, max = 3 }: { children?: ReactNode; max
     for (const id of timers.current.keys()) arm(id);
   };
 
+  // The last toast went away under the pointer: an empty region can't be hovered, and no
+  // pointerleave may ever come for it, so don't let the next toast wait forever.
+  useEffect(() => {
+    if (list.length === 0) hovered.current = false;
+  }, [list.length]);
+
   useEffect(() => {
     const map = timers.current;
     return () => {
