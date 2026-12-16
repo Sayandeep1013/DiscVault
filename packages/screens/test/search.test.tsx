@@ -50,8 +50,9 @@ describe("search results", () => {
     await findList("Files in Session 1");
     const box = await openPalette(user);
     await user.type(box, "act 1");
+    // jsdom lays <mark> out as a block, so the name has spaces around the marked words.
     const results = screen.getByRole("listbox", { name: "Results" });
-    await user.click(await within(results).findByRole("option", { name: /See all results for “act 1”/ }, { timeout: 4000 }));
+    await user.click(await within(results).findByRole("option", { name: /See all results for “\s*act 1\s*”/ }, { timeout: 4000 }));
     const grid = await screen.findByRole("grid", { name: "Results for act 1" }, { timeout: 4000 });
     expect(within(grid).getByRole("columnheader", { name: "Location" })).toBeInTheDocument();
     expect(await within(grid).findAllByText("Act 1.mp4")).not.toHaveLength(0);
