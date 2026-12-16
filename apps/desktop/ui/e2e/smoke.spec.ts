@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -86,6 +87,59 @@ test("a dropped path uploads with progress, then done", async () => {
   // the drop's full path, as the engine got it
   await expect(app.page.getByTestId("last-drop")).toContainText(path);
   expect(server.stats().saved).toBe(1);
+});
+
+/** CPU milliseconds so far of the exe and each process under it (WebView2's), by name. */
+function cpuTree(pid: number): Record<string, number> {
+  const script = `
+$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, UserModeTime, KernelModeTime
+$ids = @(${pid}); $i = 0
+while ($i -lt $ids.Count) { $p = $ids[$i]; $ids += @($all | Where-Object { $_.ParentProcessId -eq $p } | ForEach-Object { $_.ProcessId }); $i++ }
+$all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { "$($_.ProcessId) $($_.Name) $([math]::Round(($_.UserModeTime + $_.KernelModeTime) / 10000))" }`;
+  const out = execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" });
+  const cpu: Record<string, number> = {};
+  for (const line of out.trim().split(/\r?\n/)) {
+    const [id, name, ms] = line.trim().split(" ");
+    if (id && name && ms) cpu[id === String(pid) ? "app" : `${name}#${id}`] = Number(ms);
+  }
+  return cpu;
+}
+
+// The owner's state on 16 Dec: an upload finished, its row under Finished,
+// the window open. Nothing may animate, no engine event may arrive, and our
+// exe may use no CPU (it was 2.3 % of a core there, WebView2 ~9 %).
+test("idle after an upload: no animations, no events, no CPU in our exe", async () => {
+  await expect(app.page.locator('[data-testid="finished"][data-name="e2e-upload.bin"]')).toBeVisible();
+  // the refresh after an upload, and anything else it starts, settles first
+  await app.page.waitForTimeout(5000);
+  const pid = app.child.pid ?? 0;
+  const before = { events: await app.page.evaluate(() => window.__discvaultTest?.events() ?? []), cpu: cpuTree(pid) };
+  await app.page.waitForTimeout(10_000);
+  const after = { events: await app.page.evaluate(() => window.__discvaultTest?.events() ?? []), cpu: cpuTree(pid) };
+  const running = await app.page.evaluate(() =>
+    document
+      .getAnimations()
+      .filter((a) => a.playState === "running")
+      .map((a) => {
+        const target = (a.effect as KeyframeEffect | null)?.target;
+        return `${(a as CSSAnimation).animationName ?? a.constructor.name} on ${target ? `${target.tagName}.${target.className}` : "?"}`;
+      }),
+  );
+  const cpu = Object.fromEntries(Object.entries(after.cpu).map(([k, v]) => [k, v - (before.cpu[k] ?? v)]));
+  const newEvents = after.events.slice(before.events.length);
+  const status = await app.page.getByTestId("status").textContent();
+  test.info().annotations.push(
+    { type: "idle-cpu-ms-10s", description: JSON.stringify(cpu) },
+    { type: "idle-events", description: `${newEvents.length}: ${newEvents.slice(0, 20).join(", ")}` },
+    { type: "idle-animations", description: running.join(" | ") || "none" },
+    { type: "status", description: status ?? "" },
+    { type: "events-after-upload", description: after.events.slice(-30).join(", ") },
+  );
+  console.log(JSON.stringify(test.info().annotations, null, 1));
+  expect(running, "animations running while idle").toEqual([]);
+  expect(newEvents, "engine events while idle").toEqual([]);
+  // one Windows clock tick is 15.6 ms; 2.3 % of 10 s would be 230 ms
+  expect(cpu.app ?? 0, "our exe's CPU ms over 10 idle seconds").toBeLessThanOrEqual(32);
 });
 
 test("cancel removes the row and what reached Discord", async () => {

@@ -9,7 +9,7 @@
 //! subscribes and gets the snapshot.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -24,6 +24,9 @@ const DESTROY_AFTER: Duration = Duration::from_secs(60);
 /// Goes up each time the window hides or shows, so a destroy timer started
 /// for an earlier hide does nothing.
 static HIDES: AtomicU64 = AtomicU64::new(0);
+
+/// The window is minimized (WebView2 told it isn't visible).
+static MINIMIZED: AtomicBool = AtomicBool::new(false);
 
 /// Opens the main window, or brings the existing one back. Call it off the
 /// main thread when it may have to build a window (WebView2 deadlocks when a
@@ -111,6 +114,15 @@ pub fn on_event(window: &tauri::Window, event: &WindowEvent) {
             api.prevent_close();
             hide(window.app_handle());
         }
+        // Minimized, WebView2 doesn't know either: tell it, as when hidden.
+        WindowEvent::Resized(_) if window.label() == MAIN => {
+            let minimized = window.is_minimized().unwrap_or(false);
+            if MINIMIZED.swap(minimized, Ordering::SeqCst) != minimized {
+                if let Some(webview) = window.app_handle().get_webview_window(MAIN) {
+                    memory_target(&webview, minimized);
+                }
+            }
+        }
         WindowEvent::Destroyed => {
             if let Some(shell) = window.app_handle().try_state::<std::sync::Arc<crate::Shell>>() {
                 shell.bridge.forget(window.label());
@@ -154,10 +166,15 @@ fn destroy_after() -> Duration {
     DESTROY_AFTER
 }
 
-/// WebView2's memory usage target: low while hidden, normal when shown.
-/// Tauri has no setting for it; it is reached through `with_webview` and the
-/// `ICoreWebView2_19` interface (WebView2 runtime 114 or later; older runtimes
-/// lack the interface and nothing happens).
+/// While the window is hidden: WebView2 told it isn't visible, which stops
+/// its rendering and throttles the page's timers and animations, and its
+/// memory usage target low. Both undone when shown. Hiding the host window
+/// alone doesn't tell WebView2 (the owner's laptop kept painting at ~10 % of
+/// a core with the window in the tray, 16 Dec).
+///
+/// Tauri has no setting for either; both go through `with_webview`. The
+/// memory target needs `ICoreWebView2_19` (runtime 114 or later; older
+/// runtimes lack it and only the visibility changes).
 #[cfg(windows)]
 fn memory_target(window: &WebviewWindow, low: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -170,11 +187,15 @@ fn memory_target(window: &WebviewWindow, low: bool) {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
     };
     let _ = window.with_webview(move |webview| {
+        let controller = webview.controller();
         // SAFETY: COM calls on the live controller, on the main thread where
         // `with_webview` runs this closure.
+        if let Err(e) = unsafe { controller.SetIsVisible(!low) } {
+            tracing::info!("WebView2 visibility not set: {e}");
+        }
+        // SAFETY: as above.
         let set = unsafe {
-            webview
-                .controller()
+            controller
                 .CoreWebView2()
                 .and_then(|core| core.cast::<ICoreWebView2_19>())
                 .and_then(|core| core.SetMemoryUsageTargetLevel(level))

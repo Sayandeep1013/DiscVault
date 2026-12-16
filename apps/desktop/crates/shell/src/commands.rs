@@ -37,7 +37,28 @@ pub fn subscribe(
 pub fn start(shell: State<'_, Arc<Shell>>) {
     if !shell.started.swap(true, Ordering::SeqCst) {
         shell.commands.send(Cmd::Start);
+        #[cfg(feature = "test-hooks")]
+        test_upload(&shell.commands);
     }
+}
+
+/// CI only (the measure job, which has no debugging port): uploads
+/// `DISCVAULT_TEST_UPLOAD` `DISCVAULT_TEST_UPLOAD_AFTER_SECS` after start, as
+/// a drop would, to measure the app idle after an upload.
+#[cfg(feature = "test-hooks")]
+fn test_upload(commands: &discvault_engine::worker::Commands) {
+    let Some(path) = std::env::var_os("DISCVAULT_TEST_UPLOAD").map(PathBuf::from) else {
+        return;
+    };
+    let after = std::env::var("DISCVAULT_TEST_UPLOAD_AFTER_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let commands = commands.clone();
+    let _ = std::thread::Builder::new().name("test-upload".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(after));
+        commands.send(Cmd::Upload(vec![path]));
+    });
 }
 
 /// Opens the browser for Discord sign-in (loopback + PKCE, as 0.1.x).
@@ -85,6 +106,17 @@ pub fn cancel(shell: State<'_, Arc<Shell>>, id: String) -> Result<(), CmdError> 
     }
     shell.commands.send(Cmd::Cancel(id));
     Ok(())
+}
+
+/// One line from the page into `events.log` (what still animates when it
+/// should be idle). Capped, and only ever written by the page's own check.
+#[tauri::command]
+pub fn diag(shell: State<'_, Arc<Shell>>, text: String) {
+    let text: String = text.chars().take(600).filter(|c| *c != '\n' && *c != '\r').collect();
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    crate::bridge::append_capped(&shell.log, &format!("{secs} page: {text}\n"));
 }
 
 /// Which exe this is: the page shows "Preview" and the preview's texts only

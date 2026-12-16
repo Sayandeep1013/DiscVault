@@ -1,6 +1,8 @@
 // T1.5 measurement gate (ARCHITECTURE §5.3, §8): idle memory and CPU of
 // DiscVaultNext.exe and its WebView2 process tree, in three states:
 //   open    window shown on the file list, idle 30 s
+//   after-upload  the window open after a 20 MiB upload finished (its row
+//           under Finished): the owner's state on 16 Dec, idle 30 s
 //   hidden  closed to the tray (window hidden, WebView2 memory target low), idle 30 s
 //   tray    2 min after the close: the webview was destroyed at 60 s, idle 30 s
 // Runs the test-hooks build against the fake server (so the list is real and
@@ -15,7 +17,7 @@
 // over the 30 s window, as a share of one core, also per process.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeServer } from "./fake-server.mjs";
@@ -107,6 +109,9 @@ function closeWindow(pid) {
 
 const server = await startFakeServer({ pieceDelayMs: 0 });
 const dataDir = mkdtempSync(join(tmpdir(), "dvnext-measure-"));
+// the upload for "after-upload": started by the test-hooks build 62 s after start
+const upload = join(dataDir, "measure-upload.bin");
+writeFileSync(upload, Buffer.alloc(20 * MiB, 7));
 const child = spawn(exe, [], {
   env: {
     ...process.env,
@@ -115,6 +120,8 @@ const child = spawn(exe, [], {
     DISCVAULT_SERVER: server.url,
     DISCVAULT_DISCORD_API: server.url,
     DISCVAULT_TEST_SESSION: "measure-device-session",
+    DISCVAULT_TEST_UPLOAD: upload,
+    DISCVAULT_TEST_UPLOAD_AFTER_SECS: "62",
   },
   stdio: "ignore",
 });
@@ -129,6 +136,11 @@ try {
   results.pageStarted = requests > 0;
   results.states.push(await measure(pid, "open", 30_000));
   results.serverRequestsWhileOpenIdle = server.stats().requests - requests;
+  const uploadBy = Date.now() + 120_000;
+  while (server.stats().saved < 1 && Date.now() < uploadBy) await sleep(500);
+  results.uploadFinished = server.stats().saved >= 1;
+  await sleep(15_000); // the refresh after it, then quiet
+  results.states.push(await measure(pid, "after-upload", 30_000));
   const closedAt = Date.now();
   closeWindow(pid);
   await sleep(5_000);
@@ -143,8 +155,27 @@ try {
   } catch {}
   await server.close();
 }
+// what the bridge sent, a line a minute, and what the page found still animating
+const log = join(dataDir, "events.log");
+results.eventsLog = existsSync(log) ? readFileSync(log, "utf8").trim().split(/\r?\n/) : [];
+// our exe itself: nothing to do while idle (the owner saw 2.2 % of a core)
+results.exeCpuPercent = Object.fromEntries(
+  results.states.map((s) => [s.state, s.byProcess.find((p) => p.pid === pid)?.cpuPercent ?? 0]),
+);
 writeFileSync(out, JSON.stringify(results, null, 2));
 console.log(`wrote ${out}`);
+console.log("events.log:\n" + results.eventsLog.join("\n"));
+console.log("exe CPU %:", JSON.stringify(results.exeCpuPercent));
+// one clock tick (15.6 ms) over 30 s is 0.05 %
+const busy = Object.entries(results.exeCpuPercent).filter(([, pct]) => pct > 0.1);
+if (busy.length > 0) {
+  console.error(`DiscVaultNext.exe used CPU while idle: ${busy.map(([s, p]) => `${s} ${p} %`).join(", ")}`);
+  process.exitCode = 1;
+}
+if (!results.uploadFinished) {
+  console.error("the test upload never finished: after-upload measured something else");
+  process.exitCode = 1;
+}
 if (!results.pageStarted) {
   console.error("the page never called start (no server requests in the first 30 s): these numbers are of a blank webview");
   process.exitCode = 1;

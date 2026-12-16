@@ -108,7 +108,8 @@ export function App({ backend }: { backend: TauriBackend }) {
         <span className="app__spacer" />
         {engine ? <UpdateNote update={engine.update} onRestart={() => backend.restartToUpdate().catch(() => {})} /> : null}
         {engine?.account ? <span className="app__account">{engine.account.username}</span> : null}
-        <StatusPill status={!engine ? "connecting" : engine.status.kind === "updating" ? "connecting" : "connected"} />
+        {/* a background refresh says "Refreshing…" in the status line; no spinner here for it */}
+        <StatusPill status={engine ? "connected" : "connecting"} />
       </header>
 
       <main className="app__main">

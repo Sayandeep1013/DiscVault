@@ -74,20 +74,39 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn apply(&mut self, e: &DriveEvent) {
+    /// Takes in the event; `false` when it changes nothing shown, so the
+    /// shell needn't send it (an idle app sends nothing: ARCHITECTURE 5.2).
+    pub fn apply(&mut self, e: &DriveEvent) -> bool {
+        fn set<T: PartialEq + Clone>(slot: &mut T, to: &T) -> bool {
+            if slot == to {
+                return false;
+            }
+            *slot = to.clone();
+            true
+        }
         match e {
-            DriveEvent::Snapshot(s) => *self = (**s).clone(),
-            DriveEvent::Gate(g) => self.gate = g.clone(),
-            DriveEvent::Account(a) => self.account = a.clone(),
-            DriveEvent::Files(f) => self.files = f.clone(),
+            DriveEvent::Snapshot(s) => {
+                *self = (**s).clone();
+                true
+            }
+            DriveEvent::Gate(g) => set(&mut self.gate, g),
+            DriveEvent::Account(a) => set(&mut self.account, a),
+            DriveEvent::Files(f) => set(&mut self.files, f),
             DriveEvent::Transfer(t) => match self.transfers.iter_mut().find(|r| r.id == t.id) {
-                Some(row) => *row = t.clone(),
-                None => self.transfers.push(t.clone()),
+                Some(row) => set(row, t),
+                None => {
+                    self.transfers.push(t.clone());
+                    true
+                }
             },
-            DriveEvent::TransferGone(id) => self.transfers.retain(|r| &r.id != id),
-            DriveEvent::Status(s) => self.status = s.clone(),
-            DriveEvent::Servers(s) => self.servers = s.clone(),
-            DriveEvent::Update(u) => self.update = u.clone(),
+            DriveEvent::TransferGone(id) => {
+                let before = self.transfers.len();
+                self.transfers.retain(|r| &r.id != id);
+                self.transfers.len() != before
+            }
+            DriveEvent::Status(s) => set(&mut self.status, s),
+            DriveEvent::Servers(s) => set(&mut self.servers, s),
+            DriveEvent::Update(u) => set(&mut self.update, u),
         }
     }
 }
@@ -273,5 +292,21 @@ mod tests {
         assert_eq!(s.gate, Gate::Ready);
         let json = serde_json::to_string(&DriveEvent::TransferGone("up:b".into())).unwrap();
         assert_eq!(json, r#"{"event":"transferGone","data":"up:b"}"#);
+    }
+
+    /// The shell sends only what changes something, so an engine repeating
+    /// itself (the same row, the same status) costs the webview nothing.
+    #[test]
+    fn repeats_change_nothing() {
+        let mut s = Snapshot::default();
+        assert!(s.apply(&running("up:a", 1)));
+        assert!(!s.apply(&running("up:a", 1)));
+        assert!(s.apply(&running("up:a", 2)));
+        assert!(s.apply(&DriveEvent::Status(Status::Updating)));
+        assert!(!s.apply(&DriveEvent::Status(Status::Updating)));
+        assert!(!s.apply(&DriveEvent::Gate(Gate::default())));
+        assert!(s.apply(&DriveEvent::TransferGone("up:a".into())));
+        assert!(!s.apply(&DriveEvent::TransferGone("up:a".into())));
+        assert!(!s.apply(&DriveEvent::Files(Vec::new())));
     }
 }
