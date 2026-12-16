@@ -7,6 +7,7 @@ import { MoveDialog } from "../dialogs/MoveDialog";
 import { type Command, SearchPalette } from "../dialogs/SearchPalette";
 import { InviteDialog, MembersDialog } from "../dialogs/Sharing";
 import { UploadDialog } from "../dialogs/UploadDialog";
+import { FolderDownloadDialog } from "../dialogs/FolderDownload";
 import { itemsByKey } from "../lib/items";
 import { browserPickers, nativeDropTargets, type Pickers } from "../lib/pick";
 import { LoadFailed } from "../parts/LoadFailed";
@@ -587,6 +588,9 @@ function Screen({
       ...(loc.drive && loc.drive.id !== "other"
         ? [{ id: "people", label: `People in ${loc.drive.name}`, icon: "users" as const, words: "members share remove leave", run: () => loc.drive && openDialog({ kind: "members", driveId: loc.drive.id }) }]
         : []),
+      ...(loc.folder
+        ? [{ id: "download-folder", label: "Download this folder", icon: "download" as const, hint: loc.folder.name, words: "save folder tree disk computer whole", run: () => loc.folder && void actions.download([loc.folder]) }]
+        : []),
       { id: "set-theme-dark", label: "Dark theme", icon: "moon", words: "dark mode appearance night colours", hint: theme === "dark" ? "On" : "Appearance", run: () => setTheme("dark") },
       { id: "set-theme-light", label: "Light theme", icon: "sun", words: "light mode appearance day colours", hint: theme === "light" ? "On" : "Appearance", run: () => setTheme("light") },
       { id: "set-theme-system", label: "Theme: match the system", icon: "monitor", words: "system windows mac appearance auto", hint: theme === "system" ? "On" : "Appearance", run: () => setTheme("system") },
@@ -608,7 +612,7 @@ function Screen({
     ];
     return list;
     // biome-ignore lint/correctness/useExhaustiveDependencies: rebuilt when what it shows changes
-  }, [drives, loc.drive, theme, view, panel, links, nav, backend, keys, accounts, me, all.data, settingCommands]);
+  }, [drives, loc.drive, loc.folder, theme, view, panel, links, nav, backend, keys, accounts, me, all.data, settingCommands]);
 
   /** Switch to each other account, All accounts, Add another account, and Open this drive as… */
   function accountCommands(): Command[] {
@@ -661,6 +665,8 @@ function Screen({
         return <JoinDialog onClose={closeDialog} />;
       case "keys":
         return <KeysDialog onClose={closeDialog} />;
+      case "folderDownload":
+        return <FolderDownloadDialog folder={dialog.folder} onClose={closeDialog} />;
       case "confirm":
         return <ConfirmDialog {...dialog} onClose={closeDialog} />;
       case "copy":

@@ -93,6 +93,18 @@ export function fakeSha(seed: string): string {
   return out;
 }
 
+/**
+ * A fake file's bytes: deterministic and small (1-4 KB, never more than its size), the same from
+ * FakeBackend.openFile and the tests' mock /api/download, so a downloaded tree can be checked.
+ */
+export function fakeContent(f: { id: string; name: string; size: number }): Uint8Array {
+  const head = new TextEncoder().encode(`${f.name}\n${fakeSha(f.id)}\n`);
+  const want = Math.max(0, Math.min(f.size, 1024 + (Number.parseInt(fakeSha(f.id).slice(0, 4), 16) % 3072)));
+  const out = new Uint8Array(want);
+  for (let i = 0; i < want; i++) out[i] = head[i % head.length] as number;
+  return out;
+}
+
 const iso = (y: number, m: number, d: number, hh = 12, mm = 0) => new Date(Date.UTC(y, m - 1, d, hh, mm)).toISOString();
 
 export function seriesFixture(now: Date = FIXTURE_NOW): Fixture {

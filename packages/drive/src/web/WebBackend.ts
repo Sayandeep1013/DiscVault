@@ -15,6 +15,7 @@ import {
   type DriveFile,
   type DriveFolder,
   type DriveId,
+  type FileStream,
   type FolderRef,
   type Invite,
   type InvitePreview,
@@ -594,6 +595,44 @@ export class WebBackend implements DriveBackend {
         a.remove();
       }
     }
+  }
+
+  async openFile(ref: ItemRef, signal?: AbortSignal): Promise<FileStream> {
+    if (ref.kind !== "file") throw new DriveError(FOLDER_DOWNLOAD, 400);
+    let res: Response;
+    try {
+      res = await this.f(`${this.base}/api/download/${encodeURIComponent(ref.id)}`, { credentials: "include", cache: "no-store", ...(signal ? { signal } : {}) });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      this.setState("connecting");
+      throw new DriveError("Can't reach DiscVault", 0);
+    }
+    if (!res.ok || !res.body) {
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      const err = new DriveError(data?.error ?? `Something went wrong (HTTP ${res.status})`, res.ok ? 502 : res.status);
+      if (err.unreachable) this.setState("connecting");
+      throw err;
+    }
+    this.setState("connected");
+    const len = Number(res.headers.get("Content-Length"));
+    return { stream: res.body, size: Number.isFinite(len) && len > 0 ? len : null };
+  }
+
+  async filesIn(at: FolderRef): Promise<DriveFile[]> {
+    const [folders, files] = await Promise.all([this.apiFolders(at.driveId), this.allFiles()]);
+    if (!at.folderId) return files.filter((f) => f.driveId === at.driveId);
+    if (!folders.some((f) => f.id === at.folderId)) throw new DriveError("Folder not found", 404);
+    const inside = new Set<string>([at.folderId]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const f of folders) {
+        if (f.parentId && inside.has(f.parentId) && !inside.has(f.id)) {
+          inside.add(f.id);
+          grew = true;
+        }
+      }
+    }
+    return files.filter((f) => f.driveId === at.driveId && f.folderId != null && inside.has(f.folderId));
   }
 
   async cancel(transferId: string): Promise<void> {

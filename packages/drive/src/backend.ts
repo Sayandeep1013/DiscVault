@@ -8,11 +8,13 @@ import type {
   ConnectionState,
   Drive,
   DriveEvent,
+  DriveFile,
   DriveFolder,
   DriveId,
   FolderRef,
   Invite,
   InvitePreview,
+  FileStream,
   ItemRef,
   Listing,
   Member,
@@ -123,6 +125,15 @@ export interface DriveBackend {
   upload(to: FolderRef, items: UploadItem[]): Promise<string>;
   /** Web: the browser's own download, one file at a time. */
   download(items: ItemRef[]): Promise<void>;
+  /**
+   * One file's bytes as a stream, through the same per-file download (web: GET /api/download/<id>).
+   * The website saves a whole folder with it: the browser's File System Access API recreates the
+   * tree and each file streams into its place. Aborting `signal` stops the stream. Counts as opened
+   * (Recent). Errors are DriveError with the server's words (404: not found, or no longer yours).
+   */
+  openFile?(file: ItemRef, signal?: AbortSignal): Promise<FileStream>;
+  /** Every live file inside a folder, at any depth (one call instead of a list per folder). */
+  filesIn?(at: FolderRef): Promise<DriveFile[]>;
   cancel(transferId: string): Promise<void>;
   retry(transferId: string): Promise<void>;
 

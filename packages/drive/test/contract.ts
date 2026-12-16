@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import type { DriveBackend } from "../src/backend";
-import { DRIVE_IDS, FIXTURE_USERS } from "../src/fake/fixture";
+import { DRIVE_IDS, FIXTURE_USERS, fakeContent } from "../src/fake/fixture";
 import { indexFolders } from "../src/paths";
 import { type Account, DriveError, type DriveFile, type DriveFolder } from "../src/types";
 
@@ -294,6 +294,38 @@ export function runContract(name: string, make: () => Promise<{ backend: DriveBa
       await b.renameDrive?.(V, "Sayan's archive");
       expect((await b.drives()).find((d) => d.id === V)?.name).toBe("Sayan's archive");
       expect((await rejects(b.renameDrive?.(F, "Mine") as Promise<void>)).status).toBe(403);
+    });
+
+    it("streams one file's bytes (openFile), and counts it as opened", async () => {
+      expect(b.openFile).toBeTypeOf("function");
+      const open = b.openFile?.bind(b) as NonNullable<DriveBackend["openFile"]>;
+      const act = (await session(1, 2)).files.find((f) => f.name === "Act 5.mp4") as DriveFile;
+      const { stream, size } = await open({ kind: "file", id: act.id });
+      const chunks: Uint8Array[] = [];
+      const reader = stream.getReader();
+      for (let r = await reader.read(); !r.done; r = await reader.read()) chunks.push(r.value);
+      const got = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+      let at = 0;
+      for (const c of chunks) {
+        got.set(c, at);
+        at += c.length;
+      }
+      const want = fakeContent(act);
+      expect(size).toBe(want.length);
+      expect([...got]).toEqual([...want]);
+      expect((await b.list({ view: "recent" })).files[0]?.id).toBe(act.id);
+      const e = await rejects(open({ kind: "file", id: "vv_nothere" }));
+      expect(e.status).toBe(404);
+    });
+
+    it("lists every file inside a folder at any depth (filesIn)", async () => {
+      const filesIn = b.filesIn?.bind(b) as NonNullable<DriveBackend["filesIn"]>;
+      expect(filesIn).toBeTypeOf("function");
+      const book = await filesIn({ driveId: V, folderId: "fo_b2" });
+      expect(book).toHaveLength(64);
+      expect(new Set(book.map((f) => f.folderPath.split("/").slice(0, 2).join("/")))).toEqual(new Set(["The Series/Book 2"]));
+      expect((await filesIn({ driveId: V, folderId: "fo_series" })).length).toBe(320);
+      expect((await rejects(filesIn({ driveId: V, folderId: "fo_nothere" }))).status).toBe(404);
     });
 
     it("explains a missing folder", async () => {
