@@ -1,10 +1,16 @@
 "use client";
 import { DiscMark, DvRoot, type Theme, ToastProvider } from "@discvault/ui";
 import { type ReactNode, useEffect, useState } from "react";
+// A 1-bit mask (600 x 600, black dots on transparent), made by the restyle's tools/dither.py.
+import dither from "./reel-dither.png";
+
+// Next imports a picture as { src, width, height }; Vite (tests) as a URL string.
+const ditherSrc = typeof dither === "string" ? dither : (dither as { src: string }).src;
 
 /**
- * The split screen of sign-in and invites, as in the first-run mockup: the ultramarine side with the
- * disc assembling, and the words and the one button on the other.
+ * The split screen of sign-in and invites: on the left the DiscVault reel as an ordered dither, its
+ * pieces scattering off to the upper right (the only dithered image in the app); on the right the
+ * words and the one button.
  */
 export function Split({ children, claim }: { children: ReactNode; claim?: ReactNode }) {
   const [theme, setTheme] = useState<Theme>("system");
@@ -25,7 +31,8 @@ export function Split({ children, claim }: { children: ReactNode; claim?: ReactN
               <DiscMark size={26} variant="reverse" />
               <span>DiscVault</span>
             </a>
-            <DiscMark size={300} variant="reverse" assemble className="dv-split__disc" />
+            {/* biome-ignore lint/performance/noImgElement: a static 1-bit picture, coloured by CSS per theme */}
+            <img src={ditherSrc} alt="" width={600} height={600} className="dv-split__dither" decoding="async" />
             <p className="dv-split__claim">
               {claim ?? "Your files, kept in pieces on a Discord server you own. Big files too (the desktop app has no size limit), and they're yours to get back whenever you want."}
             </p>
