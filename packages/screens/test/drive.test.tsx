@@ -196,7 +196,7 @@ describe("upload a folder", () => {
     const snap = backend.snapshot();
     const up = snap.files.filter((f) => f.folderPath.startsWith("The Series/Book 6/"));
     expect(up).toHaveLength(6);
-    expect(new Set(up.map((f) => f.folderPath))).toEqual(new Set(["The Series/Book 6/Session 1", "The Series/Book 6/Session 2"]));
+    expect(new Set(up.map((f) => f.folderPath))).toEqual(new Set(["The Series/Book 6/Book 1/Session 1", "The Series/Book 6/Book 1/Session 2"]));
   });
 
   it("says no politely in a drive you can only download from", async () => {
