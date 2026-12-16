@@ -483,6 +483,203 @@ pub enum AppUpdate {
     Restarting,
 }
 
+// ------------------------------------------------------------ whole folders (T3)
+//
+// A folder upload or download is one batch (a row with its totals) plus a row
+// per file. Requests come from a window as JSON (camelCase); events go back as
+// `{ "event": "batch" | "item" | "summary", "data": … }`, states as
+// `{ "kind": "running", … }`.
+
+/// Upload local folders (and loose files) into a drive, keeping every folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FolderUpload {
+    /// Folders and files on this PC; each folder keeps its own name at the top.
+    #[cfg_attr(feature = "ts", ts(type = "string[]"))]
+    pub paths: Vec<std::path::PathBuf>,
+    /// The drive (DiscVault server id).
+    pub drive: String,
+    /// The folder it goes into, by id; `None`: the drive's top level.
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    /// Leave out files already there with the same name and size (resuming a
+    /// stopped or failed upload). On unless turned off.
+    #[serde(default = "yes")]
+    pub skip_existing: bool,
+    /// Files sent side by side (1-4, default 2); each still sends at most
+    /// "Pieces at once" pieces.
+    #[serde(default)]
+    pub files_at_once: Option<u8>,
+}
+
+/// Download a drive's folder, with everything in it, as the same tree on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDownload {
+    /// The drive (DiscVault server id).
+    pub drive: String,
+    /// The folder by id; wins over `folder`.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// The folder by path, e.g. `The Series/Book 1`; `""`: the whole drive.
+    #[serde(default)]
+    pub folder: String,
+    /// The folder chosen on this PC: the tree is made inside it, under the
+    /// folder's own name.
+    #[cfg_attr(feature = "ts", ts(type = "string"))]
+    pub dest: std::path::PathBuf,
+    /// Files fetched side by side (1-4, default 2).
+    #[serde(default)]
+    pub files_at_once: Option<u8>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A folder upload or download as one row.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct TransferBatch {
+    pub id: String,
+    pub direction: Direction,
+    /// The top folder's name, e.g. "The Series" (or "3 folders").
+    pub label: String,
+    pub drive: String,
+    /// Files in the batch, skipped ones included.
+    pub files_total: u32,
+    /// Files finished, skipped and failed so far: "file N of M" is
+    /// `filesDone + filesSkipped + filesFailed + 1`.
+    pub files_done: u32,
+    pub files_skipped: u32,
+    pub files_failed: u32,
+    /// Bytes to move (skipped files left out) and moved so far.
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    pub bytes_per_sec: u64,
+    /// Seconds left at the current speed; `None` while unknown.
+    pub eta_secs: Option<u64>,
+    pub state: BatchState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BatchState {
+    /// Reading the local folder (upload) or the drive's list (download).
+    Listing,
+    /// Asking the server where each file goes (upload).
+    Planning,
+    Running,
+    /// Every file was tried; some may have failed (see the summary).
+    Done,
+    /// Stopped on request: what was sent stays, and the same upload or
+    /// download again carries on from there.
+    Stopped,
+    /// Cancelled: half-sent files were removed again.
+    Cancelled,
+    /// It couldn't start or go on, e.g. no vault channel in that drive.
+    Failed {
+        message: String,
+    },
+}
+
+impl BatchState {
+    pub fn is_over(&self) -> bool {
+        matches!(
+            self,
+            BatchState::Done | BatchState::Stopped | BatchState::Cancelled | BatchState::Failed { .. }
+        )
+    }
+}
+
+/// One file of a batch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItem {
+    pub batch: String,
+    /// 1-based, in the batch's order: "file 12 of 320".
+    pub index: u32,
+    /// From the top folder, `/`-separated, e.g. `The Series/Book 1/Act 1.mp4`.
+    pub path: String,
+    pub size: u64,
+    pub done: u64,
+    pub state: ItemState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ItemState {
+    Waiting,
+    Running,
+    Done,
+    /// Already there (same name and size), or left out by a rule.
+    Skipped {
+        reason: String,
+    },
+    Failed {
+        message: String,
+    },
+    /// The batch stopped before this file was finished: the next run carries on.
+    Stopped,
+    Cancelled,
+}
+
+/// What a finished batch did, sent once at its end.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct BatchSummary {
+    pub batch: String,
+    pub direction: Direction,
+    pub label: String,
+    pub state: BatchState,
+    pub files_total: u32,
+    /// Uploaded or downloaded in this run.
+    pub files_done: u32,
+    /// Already there (same name and size).
+    pub files_skipped: u32,
+    pub failed: Vec<FailedFile>,
+    /// Entries of the local folder left out (hidden, system, links, names
+    /// the server can't take), with why. Upload only.
+    pub left_out: Vec<LeftOut>,
+    pub bytes_done: u64,
+    pub secs: u64,
+    /// Download: where the tree was made on this PC.
+    pub local_root: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct FailedFile {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct LeftOut {
+    pub path: String,
+    pub reason: String,
+}
+
+/// What a folder upload or download tells the window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "event", content = "data", rename_all = "camelCase")]
+pub enum FolderEvent {
+    Batch(TransferBatch),
+    Item(BatchItem),
+    Summary(BatchSummary),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,6 +739,41 @@ mod tests {
         assert_eq!(ask, AccountAsk::SwitchAccount { account: "222".into() });
         let ask: AccountAsk = serde_json::from_str(r#"{"ask":"addAccount"}"#).unwrap();
         assert_eq!(ask, AccountAsk::AddAccount);
+    }
+
+    #[test]
+    fn folder_requests_read_camel_case_with_defaults() {
+        let up: FolderUpload = serde_json::from_str(r#"{"paths":["D:/The Series"],"drive":"sp_1"}"#).unwrap();
+        assert_eq!((up.parent_id, up.skip_existing, up.files_at_once), (None, true, None));
+        let down: FolderDownload =
+            serde_json::from_str(r#"{"drive":"sp_1","folderId":"fo_1","dest":"D:/Downloads","filesAtOnce":3}"#)
+                .unwrap();
+        assert_eq!(
+            (down.folder_id.as_deref(), down.folder.as_str(), down.files_at_once),
+            (Some("fo_1"), "", Some(3))
+        );
+    }
+
+    #[test]
+    fn folder_events_are_tagged() {
+        let item = FolderEvent::Item(BatchItem {
+            batch: "b1".into(),
+            index: 1,
+            path: "A/b.bin".into(),
+            size: 3,
+            done: 0,
+            state: ItemState::Skipped {
+                reason: "Already there".into(),
+            },
+        });
+        assert_eq!(
+            serde_json::to_string(&item).unwrap(),
+            r#"{"event":"item","data":{"batch":"b1","index":1,"path":"A/b.bin","size":3,"done":0,"state":{"kind":"skipped","reason":"Already there"}}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&BatchState::Failed { message: "No".into() }).unwrap(),
+            r#"{"kind":"failed","message":"No"}"#
+        );
     }
 
     #[test]
