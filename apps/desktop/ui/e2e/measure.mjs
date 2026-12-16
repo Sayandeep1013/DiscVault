@@ -109,7 +109,11 @@ function closeWindow(pid) {
 
 const server = await startFakeServer({ pieceDelayMs: 0 });
 const dataDir = mkdtempSync(join(tmpdir(), "dvnext-measure-"));
-// the upload for "after-upload": started by the test-hooks build 62 s after start
+// the upload for "after-upload": started by the test-hooks build 150 s after
+// the page's start, so after "open" has ended (at most 30 + 60 + 30 s and two
+// samples after launch). At 62 s it fell inside "open" once the start-up wait
+// below pushed that state later: its 6 requests were the upload, not idle.
+const UPLOAD_AFTER_SECS = 150;
 const upload = join(dataDir, "measure-upload.bin");
 writeFileSync(upload, Buffer.alloc(20 * MiB, 7));
 const child = spawn(exe, [], {
@@ -121,7 +125,7 @@ const child = spawn(exe, [], {
     DISCVAULT_DISCORD_API: server.url,
     DISCVAULT_TEST_SESSION: "measure-device-session",
     DISCVAULT_TEST_UPLOAD: upload,
-    DISCVAULT_TEST_UPLOAD_AFTER_SECS: "62",
+    DISCVAULT_TEST_UPLOAD_AFTER_SECS: String(UPLOAD_AFTER_SECS),
   },
   stdio: "ignore",
 });
@@ -146,7 +150,9 @@ try {
   results.pageStarted = requests > 0;
   results.states.push(await measure(pid, "open", 30_000));
   results.serverRequestsWhileOpenIdle = server.stats().requests - requests;
-  const uploadBy = Date.now() + 120_000;
+  // a piece posted by now means the upload ran inside "open": not idle
+  results.uploadBeganWhileOpen = server.stats().posted > 0;
+  const uploadBy = Date.now() + (UPLOAD_AFTER_SECS + 60) * 1000;
   while (server.stats().saved < 1 && Date.now() < uploadBy) await sleep(500);
   results.uploadFinished = server.stats().saved >= 1;
   await sleep(15_000); // the refresh after it, then quiet
@@ -181,6 +187,10 @@ console.log("exe CPU %:", JSON.stringify(results.exeCpuPercent));
 const busy = Object.entries(results.exeCpuPercent).filter(([, pct]) => pct > 0.11);
 if (busy.length > 0) {
   console.error(`DiscVaultNext.exe used CPU while idle: ${busy.map(([s, p]) => `${s} ${p} %`).join(", ")}`);
+  process.exitCode = 1;
+}
+if (results.uploadBeganWhileOpen) {
+  console.error(`the test upload began inside "open" (${UPLOAD_AFTER_SECS} s after start is too early): open measured an upload`);
   process.exitCode = 1;
 }
 if (!results.uploadFinished) {
