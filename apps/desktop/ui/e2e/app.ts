@@ -115,19 +115,48 @@ async function rendered(page: Page): Promise<void> {
       html: document.documentElement.outerHTML.slice(0, 3000),
     }))
     .catch((e: unknown) => ({ errors: [`evaluate failed: ${String(e)}`], html: "" }));
+  const probe = await page
+    .evaluate(async () => {
+      const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+      const fetchWithin = async (url: string) => {
+        const timeout = new Promise<string>((r) => setTimeout(() => r("no answer in 5 s"), 5000));
+        const got = fetch(url).then(
+          async (res) => `${res.status} ${res.headers.get("content-type")} ${(await res.text()).length} bytes`,
+          (e: unknown) => `failed: ${String(e)}`,
+        );
+        return Promise.race([got, timeout]);
+      };
+      return {
+        href: location.href,
+        readyState: document.readyState,
+        nav: nav
+          ? { status: nav.responseStatus, transfer: nav.transferSize, body: nav.decodedBodySize, ms: Math.round(nav.duration), type: nav.type }
+          : null,
+        internals: typeof (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__,
+        index: await fetchWithin("/index.html"),
+        root: await fetchWithin("/"),
+      };
+    })
+    .catch((e: unknown) => ({ failed: String(e) }));
   const console: string[] = [];
   page.on("console", (m) => console.push(`${m.type()}: ${m.text()}`));
   page.on("pageerror", (e) => console.push(`pageerror: ${e.stack ?? e.message}`));
   page.on("requestfailed", (r) => console.push(`requestfailed: ${r.url()} ${r.failure()?.errorText ?? ""}`));
-  await page.reload().catch((e: unknown) => console.push(`reload failed: ${String(e)}`));
+  const nav = await page
+    .goto("http://tauri.localhost/index.html", { timeout: 15_000 })
+    .then(async (res) => `goto: ${res?.status()} ${JSON.stringify(res ? await res.allHeaders() : {})} ${(await res?.body())?.length ?? 0} bytes`)
+    .catch((e: unknown) => `goto failed: ${String(e)}`);
   await new Promise((r) => setTimeout(r, 5000));
+  const after = await page.evaluate(() => document.documentElement.outerHTML.slice(0, 1500)).catch((e: unknown) => String(e));
   const message = [
     "the page did not render",
     `boot errors: ${JSON.stringify(before.errors)}`,
-    `console after a reload:\n${console.join("\n")}`,
+    `probe: ${JSON.stringify(probe)}`,
     `html:\n${before.html}`,
+    nav,
+    `console after loading again:\n${console.join("\n")}`,
+    `html after loading again:\n${after}`,
   ].join("\n");
-  console.length = 0;
   process.stderr.write(`${message}\n`);
   throw new Error(message);
 }
