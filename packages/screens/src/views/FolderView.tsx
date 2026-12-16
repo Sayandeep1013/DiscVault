@@ -1,9 +1,10 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
-import { Breadcrumbs, Button, type Crumb, cx, EmptyState, formatSize, Icon, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
-import { type DragEvent, useMemo, useState } from "react";
+import { Breadcrumbs, type BreadcrumbsHandle, Button, type Crumb, cx, EmptyState, formatSize, Icon, IconButton, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
+import { type DragEvent, useMemo, useRef, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
+import { useKeys } from "../app/keys";
 import type { Loc } from "../app/location";
 import type { Route } from "../app/routes";
 import { totals, uploadRow } from "../lib/items";
@@ -80,7 +81,9 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
     const r = crumbRoute(id);
     if (r) nav.go(r);
   };
-  // Alt+D: type a location ("Sayan's vault / The Series / Book 2", or just "The Series/Book 2").
+  const keys = useKeys();
+  const crumbsRef = useRef<BreadcrumbsHandle | null>(null);
+  // Type a location ("Sayan's vault / The Series / Book 2", or just "The Series/Book 2").
   const submitPath = (text: string) => {
     const parts = text.split(/\s*[/\\>]\s*/).map((s) => s.trim()).filter(Boolean);
     if (!parts.length || !drive) return;
@@ -146,7 +149,7 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
         actions={
           canUpload ? (
             <>
-              <Button variant="primary" icon="upload" onClick={onUploadFiles} keys="Ctrl+U">
+              <Button variant="primary" icon="upload" onClick={onUploadFiles} keys={keys.upload}>
                 Upload files
               </Button>
               <Button icon="folderUp" onClick={onUploadFolder}>
@@ -192,6 +195,8 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
                 return r ? nav.href(r) : undefined;
               }}
               editable
+              editKeys={keys.editPath}
+              handle={crumbsRef}
               editPath={crumbs.map((c) => c.label).join(" / ")}
               onSubmitPath={submitPath}
               maxVisible={4}
@@ -203,6 +208,9 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
           <h1 className="dv-title dv-app__h1" title={title}>
             {title}
           </h1>
+          {drive ? (
+            <IconButton icon="rename" label="Type a location" keys={keys.editPath} size="s" className="dv-app__editpath" onClick={() => crumbsRef.current?.edit()} />
+          ) : null}
         </div>
         <p className="dv-app__meta">
           {failed ? null : (!loc.place || listing.loading) && !loc.folder?.stats ? (
@@ -236,10 +244,10 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
               disabled={!canUpload}
               disabledReason={canUpload ? undefined : noUpload}
               items={[
-                { id: "new", label: "New folder", icon: "folderPlus", keys: "Ctrl+Shift+N", onSelect: onNewFolder },
+                { id: "new", label: "New folder", icon: "folderPlus", keys: keys.newFolder, onSelect: onNewFolder },
                 { type: "separator" },
-                { id: "files", label: "Upload files", icon: "upload", keys: "Ctrl+U", onSelect: onUploadFiles },
-                { id: "folder", label: "Upload a folder", icon: "folderUp", keys: "Ctrl+Shift+U", onSelect: onUploadFolder },
+                { id: "files", label: "Upload files", icon: "upload", keys: keys.upload, onSelect: onUploadFiles },
+                { id: "folder", label: "Upload a folder", icon: "folderUp", keys: keys.uploadFolder, onSelect: onUploadFolder },
               ]}
             />
             {drive && drive.id !== "other" ? (

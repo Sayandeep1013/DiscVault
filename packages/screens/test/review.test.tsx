@@ -236,14 +236,14 @@ describe("Move, from views that span drives", () => {
   });
 });
 
-describe("the address bar (Alt+D)", () => {
+describe("the address bar (F4 on the website)", () => {
   it("prefers this drive's folders over a friend's drive with the same name", async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend({ now: FIXTURE_NOW });
     await backend.createFolder({ driveId: V, folderId: null }, "Film Night");
     const { nav } = renderDrive({ backend, route: { view: "drive", driveId: V, path: [] } });
     await findList(/^Files in /);
-    await user.keyboard("{Alt>}d{/Alt}");
+    await user.keyboard("{F4}");
     const box = await screen.findByRole("textbox", { name: "Location" });
     await user.clear(box);
     await user.type(box, "Film Night{Enter}");

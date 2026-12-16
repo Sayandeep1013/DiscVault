@@ -331,6 +331,18 @@
   font-size: var(--dv-fs-h3);
   line-height: 1.2;
 }
+/* Typing a location: the field takes the row (the title and its button come back after). */
+.dv-app__loc:has(.dv-crumbs.is-editing) .dv-app__h1,
+.dv-app__loc:has(.dv-crumbs.is-editing) .dv-app__editpath {
+  display: none;
+}
+.dv-app__loc .dv-crumbs.is-editing {
+  flex: 1;
+}
+.dv-app__editpath {
+  flex: none;
+  margin-left: 4px;
+}
 /* One quiet line: "7 files · 3.28 GB". */
 .dv-app__meta {
   display: flex;

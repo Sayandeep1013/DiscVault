@@ -1,6 +1,7 @@
 "use client";
 import { type Drive, type DriveFolder, indexFolders } from "@discvault/drive";
 import {
+  ariaKeys,
   Badge,
   cx,
   DiscMark,
@@ -17,6 +18,7 @@ import {
 } from "@discvault/ui";
 import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useDrive, useFolders } from "../app/context";
+import { useKeys } from "../app/keys";
 import type { Route, ViewName } from "../app/routes";
 
 export function driveSub(d: Drive): string {
@@ -247,6 +249,7 @@ export interface RailProps {
 
 export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClose }: RailProps) {
   const { nav, drives, transfers, setPanel } = useDrive();
+  const keys = useKeys();
   const aside = useRef<HTMLElement | null>(null);
   // The phone drawer is modal: focus goes in (to where you are), Tab stays inside, Escape closes it.
   useEffect(() => {
@@ -341,7 +344,7 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
         </nav>
       </div>
       {transfers.length ? (
-        <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts="Control+J">
+        <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts={ariaKeys(keys.transfers)}>
           <span className="dv-app__tr-top">
             {active.length ? plural(active.length, "transfer") : failed.length ? "Transfers" : "Transfers done"}
             {failed.length ? <Badge tone="marigold">{failed.length} need you</Badge> : null}

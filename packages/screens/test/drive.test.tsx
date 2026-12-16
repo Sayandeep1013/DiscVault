@@ -149,11 +149,11 @@ describe("the drive", () => {
     expect(moved.map((f) => f.folderId)).toEqual(["fo_b1s2", "fo_b1s2"]);
   });
 
-  it("New folder (Ctrl+Shift+N) makes it here and opens nothing else", async () => {
+  it("New folder (Shift+F on the website) makes it here and opens nothing else", async () => {
     const user = userEvent.setup();
     const { backend } = renderDrive({ route: { view: "drive", driveId: V, path: ["The Series"] } });
     await findList("Files in The Series");
-    await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+    await user.keyboard("{Shift>}F{/Shift}");
     const dialog = await screen.findByRole("dialog", { name: "New folder" });
     const name = within(dialog).getByLabelText("Name");
     await user.clear(name);
@@ -184,7 +184,7 @@ describe("upload a folder", () => {
     const backend = new FakeBackend({ now: FIXTURE_NOW });
     renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] }, pickers: noPickers(picked) });
     await findList("Files in The Series");
-    await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
+    await user.keyboard("{Alt>}{Shift>}U{/Shift}{/Alt}");
     const dialog = await screen.findByRole("dialog", { name: "Upload “Book 6”" });
     expect(within(dialog).getAllByText(/6 files/).length).toBeGreaterThan(0);
     // Book 6, Book 1 and two sessions: the top folder counts, the same in the subtitle, the tile and the root row.
@@ -207,7 +207,7 @@ describe("upload a folder", () => {
     const user = userEvent.setup();
     renderDrive({ route: { view: "drive", driveId: "sp_filmnight001", path: [] }, pickers: noPickers(entries("X", 1)) });
     await findList(/^Files in /);
-    await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
+    await user.keyboard("{Alt>}{Shift>}U{/Shift}{/Alt}");
     expect((await screen.findAllByText(/Uploading needs a channel of yours/)).length).toBeGreaterThan(0);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

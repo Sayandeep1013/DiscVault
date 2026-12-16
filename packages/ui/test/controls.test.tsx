@@ -220,3 +220,24 @@ describe("pieces", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Connecting…showing saved files");
   });
 });
+
+describe("Breadcrumbs: editing the path", () => {
+  const trail = [
+    { id: "root", label: "Sayan's vault" },
+    { id: "series", label: "The Series" },
+  ];
+
+  it("has a visible “Type a location” button, takes another key, and a click on blank space doesn't edit", async () => {
+    const user = userEvent.setup();
+    render(<Breadcrumbs items={trail} onNavigate={() => {}} editable editKeys="F4" onSubmitPath={() => {}} />);
+    await user.click(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(screen.queryByRole("textbox", { name: "Location" })).not.toBeInTheDocument();
+    await user.keyboard("{Alt>}d{/Alt}");
+    expect(screen.queryByRole("textbox", { name: "Location" })).not.toBeInTheDocument();
+    await user.keyboard("{F4}");
+    expect(screen.getByRole("textbox", { name: "Location" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Type a location" }));
+    expect(screen.getByRole("textbox", { name: "Location" })).toHaveValue("Sayan's vault / The Series");
+  });
+});
