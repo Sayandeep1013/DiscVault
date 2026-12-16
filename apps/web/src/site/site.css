@@ -401,3 +401,19 @@ a.dv-btn {
     grid-template-columns: 1fr;
   }
 }
+
+/* a whole row that links somewhere (Settings > Your drives) */
+a.dv-site__t {
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--dv-r-s);
+}
+a.dv-site__t:hover b {
+  color: var(--dv-accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+a.dv-site__t:focus-visible {
+  outline: 2px solid var(--dv-focus);
+  outline-offset: 3px;
+}
