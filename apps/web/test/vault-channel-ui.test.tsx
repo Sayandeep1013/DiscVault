@@ -59,7 +59,7 @@ describe("Settings: GET /api/user/bot-config", () => {
 describe("Settings: the vault channel", () => {
   it("shows the connected channel, its date and Change channel", () => {
     const html = renderToStaticMarkup(<VaultChannelInfoView vault={{ guildId: "g1", channelId: "c1", connectedAt: "2026-12-01T10:00:00.000Z" }} />);
-    expect(html).toMatch(/Connected [^<]*2026\./);
+    expect(html).toMatch(/Connected \d{1,2} \w+/);
     expect(html).toContain("g1");
     expect(html).toContain("c1");
     expect(html).toContain(`href="${PICK_CHANNEL_HREF.replace("&", "&amp;")}"`);
