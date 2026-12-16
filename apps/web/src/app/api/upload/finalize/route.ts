@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
       guildId: config.guildId,
       manifestChannelId: config.manifestChannelId,
       manifestMessageId,
-      folder: folder.folder,
+      ...(folder.folder ? { folder: folder.folder } : {}),
     });
   } catch (err) {
     console.error("saveFile failed:", err);
@@ -157,7 +157,7 @@ async function finalizeWebhook(target: WebhookUploadTarget, built: Manifest, fol
       channelId: vault.channelId,
       webhookId: vault.webhookId,
       manifestMessageId,
-      folder,
+      ...(folder ? { folder } : {}),
     });
   } catch (err) {
     console.error("saveVaultFile failed:", err instanceof Error ? err.message : String(err));
