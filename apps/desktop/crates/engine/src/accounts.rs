@@ -145,7 +145,7 @@ impl AccountIndex {
         let next = self
             .accounts
             .iter()
-            .find(|a| signed_in(*a))
+            .find(|a| signed_in(a))
             .or_else(|| self.active())
             .or_else(|| self.accounts.first())
             .map(|a| a.id.clone());
@@ -1056,7 +1056,7 @@ mod tests {
         // the next launch, the list readable again: as it was
         std::fs::remove_dir(&list).unwrap();
         std::fs::rename(pc.data.path().join("held"), &list).unwrap();
-        assert_eq!(std::fs::read_to_string(&list).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(list).unwrap(), saved);
         let s = pc.store(None);
         assert_eq!(s.open(), before);
         assert_eq!(s.trouble(), None);
@@ -1076,7 +1076,7 @@ mod tests {
             "the list before the last save is kept"
         );
         let list = pc.data.path().join("accounts.json");
-        std::fs::write(&list, "{\"accounts\": [{\"id\": ").unwrap();
+        std::fs::write(list, "{\"accounts\": [{\"id\": ").unwrap();
         let stray = pc.data.path().join("accounts").join("999");
         std::fs::create_dir_all(&stray).unwrap();
 
