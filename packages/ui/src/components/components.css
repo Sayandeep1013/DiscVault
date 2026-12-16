@@ -1028,14 +1028,18 @@
 .dv-crumb .dv-icon {
   color: var(--dv-text-3);
 }
-button.dv-crumb {
+button.dv-crumb,
+a.dv-crumb {
   cursor: pointer;
+  text-decoration: none;
 }
-button.dv-crumb:hover {
+button.dv-crumb:hover,
+a.dv-crumb:hover {
   background: var(--dv-hover);
   color: var(--dv-text);
 }
-button.dv-crumb:active {
+button.dv-crumb:active,
+a.dv-crumb:active {
   background: var(--dv-press);
 }
 .dv-crumb__text {
@@ -1603,12 +1607,11 @@ button.dv-crumb:active {
   background: var(--dv-accent);
   color: var(--dv-on-accent);
 }
-/* "Yours": an ink outline, not a fill. Counts stay solid. */
+/* "Yours": the filled label, like the glyph of a drive you own. */
 .dv-badge--chip.is-accent,
 .dv-badge--tag.is-accent {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--dv-text-2);
-  color: var(--dv-text);
+  background: var(--dv-accent);
+  color: var(--dv-on-accent);
 }
 .dv-badge.is-ok {
   background: transparent;
