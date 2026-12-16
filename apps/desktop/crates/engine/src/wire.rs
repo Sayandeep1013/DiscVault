@@ -12,7 +12,7 @@ use std::{
 use serde::Serialize;
 
 use crate::{
-    model::{Account, FileRow, Gate, Status, TransferRow, TransferState},
+    model::{Account, FileRow, Gate, ServerTile, Status, TransferRow, TransferState},
     worker::Event,
 };
 
@@ -35,11 +35,13 @@ pub enum DriveEvent {
     /// A transfer finished, or was cancelled and cleaned up.
     TransferGone(String),
     Status(Status),
+    /// The drives (DiscVault servers) this account sees.
+    Servers(Vec<ServerTile>),
 }
 
 impl DriveEvent {
-    /// The engine events this slice shows. Servers, members, invites and
-    /// updates come with their screens (T2).
+    /// The engine events this slice shows. Members, invites and updates come
+    /// with their screens (T2).
     pub fn from_engine(e: Event) -> Option<Self> {
         Some(match e {
             Event::Gate(g) => Self::Gate(g),
@@ -48,6 +50,7 @@ impl DriveEvent {
             Event::Transfer(t) => Self::Transfer(t),
             Event::TransferGone(id) => Self::TransferGone(id),
             Event::Status(s) => Self::Status(s),
+            Event::Servers(s) => Self::Servers(s),
             _ => return None,
         })
     }
@@ -63,6 +66,7 @@ pub struct Snapshot {
     pub files: Vec<FileRow>,
     pub transfers: Vec<TransferRow>,
     pub status: Status,
+    pub servers: Vec<ServerTile>,
 }
 
 impl Snapshot {
@@ -78,6 +82,7 @@ impl Snapshot {
             },
             DriveEvent::TransferGone(id) => self.transfers.retain(|r| &r.id != id),
             DriveEvent::Status(s) => self.status = s.clone(),
+            DriveEvent::Servers(s) => self.servers = s.clone(),
         }
     }
 }

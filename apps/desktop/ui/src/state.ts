@@ -1,13 +1,16 @@
-import type { DriveEvent } from "./generated/DriveEvent";
+import type { DriveEvent, DriveFile, Transfer } from "@discvault/drive";
 import type { Snapshot } from "./generated/Snapshot";
-import type { TransferRow } from "./generated/TransferRow";
 
-/** What the page shows: the engine's snapshot, kept current by its events, plus a little of its own. */
+/** What the preview page shows. Files and transfers come through DriveBackend; the gate and status line from the engine's snapshot. */
 export interface ViewState {
-  /** null until the channel's first message. */
+  /** null until the engine's first message. */
   engine: Snapshot | null;
-  /** Transfers that ended without being cancelled, newest first (this run only). */
-  finished: { id: string; name: string }[];
+  /** The top level of every drive, as `list` gives it. */
+  files: DriveFile[];
+  /** Transfers under way (queued, running, failed), in the order they started. */
+  transfers: Transfer[];
+  /** Finished this run, newest first. */
+  finished: Transfer[];
   /** Cancel was pressed; the row stays (as "Cancelling…") until the engine says it's gone. */
   cancelling: string[];
   /** The paths of the last Explorer drop, as Tauri gave them (the T1.5 check reads them). */
@@ -20,6 +23,8 @@ export interface ViewState {
 
 export const initialState: ViewState = {
   engine: null,
+  files: [],
+  transfers: [],
   finished: [],
   cancelling: [],
   lastDrop: null,
@@ -28,22 +33,20 @@ export const initialState: ViewState = {
 };
 
 export type Action =
-  | { type: "event"; event: DriveEvent }
+  | { type: "engine"; snapshot: Snapshot }
+  | { type: "files"; files: DriveFile[] }
+  | { type: "drive"; event: DriveEvent }
   | { type: "cancel"; id: string }
   | { type: "drag"; over: boolean }
   | { type: "dropped"; paths: string[] }
   | { type: "problem"; message: string | null };
 
-const EMPTY: Snapshot = {
-  gate: { kind: "welcome", step: { kind: "idle" } },
-  account: null,
-  files: [],
-  transfers: [],
-  status: { kind: "quiet" },
-};
-
 export function reduce(s: ViewState, a: Action): ViewState {
   switch (a.type) {
+    case "engine":
+      return { ...s, engine: a.snapshot };
+    case "files":
+      return { ...s, files: a.files };
     case "cancel":
       return s.cancelling.includes(a.id) ? s : { ...s, cancelling: [...s.cancelling, a.id] };
     case "drag":
@@ -52,62 +55,26 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...s, dragging: false, lastDrop: a.paths };
     case "problem":
       return { ...s, problem: a.message };
-    case "event":
-      return applyEvent(s, a.event);
+    case "drive":
+      return a.event.type === "transfer" ? onTransfer(s, a.event.transfer) : s;
   }
 }
 
-function applyEvent(s: ViewState, e: DriveEvent): ViewState {
-  if (e.event === "snapshot") return { ...s, engine: e.data };
-  const engine = s.engine ?? EMPTY;
-  switch (e.event) {
-    case "gate":
-      return { ...s, engine: { ...engine, gate: e.data } };
-    case "account":
-      return { ...s, engine: { ...engine, account: e.data } };
-    case "files":
-      return { ...s, engine: { ...engine, files: e.data } };
-    case "status":
-      return { ...s, engine: { ...engine, status: e.data } };
-    case "transfer":
-      return { ...s, engine: { ...engine, transfers: upsert(engine.transfers, e.data) } };
-    case "transferGone": {
-      const gone = engine.transfers.find((t) => t.id === e.data);
-      const cancelled = s.cancelling.includes(e.data);
-      // Gone while running, without Cancel: it finished. A failed one stays
-      // as a row instead, and a removal row (`del:…`, the pieces of a
-      // cancelled upload leaving Discord) going away is a clean-up, not a file.
-      const done = gone !== undefined && !cancelled && gone.state.kind === "running";
+function onTransfer(s: ViewState, t: Transfer): ViewState {
+  const rest = s.transfers.filter((r) => r.id !== t.id);
+  switch (t.status) {
+    case "done":
       return {
         ...s,
-        engine: { ...engine, transfers: engine.transfers.filter((t) => t.id !== e.data) },
-        cancelling: s.cancelling.filter((id) => id !== e.data),
-        finished: done ? [{ id: gone.id, name: gone.name }, ...s.finished].slice(0, 20) : s.finished,
+        transfers: rest,
+        cancelling: s.cancelling.filter((id) => id !== t.id),
+        finished: [t, ...s.finished.filter((f) => f.id !== t.id)].slice(0, 20),
       };
+    case "cancelled":
+      return { ...s, transfers: rest, cancelling: s.cancelling.filter((id) => id !== t.id) };
+    default: {
+      const i = s.transfers.findIndex((r) => r.id === t.id);
+      return { ...s, transfers: i < 0 ? [...s.transfers, t] : s.transfers.map((r, j) => (j === i ? t : r)) };
     }
-  }
-}
-
-function upsert(rows: TransferRow[], row: TransferRow): TransferRow[] {
-  const i = rows.findIndex((r) => r.id === row.id);
-  if (i < 0) return [...rows, row];
-  const next = rows.slice();
-  next[i] = row;
-  return next;
-}
-
-/** Bytes done so far, whatever the state. */
-export function doneBytes(t: TransferRow): number {
-  const st = t.state;
-  switch (st.kind) {
-    case "running":
-    case "paused":
-    case "failed":
-    case "stopped":
-      return st.done;
-    case "removing":
-      return Math.round(st.fraction * t.size);
-    case "removeFailed":
-      return 0;
   }
 }

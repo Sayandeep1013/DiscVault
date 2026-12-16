@@ -2,10 +2,11 @@
 import type { Account } from "./Account";
 import type { FileRow } from "./FileRow";
 import type { Gate } from "./Gate";
+import type { ServerTile } from "./ServerTile";
 import type { Status } from "./Status";
 import type { TransferRow } from "./TransferRow";
 
 /**
  * Everything a window shows, kept up to date by the shell from the events.
  */
-export type Snapshot = { gate: Gate, account: Account | null, files: Array<FileRow>, transfers: Array<TransferRow>, status: Status, };
+export type Snapshot = { gate: Gate, account: Account | null, files: Array<FileRow>, transfers: Array<TransferRow>, status: Status, servers: Array<ServerTile>, };

@@ -150,6 +150,7 @@ impl FileRow {
 
 /// A DiscVault server on the rail: one Discord server's files, shared with its members.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ServerTile {
     pub id: String,

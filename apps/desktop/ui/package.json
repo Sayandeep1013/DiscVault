@@ -12,6 +12,7 @@
     "e2e": "playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
+    "@discvault/drive": "workspace:*",
     "@discvault/ui": "workspace:*",
     "@tauri-apps/api": "^2.9.0",
     "react": "^19.0.0",

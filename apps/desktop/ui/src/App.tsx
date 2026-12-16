@@ -1,3 +1,4 @@
+import type { DriveFile, Transfer, UploadItem } from "@discvault/drive";
 import {
   Badge,
   Button,
@@ -10,31 +11,47 @@ import {
   Icon,
   IconButton,
   kindOf,
-  PIECE_BYTES,
-  piecesOf,
   ProgressBar,
   StatusPill,
 } from "@discvault/ui";
 import { useEffect, useMemo, useReducer } from "react";
-import type { FileRow } from "./generated/FileRow";
 import type { Gate } from "./generated/Gate";
 import type { Status } from "./generated/Status";
-import type { TransferRow } from "./generated/TransferRow";
-import { doneBytes, initialState, reduce } from "./state";
-import type { DriveBackendSlice } from "./TauriBackend";
+import { initialState, reduce } from "./state";
+import { OWN_DRIVE, type TauriBackend } from "./TauriBackend";
 
 /**
- * The T1.4 preview: the file list and a transfers panel, built from
- * @discvault/ui components. The shared drive screens (packages/ui screens,
- * packages/drive) replace this page in T2/T3.
+ * The T1.4 preview: the file list and a transfers panel from @discvault/ui,
+ * fed through the real DriveBackend interface (@discvault/drive). The shared
+ * drive screens (@discvault/screens DriveApp) take over in T2, once the engine
+ * has the catalogue commands and the screens take Explorer drops.
  */
-export function App({ backend }: { backend: DriveBackendSlice }) {
+export function App({ backend }: { backend: TauriBackend }) {
   const [state, dispatch] = useReducer(reduce, initialState);
 
   useEffect(() => {
-    const off = backend.subscribe((event) => dispatch({ type: "event", event }));
+    let alive = true;
+    // the top level of every drive, again whenever the engine says the library changed
+    const refresh = async () => {
+      try {
+        const drives = await backend.drives();
+        const lists = await Promise.all(drives.map((d) => backend.list({ view: "folder", driveId: d.id, folderId: null })));
+        if (alive) dispatch({ type: "files", files: lists.flatMap((l) => l.files) });
+      } catch (e: unknown) {
+        if (alive) dispatch({ type: "problem", message: e instanceof Error ? e.message : String(e) });
+      }
+    };
+    const offEngine = backend.onSnapshot((snapshot) => dispatch({ type: "engine", snapshot }));
+    const offDrive = backend.subscribe((event) => {
+      dispatch({ type: "drive", event });
+      if (event.type === "changed") void refresh();
+    });
     backend.start().catch((e: unknown) => dispatch({ type: "problem", message: String(e) }));
-    return off;
+    return () => {
+      alive = false;
+      offEngine();
+      offDrive();
+    };
   }, [backend]);
 
   useEffect(() => {
@@ -45,8 +62,15 @@ export function App({ backend }: { backend: DriveBackendSlice }) {
       else {
         dispatch({ type: "dropped", paths: e.paths });
         if (e.paths.length > 0) {
+          // the preview uploads drops as 0.1.x does: into the newest vault, at the top
+          const items: UploadItem[] = e.paths.map((path) => ({
+            name: path.split(/[\\/]/).pop() ?? path,
+            size: 0,
+            folder: "",
+            source: { kind: "path", path },
+          }));
           backend
-            .upload({ kind: "paths", paths: e.paths })
+            .upload({ driveId: OWN_DRIVE, folderId: null }, items)
             .then(() => dispatch({ type: "problem", message: null }))
             .catch((err: unknown) => dispatch({ type: "problem", message: err instanceof Error ? err.message : String(err) }));
         }
@@ -55,9 +79,8 @@ export function App({ backend }: { backend: DriveBackendSlice }) {
   }, [backend]);
 
   const engine = state.engine;
-  const files = engine?.files;
   // only when the library changes, not on every progress event
-  const items = useMemo(() => (files ? files.map(toItem) : []), [files]);
+  const items = useMemo(() => state.files.map(toItem), [state.files]);
   const ready = engine?.gate.kind === "ready";
 
   const cancel = (id: string) => {
@@ -80,7 +103,7 @@ export function App({ backend }: { backend: DriveBackendSlice }) {
 
       <main className="app__main">
         {!engine ? null : !ready ? (
-          <GateView gate={engine.gate} onSignIn={() => backend.addAccount().catch(() => {})} />
+          <GateView gate={engine.gate} onSignIn={() => backend.signIn().catch(() => {})} />
         ) : (
           <FileList
             items={items}
@@ -99,11 +122,11 @@ export function App({ backend }: { backend: DriveBackendSlice }) {
         <h2 className="app__h2">
           <Icon name="transfer" size={15} /> Transfers
         </h2>
-        {engine && engine.transfers.length === 0 && state.finished.length === 0 ? (
+        {engine && state.transfers.length === 0 && state.finished.length === 0 ? (
           <p className="app__quiet">Nothing moving. Drop files on the window to upload.</p>
         ) : null}
         <ul className="app__list">
-          {engine?.transfers.map((t) => (
+          {state.transfers.map((t) => (
             <TransferItem key={t.id} row={t} cancelling={state.cancelling.includes(t.id)} onCancel={() => cancel(t.id)} />
           ))}
           {state.finished.map((f) => (
@@ -142,25 +165,20 @@ export function App({ backend }: { backend: DriveBackendSlice }) {
   );
 }
 
-function TransferItem({ row, cancelling, onCancel }: { row: TransferRow; cancelling: boolean; onCancel: () => void }) {
-  const done = doneBytes(row);
-  const total = piecesOf(row.size);
-  const piecesDone = row.size > 0 ? Math.min(total, Math.floor(done / PIECE_BYTES)) : 0;
-  const st = row.state;
+function TransferItem({ row, cancelling, onCancel }: { row: Transfer; cancelling: boolean; onCancel: () => void }) {
+  const done = row.bytesDone;
   const label =
     cancelling ? "Cancelling…"
-    : st.kind === "running" ? `${formatSize(done)} of ${formatSize(row.size)}${st.bytesPerSec > 0 ? ` · ${formatSize(st.bytesPerSec)}/s` : ""}`
-    : st.kind === "paused" ? "Paused"
-    : st.kind === "failed" || st.kind === "stopped" ? st.message
-    : st.kind === "removing" ? "Removing from Discord…"
-    : "Couldn't remove everything";
+    : row.status === "failed" ? (row.error ?? "Failed")
+    : row.status === "queued" ? "Waiting"
+    : `${formatSize(done)} of ${formatSize(row.size)}`;
   return (
     <li
       className="xfer"
       data-testid="transfer"
       data-id={row.id}
       data-name={row.name}
-      data-state={cancelling ? "cancelling" : st.kind}
+      data-state={cancelling ? "cancelling" : row.status}
       data-done={done}
       data-size={row.size}
     >
@@ -168,19 +186,14 @@ function TransferItem({ row, cancelling, onCancel }: { row: TransferRow; cancell
       <span className="xfer__name" title={row.name}>
         {row.name}
       </span>
-      {/* removal rows (`del:…`) have nothing to cancel */}
-      {/^(up|down):/.test(row.id) ? (
-        <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
-      ) : (
-        <span />
-      )}
+      <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
       <ProgressBar
         className="xfer__bar"
         label={`${row.name} ${row.direction === "up" ? "upload" : "download"}`}
-        done={piecesDone}
-        total={total}
+        done={row.piecesDone}
+        total={row.pieces}
         value={row.size > 0 ? done / row.size : 0}
-        status={st.kind === "failed" || st.kind === "stopped" ? "failed" : st.kind === "paused" ? "paused" : "running"}
+        status={row.status === "failed" ? "failed" : row.status === "queued" ? "paused" : "running"}
         size="s"
       />
       <span className="xfer__meta">{label}</span>
@@ -231,13 +244,14 @@ function statusText(s: Status | undefined): string {
   }
 }
 
-function toItem(f: FileRow): FileItem {
+function toItem(f: DriveFile): FileItem {
   return {
     id: f.id,
     name: f.name,
     kind: kindOf(f.name),
     size: f.size,
     pieces: f.pieces,
-    modified: f.added,
+    // the engine sends it formatted for now (see TauriBackend.fileOf)
+    dateText: f.addedAt,
   };
 }

@@ -53,12 +53,25 @@ pub fn list(shell: State<'_, Arc<Shell>>) -> Listing {
     }
 }
 
-/// Uploads files by their full paths (an Explorer drop or a picker), into the
-/// newest vault at the top level. Progress arrives as `transfer` events.
+/// Uploads files by their full paths (an Explorer drop or a picker): into a
+/// drive's folder when `server` is given (`folder` `""`: the top), else into
+/// the newest vault at the top level. Progress arrives as `transfer` events.
 #[tauri::command]
-pub fn upload(shell: State<'_, Arc<Shell>>, paths: Vec<PathBuf>) -> Result<(), CmdError> {
+pub fn upload(
+    shell: State<'_, Arc<Shell>>,
+    paths: Vec<PathBuf>,
+    server: Option<String>,
+    folder: Option<String>,
+) -> Result<(), CmdError> {
     check_paths(&paths)?;
-    shell.commands.send(Cmd::Upload(paths));
+    shell.commands.send(match server {
+        Some(server) => Cmd::UploadTo {
+            paths,
+            server,
+            folder: folder.unwrap_or_default(),
+        },
+        None => Cmd::Upload(paths),
+    });
     Ok(())
 }
 
