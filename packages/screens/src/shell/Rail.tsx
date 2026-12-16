@@ -37,7 +37,7 @@ function DriveGlyph({ drive }: { drive: Drive }) {
 
 /** The menu of accounts: each signed-in one (avatar, tick on the active), All accounts, add and sign out. */
 export function useAccountMenu(): MenuEntry[] {
-  const { nav, links } = useDrive();
+  const { nav } = useDrive();
   const route = nav.route;
   const actions = useActions();
   const { multi, accounts, many } = useAccounts();
@@ -75,7 +75,7 @@ export function useAccountMenu(): MenuEntry[] {
       : []),
     { type: "separator" },
     ...(backend.addAccount ? [{ id: "add-account", label: "Add another account", icon: "userPlus" as const, onSelect: () => void actions.addAccount() }] : []),
-    ...(links.settings ? [{ id: "manage-accounts", label: "Manage accounts", icon: "settings" as const, onSelect: () => window.location.assign(links.settings as string) }] : []),
+    { id: "manage-accounts", label: "Manage accounts", icon: "settings" as const, onSelect: () => nav.go({ view: "settings", section: "accounts" }) },
     ...(many && active
       ? [
           { type: "separator" as const },

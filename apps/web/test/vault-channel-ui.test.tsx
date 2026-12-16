@@ -24,8 +24,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 const botConfigRoute = await import("@/app/api/user/bot-config/route");
-const { VaultChannelInfoView, ChannelSteps } = await import("@/site/ChannelSteps");
-const { botServersEmptyText, PICK_CHANNEL_HREF } = await import("@/site/links");
+const { ChannelSteps } = await import("@/site/ChannelSteps");
 const { default: SetupPage } = await import("@/app/setup/page");
 
 beforeEach(() => {
@@ -53,29 +52,6 @@ describe("Settings: GET /api/user/bot-config", () => {
     const req = new NextRequest("https://discvault.example/api/user/bot-config");
     req.cookies.set("dv_session", "s");
     expect(await (await botConfigRoute.GET(req)).json()).toMatchObject({ configured: false, vault: null });
-  });
-});
-
-describe("Settings: the vault channel", () => {
-  it("shows the connected channel, its date and Change channel", () => {
-    const html = renderToStaticMarkup(<VaultChannelInfoView vault={{ guildId: "g1", channelId: "c1", connectedAt: "2026-12-01T10:00:00.000Z" }} />);
-    expect(html).toMatch(/Connected \d{1,2} \w+/);
-    expect(html).toContain("g1");
-    expect(html).toContain("c1");
-    expect(html).toContain(`href="${PICK_CHANNEL_HREF.replace("&", "&amp;")}"`);
-    expect(html).toContain("Change channel");
-    expect(html).not.toMatch(/webhooks?\//);
-  });
-
-  it("no channel yet: offers Pick the channel", () => {
-    const html = renderToStaticMarkup(<VaultChannelInfoView vault={null} />);
-    expect(html).toContain("Pick the channel");
-    expect(html).toContain('href="/api/vault/connect?return=web"');
-  });
-
-  it("a webhook-only user never reads 'set up your first bot'", () => {
-    expect(botServersEmptyText(true)).not.toMatch(/No servers connected|first bot/);
-    expect(botServersEmptyText(false)).toMatch(/Pick the channel/);
   });
 });
 

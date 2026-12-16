@@ -8,7 +8,7 @@ export const OPEN_DISCORD_HREF = "https://discord.com/channels/@me";
 export const DISCORD_DEVELOPERS_HREF = "https://discord.com/developers/applications";
 
 /** Where the drive's pages link to. */
-export const SITE_LINKS = { signIn: "/api/auth/login", setup: "/setup", settings: "/settings", help: "/help" } as const;
+export const SITE_LINKS = { signIn: "/api/auth/login", setup: "/setup", help: "/help" } as const;
 
 /** Signs in with Discord and comes back to this invite page. */
 export function signInHref(code: string): string {
@@ -32,13 +32,6 @@ export function loginHref(next: string | null | undefined): string {
 
 /** Old `DISCVAULT:` share codes: open or import one. */
 export const CODES_HREF = "/codes";
-
-/** What the bot server list says when it is empty. */
-export function botServersEmptyText(hasVaultChannel: boolean): string {
-  return hasVaultChannel
-    ? "No bot servers. You don't need one: your vault channel above is enough."
-    : "No servers connected yet. Pick the channel above to start.";
-}
 
 /** A Discord bot token starts with the bot's id in base64; the invite link is built from it. */
 export function botIdFromToken(token: string): string | null {

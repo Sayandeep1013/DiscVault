@@ -1,4 +1,4 @@
-import type { Account, Drive, DriveFile, DriveFolder, Invite, Member, Person } from "../types";
+import type { Account, ChannelSetup, Drive, DriveFile, DriveFolder, Invite, Member, Person } from "../types";
 
 /**
  * The seeded data for tests, the gallery and screen work: Sayan's vault with the recorded series
@@ -47,6 +47,8 @@ export interface Fixture {
    * and what each has starred and opened. Their drives are the ones `members` lists them in.
    */
   others?: OtherAccount[];
+  /** `me`'s vault channel and bot servers (Settings > Drives and channels). */
+  channels?: ChannelSetup;
 }
 
 export interface OtherAccount {
@@ -339,6 +341,18 @@ export function seriesFixture(now: Date = FIXTURE_NOW): Fixture {
         guildId: "200000000000000004",
       },
       members: [member(arjun, "owner", true, at(2026, 11, 1, 9))],
+    },
+    channels: {
+      vault: { guildId: "200000000000000001", channelId: "300000000000000001", connectedAt: at(2026, 11, 3, 9) },
+      bots: [
+        {
+          guildId: "200000000000000009",
+          guildName: "Sayan's old server",
+          botUsername: "VaultBot",
+          vaultChannelIds: ["300000000000000009", "300000000000000011"],
+          manifestChannelId: "300000000000000010",
+        },
+      ],
     },
     // Priya's account, for two accounts signed in together: she owns Family photos and uploads to
     // Sayan's vault, so both accounts can open those two drives (Open as).

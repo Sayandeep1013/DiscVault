@@ -38,8 +38,12 @@ export interface HostLinks {
   help?: string;
   /** Connect a vault channel (web: /setup). */
   setup?: string;
-  /** Account settings (web: /settings). */
-  settings?: string;
+  /** "Pick the channel": Discord's own screen for the vault channel (web: /api/vault/connect?return=web). */
+  pickChannel?: string;
+  /** Add a server through a bot of your own (web: /setup?advanced=1). */
+  addBot?: string;
+  /** Open or import an old DISCVAULT: share code (web: /codes). */
+  codes?: string;
   /** An older site to go back to, if the host still has one. */
   classic?: string;
 }
@@ -117,7 +121,23 @@ export interface DriveContextValue {
   /** Set while a drive is open as another of your accounts. */
   openedAs: OpenedAs | null;
   setOpenedAs: (o: OpenedAs | null) => void;
+  /** Settings > Appearance. */
+  density: Density;
+  setDensity: (d: Density) => void;
+  reduceMotion: boolean;
+  setReduceMotion: (on: boolean) => void;
+  /** Opens Settings at one setting and highlights it (Ctrl+K). */
+  openSetting: (id: string) => void;
+  /** The setting to scroll to and highlight, until it has been shown. */
+  settingFocus: string | null;
+  clearSettingFocus: () => void;
+  /** A message from the host for the top of Settings ("You cancelled on Discord's screen"). */
+  settingsNotice: string | null;
+  /** Gone for good once dismissed (it doesn't come back on the next visit to Settings). */
+  dismissSettingsNotice: () => void;
 }
+
+export type Density = "comfortable" | "compact";
 
 export const DriveContext = createContext<DriveContextValue | null>(null);
 

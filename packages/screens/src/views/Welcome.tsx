@@ -16,7 +16,7 @@ interface Step {
  * its status and one button. Shown when you're signed out, or signed in with nowhere to keep files.
  */
 export function Welcome({ me }: { me: Account | null }) {
-  const { backend, links, openDialog, nav } = useDrive();
+  const { backend, links, openDialog, nav, settingsNotice, dismissSettingsNotice } = useDrive();
   // Sign-in comes back to this page (a folder link opened while signed out), when the host can say so.
   const signIn = links.signInFor ? links.signInFor(nav.href(nav.route)) : (links.signIn ?? backend.signInUrl());
   const steps: Step[] = [
@@ -71,6 +71,13 @@ export function Welcome({ me }: { me: Account | null }) {
       <div className="dv-welcome__steps">
         <h1 className="dv-title dv-welcome__h">Keep big files in your own Discord server</h1>
         <p className="dv-welcome__lead">Three steps, about five minutes, once. DiscVault never sees your Discord password.</p>
+        {settingsNotice ? (
+          <p className="dv-set__alert" role="alert">
+            <Icon name="warn" size={16} />
+            <span>{settingsNotice}</span>
+            <Button size="s" variant="quiet" icon="x" aria-label="Dismiss" onClick={dismissSettingsNotice} />
+          </p>
+        ) : null}
         <ol className="dv-steps">
           {steps.map((s, i) => (
             <li key={s.title} className={cx("dv-step", s.done && "is-done", i === current && "is-current")}>

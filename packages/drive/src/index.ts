@@ -13,5 +13,5 @@ export type * as Api from "./api";
 export { WebBackend, type WebBackendOptions } from "./web/WebBackend";
 export { OTHER_DRIVE, WEBHOOK_UPLOAD_LIMIT } from "./web/convert";
 export { PIECE_SIZE } from "./web/upload";
-export { FakeBackend, type FakeBackendOptions } from "./fake/FakeBackend";
+export { DESKTOP_SETTINGS, FakeBackend, type FakeBackendOptions } from "./fake/FakeBackend";
 export { DRIVE_IDS, FIXTURE_NOW, FIXTURE_USERS, emptyFixture, seriesFixture, type Fixture, type OtherAccount } from "./fake/fixture";

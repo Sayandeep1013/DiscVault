@@ -4,6 +4,10 @@ import { withStats, withTrashStats } from "../stats";
 import {
   type Account,
   type ActionResult,
+  type BotServer,
+  type BotServerIds,
+  type ChannelSetup,
+  type VaultChannel,
   type ConnectionState,
   type Drive,
   DriveError,
@@ -618,6 +622,28 @@ export class WebBackend implements DriveBackend {
     this.publish(job);
     this.queue.push(job.id);
     void this.pump();
+  }
+
+  /* ------------------------------------------------------------ settings */
+
+  async channels(): Promise<ChannelSetup> {
+    const d = await this.get<{ vault: VaultChannel | null; servers: BotServer[] }>("/api/user/bot-config");
+    return { vault: d.vault ?? null, bots: d.servers ?? [] };
+  }
+
+  async saveBotServer(ids: BotServerIds): Promise<void> {
+    await this.req("POST", "/api/user/bot-config/patch", ids);
+    this.invalidate();
+  }
+
+  async removeBotServer(guildId: string): Promise<void> {
+    await this.req("DELETE", `/api/user/bot-config?guildId=${encodeURIComponent(guildId)}`);
+    this.invalidate();
+  }
+
+  async renameDrive(driveId: DriveId, name: string): Promise<void> {
+    await this.req("PATCH", `/api/v2/servers/${encodeURIComponent(driveId)}`, { name });
+    this.invalidate(driveId);
   }
 
   /* ------------------------------------------------------------ push */

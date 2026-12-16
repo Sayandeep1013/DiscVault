@@ -182,6 +182,37 @@ export function createMockApi(fixture: Fixture = seriesFixture(), clock: () => D
       }));
       return json(200, { servers });
     }
+    const one = path.match(/^\/api\/v2\/servers\/([^/]+)$/);
+    if (one && method === "PATCH") {
+      const id = decodeURIComponent(one[1] as string);
+      const name = (body as { name?: unknown } | null)?.name;
+      if (typeof name !== "string") return json(400, { error: "A name can't be empty" });
+      const d = store.renameDrive(id, name);
+      return json(200, { server: { id: d.id, guildId: d.guildId ?? "", name: d.name, role: d.role } });
+    }
+
+    /* ---- settings: vault channel and bot servers (GET /api/user/bot-config's exact shape) */
+    if (path === "/api/user/bot-config" && method === "GET") {
+      const c = store.channels();
+      return json(200, {
+        configured: c.bots.length > 0 || c.vault !== null,
+        vault: c.vault,
+        servers: c.bots.map((b) => ({ guildId: b.guildId, guildName: b.guildName, botUsername: b.botUsername, vaultChannelIds: b.vaultChannelIds, manifestChannelId: b.manifestChannelId })),
+      });
+    }
+    if (path === "/api/user/bot-config" && method === "DELETE") {
+      const g = q.get("guildId");
+      if (!g) return json(400, { error: "Missing guildId" });
+      store.removeBotServer(g);
+      return json(200, { ok: true });
+    }
+    if (path === "/api/user/bot-config/patch" && method === "POST") {
+      const b = (body ?? {}) as { guildId?: string; vaultChannelIds?: string[]; manifestChannelId?: string };
+      if (!Array.isArray(b.vaultChannelIds) || !b.vaultChannelIds.length || typeof b.manifestChannelId !== "string" || !b.manifestChannelId.trim())
+        return json(400, { error: "Missing required fields" });
+      store.saveBotServer({ guildId: b.guildId ?? "", vaultChannelIds: b.vaultChannelIds, manifestChannelId: b.manifestChannelId });
+      return json(200, { ok: true });
+    }
     const sv = path.match(/^\/api\/v2\/servers\/([^/]+)\/(members|invites)(?:\/([^/]+))?$/);
     if (sv) {
       const id = decodeURIComponent(sv[1] as string);

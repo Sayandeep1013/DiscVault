@@ -277,6 +277,25 @@ export function runContract(name: string, make: () => Promise<{ backend: DriveBa
       expect((await b.star([{ kind: "file", id }], true)).done).toBe(1);
     });
 
+    it("lists the vault channel and bot servers; edits and removes a bot server", async () => {
+      const channels = b.channels?.bind(b);
+      expect(channels).toBeTypeOf("function");
+      const c = await (channels as NonNullable<typeof channels>)();
+      expect(c.vault).toMatchObject({ guildId: "200000000000000001", channelId: "300000000000000001" });
+      expect(c.bots.map((x) => x.guildName)).toEqual(["Sayan's old server"]);
+      await b.saveBotServer?.({ guildId: "200000000000000009", vaultChannelIds: ["300000000000000012"], manifestChannelId: "300000000000000010" });
+      expect((await b.channels?.())?.bots[0]?.vaultChannelIds).toEqual(["300000000000000012"]);
+      expect((await rejects(b.saveBotServer?.({ guildId: "200000000000000009", vaultChannelIds: [], manifestChannelId: "1" }) as Promise<void>)).status).toBe(400);
+      await b.removeBotServer?.("200000000000000009");
+      expect((await b.channels?.())?.bots).toEqual([]);
+    });
+
+    it("renames a drive you own; refuses one you don't", async () => {
+      await b.renameDrive?.(V, "Sayan's archive");
+      expect((await b.drives()).find((d) => d.id === V)?.name).toBe("Sayan's archive");
+      expect((await rejects(b.renameDrive?.(F, "Mine") as Promise<void>)).status).toBe(403);
+    });
+
     it("explains a missing folder", async () => {
       const e = await rejects(b.list({ view: "folder", driveId: V, folderId: "fo_nothere" }));
       expect(e.status).toBe(404);

@@ -189,11 +189,17 @@ export const KEYS: ReadonlyArray<readonly [string, string]> = keyList(WEB_KEYS);
  * for people whose speech input or a stray key would set them off; keys that only work while the
  * list has focus (S, F2) stay.
  */
-export function KeysDialog({ onClose }: { onClose: () => void }) {
-  const { singleKeys, setSingleKeys } = useDrive();
+/** The shortcuts that work here now: this app's keys, without the single keys when they're turned off. */
+export function useShortcutList(): Array<readonly [string, string]> {
+  const { singleKeys } = useDrive();
   const keys = useKeys();
   const global = new Set(["/", "?", keys.upload, keys.newFolder, keys.uploadFolder]);
-  const list = keyList(keys).filter(([k]) => singleKeys || !(global.has(k) && isSingleKey(k)));
+  return keyList(keys).filter(([k]) => singleKeys || !(global.has(k) && isSingleKey(k)));
+}
+
+export function KeysDialog({ onClose }: { onClose: () => void }) {
+  const { singleKeys, setSingleKeys } = useDrive();
+  const list = useShortcutList();
   return (
     <Dialog open onClose={onClose} title="Keyboard shortcuts" size="l" className="dv-keysdlg" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
       <Switch
