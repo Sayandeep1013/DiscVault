@@ -2,6 +2,17 @@
 
 Last updated 15 Dec 2026 (evening). Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
 
+## Update, 16 Dec 2026: shared servers, desktop 0.1.3 released
+
+- Friends can join your DiscVault server by invite link, browse its catalogue (folders, uploader, search) and download. Plan, checks and record: `docs/sharing/PLAN.md`, `docs/sharing/LOG.md`, `docs/sharing/evidence/2026-12-16-live-L1.md`.
+- Merged: #30, #32, #33, #34 (server and website), #31 (desktop), #35 and #36 (docs, 0.1.3). Released `desktop-v0.1.3`.
+- The live two-account check passed: spare account saiyaan1013 owns the throwaway server "DV Share Test"; the owner's account rein1013 joined, downloaded (same SHA-256), and was removed.
+- The 15 Dec (evening) note below said "next: merge looks PR, push tag". That was done on 15 Dec (#29, `desktop-v0.1.2`).
+- Open:
+  - A look at the 0.1.3 window on the owner's PC (with A5, A7 and E3 from before).
+  - Speed kit runs (`feat/sharing-spikes`).
+  - Telegram, parked.
+
 ## Update, 15 Dec 2026 (evening): flicker fixed, #28 merged, four looks for 0.1.2
 
 - **Flicker: fixed.** In the owner's tour, Vulkan did not flicker and Direct3D 12 did. 0.1.2 draws with Vulkan on AMD graphics (`graphics.rs` `choose`), which also ends the idle CPU spin of AMD's Direct3D 12 driver.
