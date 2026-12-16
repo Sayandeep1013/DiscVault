@@ -17,13 +17,17 @@ import type { Pickers, UploadEntry } from "../lib/pick";
 import type { DriveNav } from "./routes";
 import { type DriveStore, useResource } from "./store";
 
-/** Links to pages the host app owns (the website's setup and classic pages). */
+/** Links to pages the host app owns (the website's sign-in, setup, settings and help pages). */
 export interface HostLinks {
+  /** Where "Sign in with Discord" goes (default: backend.signInUrl()). */
+  signIn?: string;
+  /** How DiscVault works (web: /help). */
+  help?: string;
   /** Connect a vault channel (web: /setup). */
   setup?: string;
   /** Account settings (web: /settings). */
   settings?: string;
-  /** Today's website (web: /?classic). */
+  /** An older site to go back to, if the host still has one. */
   classic?: string;
 }
 

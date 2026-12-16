@@ -17,7 +17,7 @@ interface Step {
  */
 export function Welcome({ me }: { me: Account | null }) {
   const { backend, links, openDialog } = useDrive();
-  const signIn = backend.signInUrl();
+  const signIn = links.signIn ?? backend.signInUrl();
   const steps: Step[] = [
     {
       title: "Sign in with Discord",

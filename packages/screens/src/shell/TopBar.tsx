@@ -14,6 +14,7 @@ export function TopBar({ onMenu }: { onMenu?: () => void }) {
     ...(links.settings ? [{ id: "settings", label: "Settings", icon: "settings" as const, keys: "Ctrl+,", onSelect: () => go(links.settings) }] : []),
     ...(links.classic ? [{ id: "classic", label: "Back to the classic site", icon: "external" as const, onSelect: () => go(links.classic) }] : []),
     { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: "?", onSelect: () => openDialog({ kind: "keys" }) },
+    ...(links.help ? [{ id: "help", label: "Help", icon: "info" as const, onSelect: () => go(links.help) }] : []),
     { type: "separator" },
     {
       id: "signout",
