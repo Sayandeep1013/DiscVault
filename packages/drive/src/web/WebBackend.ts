@@ -22,6 +22,7 @@ import {
   type Refusal,
   type SearchHit,
   type SearchQuery,
+  type SignedInAccount,
   type Transfer,
   type UploadItem,
   type UploadPlan,
@@ -201,6 +202,12 @@ export class WebBackend implements DriveBackend {
 
   async signOut(): Promise<void> {
     await this.req("POST", "/api/auth/logout");
+  }
+
+  /** The website has one account: the session cookie's (multiAccount is off). */
+  async accounts(): Promise<SignedInAccount[]> {
+    const me = await this.me();
+    return me ? [{ ...me, active: true }] : [];
   }
 
   /* ------------------------------------------------------------ catalogue */

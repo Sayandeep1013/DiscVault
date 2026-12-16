@@ -197,6 +197,58 @@ export function useActions() {
         if (to && typeof window !== "undefined") window.location.assign(to);
         return true;
       },
+      /** Acts as another signed-in account, then opens `to` (default: its first drive). */
+      async switchTo(id: string, to?: Route): Promise<boolean> {
+        if (!backend.switchAccount) return false;
+        const name = ctx.accounts?.find((a) => a.id === id)?.name;
+        try {
+          if (id !== ctx.me?.id) await backend.switchAccount(id);
+          nav.go(to ?? { view: "drive", path: [] });
+          if (id !== ctx.me?.id && name) toast.show({ icon: "user", message: `Using ${name}'s account` });
+          return true;
+        } catch (err) {
+          fail(err);
+          return false;
+        }
+      },
+      /** "Open as…": the drive the way another of your accounts sees it, with a way back. */
+      async openAs(driveId: string, account: string, to?: Route) {
+        const me = ctx.me;
+        if (!me || account === me.id) return;
+        ctx.setOpenedAs({ from: me.id, fromName: me.name, as: account, driveId });
+        if (!(await a.switchTo(account, to ?? { view: "drive", driveId, path: [] }))) ctx.setOpenedAs(null);
+      },
+      async addAccount() {
+        if (!backend.addAccount) return;
+        try {
+          const added = await backend.addAccount();
+          if (!added) return;
+          nav.go({ view: "drive", path: [] });
+          toast.show({ icon: "userPlus", tone: "ok", message: `Signed in as ${added.name}. Switch accounts from the top of the sidebar.` });
+        } catch (err) {
+          fail(err);
+        }
+      },
+      /** Signs out one of several accounts, after asking. The others stay signed in. */
+      signOutAccount(id: string) {
+        const who = ctx.accounts?.find((x) => x.id === id);
+        if (!backend.signOutAccount || !who) return;
+        ctx.openDialog({
+          kind: "confirm",
+          title: `Sign out of ${who.name}?`,
+          body: "DiscVault forgets this account on this computer. Its files stay in Discord, and you can sign in again any time.",
+          confirm: "Sign out",
+          onConfirm: async () => {
+            try {
+              await backend.signOutAccount?.(id);
+              if (who.active) nav.go({ view: "drive", path: [] });
+              toast.show({ icon: "logout", message: `Signed out of ${who.name}` });
+            } catch (err) {
+              fail(err);
+            }
+          },
+        });
+      },
       async copyLink(it: DriveItem) {
         const url = ctx.absolute(nav.href(routeOf(it)));
         try {

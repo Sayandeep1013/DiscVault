@@ -1,9 +1,9 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
-import { Breadcrumbs, type BreadcrumbsHandle, Button, type Crumb, cx, EmptyState, formatCount, formatSize, Icon, IconButton, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
+import { Avatar, Breadcrumbs, type BreadcrumbsHandle, Button, type Crumb, cx, EmptyState, formatCount, formatSize, Icon, IconButton, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useActions } from "../app/actions";
-import { useDrive, useListing } from "../app/context";
+import { useAccounts, useAllAccounts, useDrive, useListing } from "../app/context";
 import { useKeys } from "../app/keys";
 import type { Loc } from "../app/location";
 import type { Route } from "../app/routes";
@@ -292,6 +292,7 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
                 Share
               </Button>
             ) : null}
+            {drive ? <OpenAs driveId={drive.id} /> : null}
             <span className="dv-app__grow" />
             <ViewControls />
           </>
@@ -317,5 +318,41 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * "Open as…" (T4): when another of your signed-in accounts can open this drive too, see it the way
+ * that account does (its rights, its Starred), for testing sharing. Hidden with one account.
+ */
+function OpenAs({ driveId }: { driveId: string }) {
+  const { me, nav } = useDrive();
+  const route = nav.route;
+  // The same folder, as the other account.
+  const here = route.view === "drive" && route.driveId === driveId ? { view: "drive" as const, driveId, path: route.path } : undefined;
+  const actions = useActions();
+  const { accounts, many } = useAccounts();
+  const all = useAllAccounts();
+  if (!many || !me) return null;
+  const others = (all.data?.drives.find((d) => d.id === driveId)?.viaAccounts ?? []).filter((id) => id !== me.id);
+  if (!others.length) return null;
+  return (
+    <MenuButton
+      icon="eye"
+      label="Open as…"
+      items={[
+        { type: "heading", label: "See this drive as" },
+        ...others.map((id) => {
+          const a = accounts.find((x) => x.id === id);
+          return {
+            id: `as:${id}`,
+            label: a?.name ?? id,
+            sub: "Their rights, their Starred",
+            lead: <Avatar name={a?.name ?? "?"} src={a?.avatarUrl ?? undefined} size={24} decorative />,
+            onSelect: () => void actions.openAs(driveId, id, here),
+          };
+        }),
+      ]}
+    />
   );
 }

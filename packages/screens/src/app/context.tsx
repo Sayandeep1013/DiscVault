@@ -1,10 +1,11 @@
 "use client";
 import {
   type Account,
+  type AllAccountsListing,
   type ConnectionState,
   type Drive,
   type DriveBackend,
-  type DriveError,
+  DriveError,
   type DriveFile,
   type DriveFolder,
   type DriveItem,
@@ -13,6 +14,7 @@ import {
   indexFolders,
   type Listing,
   type Place,
+  type SignedInAccount,
   type Transfer,
 } from "@discvault/drive";
 import type { SortState, Theme } from "@discvault/ui";
@@ -63,6 +65,16 @@ export type DialogState =
       onConfirm: () => Promise<void> | void;
     };
 
+/** "Open as…": a drive seen through another of your accounts, with the way back. */
+export interface OpenedAs {
+  /** The account you came from. */
+  from: string;
+  fromName: string;
+  /** The account you're seeing it as. */
+  as: string;
+  driveId: string;
+}
+
 export type Panel = "details" | "transfers" | null;
 export type ViewMode = "list" | "grid";
 
@@ -73,6 +85,8 @@ export interface DriveContextValue {
   links: HostLinks;
   pickers: Pickers;
   me: Account | null | undefined;
+  /** The accounts signed in here (one on the web). */
+  accounts: SignedInAccount[] | undefined;
   drives: Drive[] | undefined;
   /** Set when the drives list failed and none is cached. */
   drivesError?: DriveError;
@@ -100,6 +114,9 @@ export interface DriveContextValue {
   absolute: (href: string) => string;
   /** The clock for relative dates. */
   now: () => Date;
+  /** Set while a drive is open as another of your accounts. */
+  openedAs: OpenedAs | null;
+  setOpenedAs: (o: OpenedAs | null) => void;
 }
 
 export const DriveContext = createContext<DriveContextValue | null>(null);
@@ -122,6 +139,23 @@ export const placeKey = (p: Place): string =>
 export function useFolders(driveId: string | null | undefined) {
   const { store, backend } = useDrive();
   return useResource<DriveFolder[]>(store, driveId ? `folders:${driveId}` : null, () => backend.folders(driveId as string));
+}
+
+/** Several accounts signed in at once: the switcher shows when the backend can hold them; All accounts and Open as need two. */
+export function useAccounts(): { multi: boolean; accounts: SignedInAccount[]; many: boolean } {
+  const { backend, accounts } = useDrive();
+  const multi = backend.capabilities.multiAccount && !!backend.switchAccount;
+  const list = accounts ?? [];
+  return { multi, accounts: list, many: multi && list.length > 1 && !!backend.allAccounts };
+}
+
+/** Every signed-in account's drives, Recent and Starred (null key: one account, nothing to load). */
+export function useAllAccounts() {
+  const { store, backend } = useDrive();
+  const { many } = useAccounts();
+  return useResource<AllAccountsListing>(store, many ? "all-accounts" : null, () =>
+    backend.allAccounts ? backend.allAccounts() : Promise.reject(new DriveError("Only one account is signed in"))
+  );
 }
 
 export function useListing(place: Place | null) {

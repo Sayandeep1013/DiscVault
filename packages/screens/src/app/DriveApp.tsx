@@ -1,6 +1,6 @@
 "use client";
-import type { Account, ConnectionState, Drive, DriveBackend, DriveItem, Transfer } from "@discvault/drive";
-import { Button, cx, DvRoot, EmptyState, formatSize, type SortState, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
+import type { Account, ConnectionState, Drive, DriveBackend, DriveItem, SignedInAccount, Transfer } from "@discvault/drive";
+import { Avatar, Button, cx, DvRoot, EmptyState, formatSize, type SortState, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, CopyDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
 import { MoveDialog } from "../dialogs/MoveDialog";
@@ -14,6 +14,7 @@ import { DetailsPanel, TransfersPanel } from "../parts/Panels";
 import { Rail } from "../shell/Rail";
 import { TopBar } from "../shell/TopBar";
 import { FolderView } from "../views/FolderView";
+import { AllAccountsView } from "../views/AllAccountsView";
 import { PlaceView, SharedView } from "../views/PlaceView";
 import { SearchView } from "../views/SearchView";
 import { Welcome } from "../views/Welcome";
@@ -23,7 +24,10 @@ import {
   type DriveContextValue,
   type DialogState,
   type HostLinks,
+  type OpenedAs,
   type Panel,
+  useAccounts,
+  useAllAccounts,
   useDrive,
   useListing,
   useSearchListing,
@@ -159,6 +163,12 @@ function Shell({
   const [panel, setPanel] = useState<Panel>(() => scene?.panel ?? null);
   const [dialog, setDialog] = useState<DialogState | null>(() => scene?.dialog ?? null);
   const [drawer, setDrawer] = useState(false);
+  const [openedAs, setOpenedAsState] = useState<OpenedAs | null>(null);
+  const openedAsRef = useRef<OpenedAs | null>(null);
+  const setOpenedAs = useCallback((o: OpenedAs | null) => {
+    openedAsRef.current = o;
+    setOpenedAsState(o);
+  }, []);
   const [lastDrive, setLastDrive] = useState<string | null>(() => {
     try {
       return storage?.getItem(STORE_KEYS.lastDrive) ?? null;
@@ -196,9 +206,15 @@ function Shell({
         } else if (e.type === "connection") {
           setConnection(e.state);
           if (e.state === "connected") store.retryFailed();
+        } else if (e.type === "account") {
+          // Someone else's drives now: drop every list and load again as them. "Open as" ends
+          // unless this is the account it opened.
+          if (openedAsRef.current && openedAsRef.current.as !== e.accountId) setOpenedAs(null);
+          setLastDrive(null);
+          store.reset();
         }
       }),
-    [backend, store]
+    [backend, store, setOpenedAs]
   );
 
   // Wake the server as soon as the app opens (Render's free tier sleeps). Saved lists stay on screen
@@ -226,6 +242,12 @@ function Shell({
   }, [backend, store]);
 
   const me = useResource<Account | null>(store, "me", () => backend.me());
+  // Only a backend that holds several accounts has a list worth loading (the web has the one in `me`).
+  const accounts = useResource<SignedInAccount[]>(
+    store,
+    me.data && backend.capabilities.multiAccount && backend.accounts ? "accounts" : null,
+    () => backend.accounts?.() ?? Promise.resolve([])
+  );
   const drivesRes = useResource<Drive[]>(store, "drives", () => backend.drives());
   const drives = drivesRes.data;
   // Someone else signed in (the store has dropped the other person's saved lists): forget their last drive too.
@@ -251,6 +273,7 @@ function Shell({
     links,
     pickers,
     me: me.data,
+    accounts: accounts.data,
     drives,
     drivesError: drivesRes.data ? undefined : drivesRes.error,
     reloadDrives: drivesRes.reload,
@@ -272,6 +295,8 @@ function Shell({
     refresh,
     absolute,
     now,
+    openedAs,
+    setOpenedAs,
   };
 
   return (
@@ -326,6 +351,8 @@ function Screen({
   const ctx = useDrive();
   const { nav, me, drives, panel, setPanel, dialog, openDialog, closeDialog, pickers, transfers, backend, theme, setTheme, view, setView, links } = ctx;
   const actions = useActions();
+  const { multi, accounts, many } = useAccounts();
+  const all = useAllAccounts();
   const toast = useToast();
   // An Explorer drop where no folder is open (Starred, Trash…): say where to drop instead.
   const toastRef = useRef(toast);
@@ -489,9 +516,10 @@ function Screen({
       ...(links.settings ? [{ id: "set-account", label: "Account settings", icon: "settings" as const, keys: "Ctrl+,", words: "settings preferences bot channel vault", run: () => window.location.assign(links.settings as string) }] : []),
       ...(links.help ? [{ id: "help", label: "Help: how DiscVault works", icon: "info" as const, words: "help guide pieces faq how", run: () => window.location.assign(links.help as string) }] : []),
       ...(links.classic ? [{ id: "classic", label: "Open the classic site", icon: "external" as const, words: "old previous", run: () => window.location.assign(links.classic as string) }] : []),
+      ...accountCommands(),
       {
         id: "signout",
-        label: "Sign out",
+        label: many ? "Sign out of all accounts" : "Sign out",
         icon: "logout",
         words: "log out leave account",
         run: () => void actions.signOut(),
@@ -499,7 +527,31 @@ function Screen({
     ];
     return list;
     // biome-ignore lint/correctness/useExhaustiveDependencies: rebuilt when what it shows changes
-  }, [drives, loc.drive, theme, view, panel, links, nav, backend, keys]);
+  }, [drives, loc.drive, theme, view, panel, links, nav, backend, keys, accounts, me, all.data]);
+
+  /** Switch to each other account, All accounts, Add another account, and Open this drive as… */
+  function accountCommands(): Command[] {
+    if (!multi) return [];
+    const out: Command[] = [];
+    for (const a of accounts) {
+      if (a.active) continue;
+      out.push({ id: `account-${a.id}`, label: `Switch to ${a.name}`, icon: "user", words: "account use change switch", hint: "Account", run: () => void actions.switchTo(a.id) });
+    }
+    if (many) out.push({ id: "go-all", label: "All accounts", icon: "users", words: "accounts every together merged", run: () => nav.go({ view: "all" }) });
+    if (backend.addAccount) out.push({ id: "add-account", label: "Add another account", icon: "userPlus", words: "sign in login second account discord", run: () => void actions.addAccount() });
+    const here = loc.drive && all.data?.drives.find((d) => d.id === loc.drive?.id);
+    for (const id of here?.viaAccounts ?? []) {
+      const who = accounts.find((a) => a.id === id);
+      if (!who || who.active || !here) continue;
+      out.push({ id: `open-as-${id}`, label: `Open ${here.name} as ${who.name}`, icon: "eye", words: "test sharing see view as account preview", run: () => void actions.openAs(here.id, id) });
+    }
+    return out;
+  }
+
+  // All accounts is for a backend that holds several: elsewhere (the website) /drive/all goes to your files.
+  useEffect(() => {
+    if (route.view === "all" && !multi) nav.go({ view: "drive", path: [] }, { replace: true });
+  }, [route.view, multi, nav]);
 
   // Signed out, or signed in with nowhere to keep files: the first-run guide.
   const needsWelcome = me === null || (me && !me.hasVault && !me.hasDrives && drives !== undefined && drives.length === 0);
@@ -567,7 +619,8 @@ function Screen({
     .join(" · ");
 
   let content: ReactNode;
-  if (route.view === "shared") content = <SharedView />;
+  if (route.view === "all") content = <AllAccountsView />;
+  else if (route.view === "shared") content = <SharedView />;
   else if (route.view === "search") content = <SearchView route={route} selected={selected} onSelectionChange={setSelected} />;
   else if (route.view !== "drive") content = <PlaceView loc={loc} selected={selected} onSelectionChange={setSelected} />;
   else if (loc.status === "error") {
@@ -676,6 +729,7 @@ function Screen({
       {/* While the phone drawer is open, the page behind it can't be reached (it's modal). */}
       <main className="dv-app__main" inert={drawer || undefined}>
         <TopBar onMenu={() => setDrawer(!drawer)} menuOpen={drawer} menuRef={menuBtn} />
+        <OpenedAsBanner />
         {content}
         <StatusLine count={items.length} selection={selItems} hints={hints} />
       </main>
@@ -694,6 +748,28 @@ function Screen({
 }
 
 const EMPTY: ReadonlySet<string> = new Set();
+
+/** While a drive is open as another of your accounts: whose eyes these are, and the way back. */
+function OpenedAsBanner() {
+  const { openedAs, me, accounts, drives, nav } = useDrive();
+  const actions = useActions();
+  if (!openedAs || !me || me.id !== openedAs.as) return null;
+  const r = nav.route;
+  const back = r.view === "drive" && r.driveId === openedAs.driveId ? r : { view: "drive" as const, driveId: openedAs.driveId, path: [] };
+  const who = accounts?.find((a) => a.id === openedAs.as);
+  const drive = drives?.find((d) => d.id === openedAs.driveId);
+  return (
+    <div className="dv-app__as" role="status">
+      <Avatar name={me.name} src={who?.avatarUrl ?? me.avatarUrl ?? undefined} size={24} decorative />
+      <span className="dv-app__as-t">
+        You're seeing {drive ? <b>{drive.name}</b> : "this drive"} as <b>{me.name}</b>: only what {me.name} can open and change.
+      </span>
+      <Button size="s" icon="arrowLeft" onClick={() => void actions.switchTo(openedAs.from, back)}>
+        Back to {openedAs.fromName}
+      </Button>
+    </div>
+  );
+}
 
 /** Explorer's quiet status line: what's here, what's selected, the next useful keys. */
 function StatusLine({ count, selection, hints }: { count: number; selection: DriveItem[]; hints: string }) {

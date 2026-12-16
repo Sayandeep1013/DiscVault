@@ -1,7 +1,9 @@
+import { mergeAccounts } from "../accounts";
 import type { Capabilities, DriveBackend } from "../backend";
 import {
   type Account,
   type ActionResult,
+  type AllAccountsListing,
   type ConnectionState,
   type Drive,
   DriveError,
@@ -19,6 +21,7 @@ import {
   type Place,
   type SearchHit,
   type SearchQuery,
+  type SignedInAccount,
   type Transfer,
   type UploadItem,
   type UploadPlan,
@@ -40,6 +43,11 @@ export interface FakeBackendOptions {
   capabilities?: Partial<Capabilities>;
   /** The clock (default: the real one). The seeded fixture's dates are laid out relative to it. */
   now?: Date | (() => Date);
+  /**
+   * Who is signed in: the fixture's `me` (default), or every account the fixture knows (the series:
+   * Sayan and Priya). "all" also turns capabilities.multiAccount on.
+   */
+  signedIn?: "primary" | "all";
 }
 
 type Waiter = () => void;
@@ -64,6 +72,8 @@ export class FakeBackend implements DriveBackend {
   private pumping = false;
   private seq = 0;
   private idleWaiters: Waiter[] = [];
+  /** The signed-in accounts' ids, in sign-in order; `store.me` is the active one. */
+  private signedIn: string[] = [];
 
   constructor(opts: FakeBackendOptions = {}) {
     const clock = typeof opts.now === "function" ? opts.now : opts.now ? () => opts.now as Date : () => new Date();
@@ -71,10 +81,12 @@ export class FakeBackend implements DriveBackend {
     this.store = new FakeStore(fx, clock);
     this.latency = opts.latencyMs ?? 0;
     this.msPerPiece = opts.uploadMsPerPiece ?? 0;
+    const all = opts.signedIn === "all";
+    this.signedIn = this.store.me ? (all ? this.store.accounts.map((a) => a.id) : [this.store.me.id]) : [];
     this.capabilities = {
       localPaths: false,
       background: false,
-      multiAccount: false,
+      multiAccount: all,
       folderDownload: true,
       updates: false,
       ...opts.capabilities,
@@ -167,6 +179,89 @@ export class FakeBackend implements DriveBackend {
   signOut(): Promise<void> {
     return this.call("signOut", () => {
       this.store.me = null;
+      this.signedIn = [];
+    });
+  }
+
+  /* ------------------------------------------------------------ accounts */
+
+  /** Runs `fn` as another known account, then puts the active one back. */
+  private as<T>(id: string, fn: () => T): T {
+    const was = this.store.me;
+    this.store.me = this.store.accounts.find((a) => a.id === id) ?? null;
+    try {
+      return fn();
+    } finally {
+      this.store.me = was;
+    }
+  }
+
+  private summary(id: string): SignedInAccount {
+    const active = id === this.activeId;
+    return this.as(id, () => {
+      const me = this.store.me as Account;
+      return { ...structuredClone(me), hasDrives: this.store.visibleDrives().length > 0, active };
+    });
+  }
+
+  private get activeId(): string | null {
+    return this.store.me?.id ?? null;
+  }
+
+  private activate(id: string | null): void {
+    this.store.me = id ? (this.store.accounts.find((a) => a.id === id) ?? null) : null;
+    this.emit({ type: "account", accountId: id });
+  }
+
+  private requireMulti(): void {
+    if (!this.capabilities.multiAccount) throw new DriveError("Only one account can be signed in here", 400);
+  }
+
+  accounts(): Promise<SignedInAccount[]> {
+    return this.call("accounts", () => this.signedIn.map((id) => this.summary(id)));
+  }
+
+  addAccount(): Promise<Account | null> {
+    return this.call("addAccount", () => {
+      this.requireMulti();
+      const next = this.store.accounts.find((a) => !this.signedIn.includes(a.id));
+      if (!next) return null;
+      this.signedIn.push(next.id);
+      this.activate(next.id);
+      return structuredClone(next);
+    });
+  }
+
+  switchAccount(id: string): Promise<void> {
+    return this.call("switchAccount", () => {
+      this.requireMulti();
+      if (!this.signedIn.includes(id)) throw new DriveError("That account isn't signed in here", 404);
+      if (id !== this.activeId) this.activate(id);
+    });
+  }
+
+  signOutAccount(id: string): Promise<void> {
+    return this.call("signOutAccount", () => {
+      this.requireMulti();
+      if (!this.signedIn.includes(id)) throw new DriveError("That account isn't signed in here", 404);
+      this.signedIn = this.signedIn.filter((x) => x !== id);
+      if (id === this.activeId) this.activate(this.signedIn[0] ?? null);
+      else this.emit({ type: "account", accountId: this.activeId });
+    });
+  }
+
+  allAccounts(): Promise<AllAccountsListing> {
+    return this.call("allAccounts", () => {
+      this.requireMulti();
+      return mergeAccounts(
+        this.signedIn.map((id) => ({
+          account: this.summary(id),
+          ...this.as(id, () => {
+            const starred = this.store.listStarred();
+            return { drives: this.store.visibleDrives(), recent: this.store.listRecent().files, starred: [...starred.folders, ...starred.files] };
+          }),
+        }))
+      );
     });
   }
 

@@ -427,6 +427,15 @@
   width: 17px;
   color: var(--dv-text);
 }
+.dv-menu__lead {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.dv-menu__check--end {
+  margin-left: auto;
+  padding-left: 8px;
+}
 .dv-menu__sep {
   height: 1px;
   background: var(--dv-line);

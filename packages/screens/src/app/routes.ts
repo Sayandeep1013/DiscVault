@@ -7,6 +7,7 @@
  *   /drive/sp_x/The Series?file=vv_abc      a folder with a file selected (Copy link)
  *   /drive/starred | recent | shared | trash
  *   /drive/search?q=act&type=video&in=sp_x/The Series   search results (in a drive or folder, or everywhere)
+ *   /drive/all                              every signed-in account together (T4)
  */
 
 /** The type filter of a search: as the server takes it. */
@@ -21,14 +22,14 @@ export interface SearchRoute {
   path?: string[];
 }
 
-export type ViewName = "starred" | "recent" | "shared" | "trash";
+export type ViewName = "starred" | "recent" | "shared" | "trash" | "all";
 
 export type Route =
   | { view: "drive"; driveId?: string; path: string[]; select?: string }
   | { view: ViewName }
   | SearchRoute;
 
-export const VIEWS: readonly ViewName[] = ["starred", "recent", "shared", "trash"];
+export const VIEWS: readonly ViewName[] = ["starred", "recent", "shared", "trash", "all"];
 
 export interface DriveNav {
   route: Route;
