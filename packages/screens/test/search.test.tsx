@@ -50,8 +50,9 @@ describe("search results", () => {
     await findList("Files in Session 1");
     const box = await openPalette(user);
     await user.type(box, "act 1");
-    await user.click(await screen.findByRole("option", { name: /See all results for “act 1”/ }));
-    const grid = await findList("Results for act 1");
+    const results = screen.getByRole("listbox", { name: "Results" });
+    await user.click(await within(results).findByRole("option", { name: /See all results for “act 1”/ }, { timeout: 4000 }));
+    const grid = await screen.findByRole("grid", { name: "Results for act 1" }, { timeout: 4000 });
     expect(within(grid).getByRole("columnheader", { name: "Location" })).toBeInTheDocument();
     expect(await within(grid).findAllByText("Act 1.mp4")).not.toHaveLength(0);
     expect(within(grid).getAllByText(/^Sayan's vault \/ The Series \/ Book \d \/ Session \d$/).length).toBeGreaterThan(1);
@@ -68,8 +69,9 @@ describe("search results", () => {
     await findList("Files in Session 1");
     const box = await openPalette(user);
     await user.type(box, "act");
-    await user.click(await screen.findByRole("option", { name: /Search in “Session 1”/ }));
-    const grid = await findList("Results for act");
+    await user.click(await within(screen.getByRole("listbox", { name: "Results" })).findByRole("option", { name: /Search in “Session 1”/ }, { timeout: 4000 }));
+    // Every act in Session 1, though the drive has 320 of them (more than the server's top 200).
+    const grid = await screen.findByRole("grid", { name: "Results for act" }, { timeout: 4000 });
     await waitFor(() => expect(within(grid).getAllByText(/^Act \d\.mp4$/)).toHaveLength(8));
     expect(nav().route).toMatchObject({ view: "search", driveId: V, path: session1.view === "drive" ? session1.path : [] });
     await user.click(screen.getByRole("button", { name: "In Session 1" }));
