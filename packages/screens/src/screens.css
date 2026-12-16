@@ -934,11 +934,16 @@
   border-radius: var(--dv-r-l);
   overflow: auto;
 }
+.dv-dialog.dv-keysdlg {
+  width: 720px;
+}
+/* Two columns in the wide dialog: the keys at a fixed width, what they do in text-2 beside them. */
 .dv-keys {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 2px 24px;
-  margin: 0;
+  gap: 0 32px;
+  margin: 16px 0 0;
+  border-top: 1px solid var(--dv-line);
 }
 .dv-keys > div {
   display: flex;
@@ -952,8 +957,10 @@
   width: 116px;
 }
 .dv-keys dd {
+  flex: 1;
+  min-width: 0;
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--dv-text-2);
 }
 
