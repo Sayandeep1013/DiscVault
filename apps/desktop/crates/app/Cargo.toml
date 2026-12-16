@@ -10,7 +10,7 @@ name = "discvault"
 path = "src/lib.rs"
 
 [[bin]]
-name = "DiscVault"
+name = "DiscVaultClassic"
 path = "src/main.rs"
 
 [package.metadata.winresource]

@@ -469,7 +469,11 @@ pub enum Status {
 }
 
 /// A newer DiscVault, for an app installed with Setup (plan R3).
+///
+/// JSON: `{ "kind": "idle" }`, `{ "kind": "downloading", "value": 40 }`, `{ "kind": "ready", "value": "0.2.1" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AppUpdate {
     /// Nothing known yet, or this copy wasn't installed with Setup.
     #[default]

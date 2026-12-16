@@ -1,4 +1,4 @@
-//! The preview keeps out of the installed DiscVault's way.
+//! `DiscVaultNext.exe` keeps out of the installed DiscVault's way.
 //!
 //! It follows the same rules as the released app (ARCHITECTURE §4.3): the data
 //! folder comes from `store::data_dir()`, the sign-in from Credential Manager
@@ -7,8 +7,9 @@
 //! as profile `next`, so it has its own credential (`DiscVault/session/next`),
 //! its own "running" mutex (`Local\DiscVault.running.next`) and its own folder
 //! (`%APPDATA%\DiscVault\profiles\next`, which on the owner's PC sits on the
-//! drive the data folder is junctioned to). The installed 0.1.4 never reads
-//! any of these. T2.5 removes this file when the Tauri app becomes DiscVault.
+//! drive the data folder is junctioned to). The installed DiscVault never
+//! reads any of these. `DiscVault.exe` doesn't call this: it keeps 0.1.x's
+//! names, so an updated copy stays signed in (CI's `migration` job).
 
 use std::path::PathBuf;
 

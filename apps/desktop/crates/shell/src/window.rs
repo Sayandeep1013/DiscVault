@@ -50,9 +50,17 @@ pub fn show_later(app: &AppHandle) {
         .spawn(move || show(&app));
 }
 
+/// The window title and tray tooltip: "DiscVault", or "DiscVault Next (preview)".
+pub fn title() -> String {
+    match crate::edition() {
+        crate::Edition::Release => crate::app_name().to_owned(),
+        crate::Edition::Preview => format!("{} (preview)", crate::app_name()),
+    }
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
-        .title("DiscVault Next (preview)")
+        .title(title())
         .inner_size(1120.0, 720.0)
         .min_inner_size(720.0, 480.0)
         // WebView2's cache with DiscVault's data, not under %LOCALAPPDATA%\<identifier>

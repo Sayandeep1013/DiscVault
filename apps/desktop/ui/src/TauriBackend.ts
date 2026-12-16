@@ -66,6 +66,13 @@ function asError(e: unknown): DriveError {
   return new DriveError(String(e), 500);
 }
 
+/** Which exe this is (the shell's `about` command). */
+export interface About {
+  version: string;
+  /** "release": DiscVault.exe, installed and updated. "preview": CI's DiscVaultNext.exe, its own profile. */
+  edition: "release" | "preview";
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(cmd, args);
@@ -105,7 +112,7 @@ export class TauriBackend implements DriveBackend {
     background: true,
     multiAccount: false,
     folderDownload: false,
-    updates: false,
+    updates: true,
   };
 
   private snapshot: Snapshot | null = null;
@@ -136,6 +143,26 @@ export class TauriBackend implements DriveBackend {
   /** The browser sign-in (loopback + PKCE). The account arrives as an event. */
   signIn(): Promise<void> {
     return call("sign_in");
+  }
+
+  /** Version and edition, for the header and the sign-in texts. */
+  about(): Promise<About> {
+    return call("about");
+  }
+
+  /** Choose the vault channel in the browser (first run, before the library). */
+  pickChannel(): Promise<void> {
+    return call("pick_channel");
+  }
+
+  /** Look for a newer DiscVault now; progress comes in the snapshot's `update`. */
+  checkForUpdates(): Promise<void> {
+    return call("check_for_updates");
+  }
+
+  /** Install the downloaded update: the app quits and starts again. */
+  restartToUpdate(): Promise<void> {
+    return call("restart_to_update");
   }
 
   /** The engine's own view (sign-in gate, status line), on every change. */
@@ -431,6 +458,9 @@ export class TauriBackend implements DriveBackend {
       case "status":
         s.status = e.data;
         break;
+      case "update":
+        s.update = e.data;
+        break;
       case "transfer": {
         const i = s.transfers.findIndex((t) => t.id === e.data.id);
         s.transfers = i < 0 ? [...s.transfers, e.data] : s.transfers.map((t, j) => (j === i ? e.data : t));
@@ -540,6 +570,7 @@ function emptySnapshot(): Snapshot {
     transfers: [],
     status: { kind: "quiet" },
     servers: [],
+    update: { kind: "idle" },
   };
 }
 

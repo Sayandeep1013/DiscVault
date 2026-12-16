@@ -15,8 +15,8 @@ use crate::window;
 pub const TRAY: &str = "main";
 
 pub fn build(app: &App) -> tauri::Result<TrayIcon> {
-    let open = MenuItemBuilder::with_id("open", "Open DiscVault Next").build(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit DiscVault Next").build(app)?;
+    let open = MenuItemBuilder::with_id("open", format!("Open {}", crate::app_name())).build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", format!("Quit {}", crate::app_name())).build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip(tooltip(false))
@@ -54,10 +54,11 @@ pub fn transfers_changed(app: &AppHandle, active: bool) {
     }
 }
 
-fn tooltip(active: bool) -> &'static str {
+fn tooltip(active: bool) -> String {
+    let name = window::title();
     if active {
-        "DiscVault Next (preview): transfers running"
+        format!("{name}: transfers running")
     } else {
-        "DiscVault Next (preview)"
+        name
     }
 }

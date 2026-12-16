@@ -56,9 +56,9 @@ impl Bridge {
         self.inner().channels.retain(|(label, _)| label != webview);
     }
 
-    pub fn publish(&self, e: DriveEvent) {
+    pub fn publish(&self, e: &DriveEvent) {
         let mut inner = self.inner();
-        inner.snapshot.apply(&e);
+        inner.snapshot.apply(e);
         // a channel whose webview is gone fails to send: drop it
         inner.channels.retain(|(_, ch)| ch.send(e.clone()).is_ok());
     }
@@ -75,7 +75,8 @@ impl Bridge {
 
 /// Reads the worker's events on a thread of its own for the life of the app.
 /// The thread owns the `Worker` (and so its runtime) from here on.
-pub fn spawn(worker: Worker, bridge: Arc<Bridge>, on_change: impl Fn() + Send + 'static) {
+/// `on_events` sees each batch after the windows got it.
+pub fn spawn(worker: Worker, bridge: Arc<Bridge>, mut on_events: impl FnMut(&[DriveEvent]) + Send + 'static) {
     let run = move || {
         // Take the whole Worker, not just `events`: a closure captures only
         // the fields it uses (Rust 2021), and the rest of the Worker (its
@@ -99,15 +100,13 @@ pub fn spawn(worker: Worker, bridge: Arc<Bridge>, on_change: impl Fn() + Send + 
                     return;
                 }
             };
-            let transfers_changed = out
-                .iter()
-                .any(|e| matches!(e, DriveEvent::Transfer(_) | DriveEvent::TransferGone(_)));
-            for e in out {
+            if out.is_empty() {
+                continue;
+            }
+            for e in &out {
                 bridge.publish(e);
             }
-            if transfers_changed {
-                on_change();
-            }
+            on_events(&out);
         }
     };
     if let Err(e) = std::thread::Builder::new().name("bridge".into()).spawn(run) {
@@ -131,7 +130,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let worker = Worker::start(Arc::new(|| {}), dir.clone(), 2).unwrap();
         let runtime = worker.handle();
-        spawn(worker, Arc::new(Bridge::default()), || {});
+        spawn(worker, Arc::new(Bridge::default()), |_| {});
         std::thread::sleep(Duration::from_millis(200));
 
         let (tx, rx) = mpsc::channel();

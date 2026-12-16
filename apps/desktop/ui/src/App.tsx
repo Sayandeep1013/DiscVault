@@ -14,11 +14,12 @@ import {
   ProgressBar,
   StatusPill,
 } from "@discvault/ui";
-import { useEffect, useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
+import type { AppUpdate } from "./generated/AppUpdate";
 import type { Gate } from "./generated/Gate";
 import type { Status } from "./generated/Status";
 import { initialState, reduce } from "./state";
-import { OWN_DRIVE, type TauriBackend } from "./TauriBackend";
+import { type About, OWN_DRIVE, type TauriBackend } from "./TauriBackend";
 
 /**
  * The T1.4 preview: the file list and a transfers panel from @discvault/ui,
@@ -28,6 +29,12 @@ import { OWN_DRIVE, type TauriBackend } from "./TauriBackend";
  */
 export function App({ backend }: { backend: TauriBackend }) {
   const [state, dispatch] = useReducer(reduce, initialState);
+  const [about, setAbout] = useState<About | null>(null);
+  const preview = about?.edition === "preview";
+
+  useEffect(() => {
+    backend.about().then(setAbout, () => {});
+  }, [backend]);
 
   useEffect(() => {
     let alive = true;
@@ -93,17 +100,25 @@ export function App({ backend }: { backend: TauriBackend }) {
       <header className="app__top">
         <DiscMark size={22} />
         <strong className="app__name">DiscVault</strong>
-        <Badge variant="tag" tone="marigold">
-          Preview
-        </Badge>
+        {preview ? (
+          <Badge variant="tag" tone="marigold">
+            Preview
+          </Badge>
+        ) : null}
         <span className="app__spacer" />
+        {engine ? <UpdateNote update={engine.update} onRestart={() => backend.restartToUpdate().catch(() => {})} /> : null}
         {engine?.account ? <span className="app__account">{engine.account.username}</span> : null}
         <StatusPill status={!engine ? "connecting" : engine.status.kind === "updating" ? "connecting" : "connected"} />
       </header>
 
       <main className="app__main">
         {!engine ? null : !ready ? (
-          <GateView gate={engine.gate} onSignIn={() => backend.signIn().catch(() => {})} />
+          <GateView
+            gate={engine.gate}
+            preview={preview}
+            onSignIn={() => backend.signIn().catch(() => {})}
+            onPickChannel={() => backend.pickChannel().catch(() => {})}
+          />
         ) : (
           <FileList
             items={items}
@@ -201,11 +216,60 @@ function TransferItem({ row, cancelling, onCancel }: { row: Transfer; cancelling
   );
 }
 
-function GateView({ gate, onSignIn }: { gate: Gate; onSignIn: () => void }) {
+/** A newer DiscVault: downloading, then ready with Restart to update. */
+function UpdateNote({ update, onRestart }: { update: AppUpdate; onRestart: () => void }) {
+  switch (update.kind) {
+    case "downloading":
+      return (
+        <span className="app__quiet" data-testid="update">
+          Downloading an update… {update.value}%
+        </span>
+      );
+    case "ready":
+      return (
+        <Button variant="primary" size="s" icon="download" onClick={onRestart} data-testid="update">
+          Restart to update to {update.value}
+        </Button>
+      );
+    case "restarting":
+      return (
+        <span className="app__quiet" data-testid="update">
+          Restarting…
+        </span>
+      );
+    default:
+      return null;
+  }
+}
+
+function GateView({
+  gate,
+  preview,
+  onSignIn,
+  onPickChannel,
+}: {
+  gate: Gate;
+  preview: boolean;
+  onSignIn: () => void;
+  onPickChannel: () => void;
+}) {
   if (gate.kind === "chooseChannel") {
+    const step = gate.step;
     return (
-      <EmptyState title="Choose a vault channel" art="hash">
-        This preview can't pick one yet. Choose it in DiscVault 0.1.4 or on the website, then open this again.
+      <EmptyState
+        title="Choose a vault channel"
+        art="hash"
+        actions={
+          <Button variant="primary" icon="hash" busy={step.kind === "waking" || step.kind === "waitingForBrowser"} onClick={onPickChannel}>
+            Choose in the browser
+          </Button>
+        }
+      >
+        {step.kind === "failed"
+          ? step.message
+          : step.kind === "waitingForBrowser"
+            ? "Finish choosing in your browser."
+            : "DiscVault keeps your files in one Discord channel. Pick it once; it stays chosen."}
       </EmptyState>
     );
   }
@@ -226,7 +290,9 @@ function GateView({ gate, onSignIn }: { gate: Gate; onSignIn: () => void }) {
           ? "Finish signing in in your browser."
           : step.kind === "failed"
             ? step.message
-            : "This preview keeps its own sign-in, separate from the installed DiscVault."}
+            : preview
+              ? "This preview keeps its own sign-in, separate from the installed DiscVault."
+              : "DiscVault opens your browser to sign in with Discord."}
     </EmptyState>
   );
 }
