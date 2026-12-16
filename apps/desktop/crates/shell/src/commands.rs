@@ -410,6 +410,13 @@ pub async fn walk_paths(paths: Vec<PathBuf>) -> Result<crate::walk::DroppedTree,
         .map_err(|e| CmdError::new("walk", e.to_string()))?
 }
 
+/// Tries a failed transfer again (`up:<fileId>` or `down:<fileId>`) of
+/// `account`, the one its events came tagged with.
+#[tauri::command]
+pub fn retry(shell: State<'_, Arc<Shell>>, id: String, account: Option<String>) -> Result<(), CmdError> {
+    row_command(&shell, account.as_deref(), &id, Cmd::Retry(id.clone()))
+}
+
 /// Only full paths come from Explorer and the pickers; anything else is a bug
 /// in the page, never a file to read.
 fn check_paths(paths: &[PathBuf]) -> Result<(), CmdError> {
@@ -525,6 +532,11 @@ mod tests {
         let err = row_command(&t.shell, None, "del:1", Cmd::Cancel("del:1".into())).unwrap_err();
         assert_eq!(err.code, "bad-id");
         row_command(&t.shell, Some("222"), "down:f", Cmd::Cancel("down:f".into())).unwrap();
+        assert!(t.problem().starts_with("222 isn't signed in"));
+        // Retry (#68) the same way
+        let err = row_command(&t.shell, Some("222"), "batch:1", Cmd::Retry("batch:1".into())).unwrap_err();
+        assert_eq!(err.code, "bad-id");
+        row_command(&t.shell, Some("222"), "up:f", Cmd::Retry("up:f".into())).unwrap();
         assert!(t.problem().starts_with("222 isn't signed in"));
         // the 0.1.x account's stand-in id is an account too
         assert!(row_command(&t.shell, Some(UNCONFIRMED), "up:f", Cmd::Cancel("up:f".into())).is_ok());

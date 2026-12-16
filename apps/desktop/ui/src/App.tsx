@@ -15,11 +15,12 @@ import {
   StatusPill,
 } from "@discvault/ui";
 import { useEffect, useMemo, useReducer, useState } from "react";
+import type { AccountTransfer } from "./generated/AccountTransfer";
 import type { AppUpdate } from "./generated/AppUpdate";
 import type { Gate } from "./generated/Gate";
 import type { Status } from "./generated/Status";
 import { initialState, reduce } from "./state";
-import { type About, type TauriBackend } from "./TauriBackend";
+import { type About, splitTransferId, type TauriBackend } from "./TauriBackend";
 
 /**
  * The T1.4 preview: the file list and a transfers panel from @discvault/ui,
@@ -84,6 +85,10 @@ export function App({ backend }: { backend: TauriBackend }) {
   const items = useMemo(() => state.files.map(toItem), [state.files]);
   const ready = engine?.gate.kind === "ready";
 
+  const retry = (id: string) => {
+    backend.retry(id).catch((err: unknown) => dispatch({ type: "problem", message: String(err) }));
+  };
+
   const cancel = (id: string) => {
     dispatch({ type: "cancel", id });
     backend.cancel(id).catch((err: unknown) => dispatch({ type: "problem", message: String(err) }));
@@ -137,7 +142,14 @@ export function App({ backend }: { backend: TauriBackend }) {
         ) : null}
         <ul className="app__list">
           {state.transfers.map((t) => (
-            <TransferItem key={t.id} row={t} cancelling={state.cancelling.includes(t.id)} onCancel={() => cancel(t.id)} />
+            <TransferItem
+              key={t.id}
+              row={t}
+              speed={speedOf(engine?.transfers, t.id)}
+              cancelling={state.cancelling.includes(t.id)}
+              onCancel={() => cancel(t.id)}
+              onRetry={() => retry(t.id)}
+            />
           ))}
           {state.finished.map((f) => (
             <li key={`done-${f.id}`} className="xfer is-done" data-testid="finished" data-name={f.name}>
@@ -147,6 +159,11 @@ export function App({ backend }: { backend: TauriBackend }) {
             </li>
           ))}
         </ul>
+        {state.finished.length > 0 ? (
+          <Button variant="quiet" size="s" onClick={() => dispatch({ type: "clearFinished" })}>
+            Clear finished
+          </Button>
+        ) : null}
         {state.lastDrop ? (
           <div className="app__drop" data-testid="last-drop">
             <h3 className="app__h3">Last drop</h3>
@@ -175,13 +192,32 @@ export function App({ backend }: { backend: TauriBackend }) {
   );
 }
 
-function TransferItem({ row, cancelling, onCancel }: { row: Transfer; cancelling: boolean; onCancel: () => void }) {
+/** The engine's speed for a running transfer (the drive Transfer has none). */
+function speedOf(rows: AccountTransfer[] | undefined, id: string): number {
+  const { account, row } = splitTransferId(id);
+  const st = rows?.find((r) => r.id === row && (account === null || r.account === account))?.state;
+  return st?.kind === "running" ? st.bytesPerSec : 0;
+}
+
+function TransferItem({
+  row,
+  speed,
+  cancelling,
+  onCancel,
+  onRetry,
+}: {
+  row: Transfer;
+  speed: number;
+  cancelling: boolean;
+  onCancel: () => void;
+  onRetry: () => void;
+}) {
   const done = row.bytesDone;
   const label =
     cancelling ? "Cancelling…"
     : row.status === "failed" ? (row.error ?? "Failed")
     : row.status === "queued" ? "Waiting"
-    : `${formatSize(done)} of ${formatSize(row.size)}`;
+    : `${formatSize(done)} of ${formatSize(row.size)}${speed > 0 ? ` · ${formatSize(speed)}/s` : ""}`;
   return (
     <li
       className="xfer"
@@ -196,7 +232,12 @@ function TransferItem({ row, cancelling, onCancel }: { row: Transfer; cancelling
       <span className="xfer__name" title={row.name}>
         {row.name}
       </span>
-      <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
+      <span className="xfer__actions">
+        {row.status === "failed" ? (
+          <IconButton icon="retry" label={`Retry ${row.name}`} size="s" onClick={onRetry} disabled={cancelling} />
+        ) : null}
+        <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
+      </span>
       <ProgressBar
         className="xfer__bar"
         label={`${row.name} ${row.direction === "up" ? "upload" : "download"}`}

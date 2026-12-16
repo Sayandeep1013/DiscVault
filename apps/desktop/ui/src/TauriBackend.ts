@@ -658,11 +658,15 @@ export class TauriBackend implements DriveBackend {
     return call("cancel", { id: row, account });
   }
 
-  /** A folder batch starts again (what's there is skipped). Single transfers: with #68. */
+  /** A folder batch starts again (what's there is skipped); a single transfer, by its account. */
   async retry(transferId: string): Promise<void> {
     const req = this.folderRequests.get(transferId);
-    if (!req) return notYet("Retry");
-    await this.startFolder(req);
+    if (req) {
+      await this.startFolder(req);
+      return;
+    }
+    const { account, row } = splitTransferId(transferId);
+    await call("retry", { id: row, account });
   }
 
   /* --------------------------------------------------------------- push */

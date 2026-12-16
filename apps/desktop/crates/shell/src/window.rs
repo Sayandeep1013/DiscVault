@@ -107,12 +107,12 @@ pub fn on_event(window: &tauri::Window, event: &WindowEvent) {
     match event {
         WindowEvent::CloseRequested { api, .. } if window.label() == MAIN => {
             let quits = store::load_settings(&store::data_dir()).is_some_and(|s| s.prefs.close_quits);
-            if quits {
-                window.app_handle().exit(0);
-                return;
-            }
             api.prevent_close();
-            hide(window.app_handle());
+            if quits {
+                crate::tray::quit(window.app_handle());
+            } else {
+                hide(window.app_handle());
+            }
         }
         // Minimized, WebView2 doesn't know either: tell it, as when hidden.
         WindowEvent::Resized(_) if window.label() == MAIN => {
