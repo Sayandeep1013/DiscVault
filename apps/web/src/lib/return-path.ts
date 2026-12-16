@@ -5,11 +5,14 @@ import { INVITE_CODE } from "./invite-code";
 /** Longest return path kept (a deep folder path fits; anything longer is dropped). */
 export const RETURN_PATH_MAX = 512;
 
+/** Settings sections a sign-in may come back to (the ids in packages/screens settings/registry.ts). */
+const SETTINGS_SECTIONS = new Set(["accounts", "drives", "appearance", "transfers", "startup", "updates", "keys", "about"]);
+
 /** Pages a sign-in may come back to, by their first segment, and how many segments follow it. */
 const PAGES = new Map<string, (rest: string[]) => boolean>([
   ["drive", () => true],
   ["join", (rest) => rest.length === 1 && INVITE_CODE.test(rest[0] ?? "")],
-  ["settings", (rest) => rest.length === 0],
+  ["settings", (rest) => rest.length === 0 || (rest.length === 1 && SETTINGS_SECTIONS.has(rest[0] ?? ""))],
   ["setup", (rest) => rest.length === 0],
   ["help", (rest) => rest.length === 0],
   ["codes", (rest) => rest.length === 0],
@@ -45,7 +48,7 @@ function segmentOk(seg: string): boolean {
 /**
  * Where a web sign-in may send someone back to: a page of this site, as a relative path, or null.
  *
- * Kept: "/", "/drive/<anything>" (with "?file=<id>" at most), "/join/<invite code>", "/settings",
+ * Kept: "/", "/drive/<anything>" (with "?file=<id>" at most), "/join/<invite code>", "/settings" (or "/settings/<section>"),
  * "/setup", "/help" and "/codes". Refused: anything over RETURN_PATH_MAX characters; anything not
  * starting with exactly one "/"; "\", "@", whitespace, control characters, "#"; empty, "." and ".."
  * segments (also when percent-encoded, once or twice); any other query; and every other page

@@ -534,6 +534,22 @@ describe("Download a folder on the website", () => {
     return screen.findByRole("dialog", { name: "Download “Session 1”" });
   }
 
+  it("counts one file and one folder in the singular", async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend({ now: FIXTURE_NOW, capabilities: { folderDownload: false } });
+    await backend.trash([2, 3, 4, 5, 6, 7, 8].map((a) => ({ kind: "file" as const, id: `vv_b1s1a${a}` })));
+    await backend.move([{ kind: "folder", id: "fo_b2s1" }], { driveId: V, folderId: "fo_b1s1" });
+    await backend.trash([1, 2, 3, 4, 5, 6, 7, 8].map((a) => ({ kind: "file" as const, id: `vv_b2s1a${a}` })));
+    (window as W).showDirectoryPicker = vi.fn();
+    renderDrive({ route: book1, backend });
+    const dlg = await openFromMenu(user);
+    expect(await within(dlg).findByText(/with the folder inside/)).toBeInTheDocument();
+    expect(within(dlg).getByText("file")).toBeInTheDocument();
+    expect(within(dlg).getByText("folder inside")).toBeInTheDocument();
+    expect(within(dlg).queryByText("files")).toBeNull();
+    expect(within(dlg).queryByText(/all 1 folder/)).toBeNull();
+  });
+
   it("asks for a folder, then saves the tree there file by file", async () => {
     const user = userEvent.setup();
     const disk = new MemDir();
