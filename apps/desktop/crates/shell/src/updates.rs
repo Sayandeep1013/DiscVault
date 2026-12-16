@@ -11,7 +11,7 @@ use std::{
 use discvault_engine::{
     platform,
     store::{self, Settings},
-    worker::{Cmd, Commands},
+    worker::Cmd,
 };
 use serde::Serialize;
 
@@ -24,7 +24,7 @@ fn now_secs() -> u64 {
 
 /// Checks for a newer DiscVault if the last check was a day ago or more, and
 /// notes the time in `settings.json` (the same field 0.1.x used).
-pub fn check_if_due(dir: &Path, settings: Option<Settings>, commands: &Commands) {
+pub fn check_if_due(dir: &Path, settings: Option<Settings>, send: impl FnOnce(Cmd)) {
     let mut settings = settings.unwrap_or_default();
     let now = now_secs();
     if now.saturating_sub(settings.last_update_check) < UPDATE_EVERY_SECS {
@@ -34,7 +34,7 @@ pub fn check_if_due(dir: &Path, settings: Option<Settings>, commands: &Commands)
     if let Err(e) = store::save_settings(dir, &settings) {
         tracing::warn!("couldn't note the update check: {e}");
     }
-    commands.send(Cmd::CheckForUpdates { asked: false });
+    send(Cmd::CheckForUpdates { asked: false });
 }
 
 /// What an installed copy would load, for CI's `migration` job: after 0.1.4

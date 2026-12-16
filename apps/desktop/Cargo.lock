@@ -1279,11 +1279,14 @@ name = "discvault-shell"
 version = "0.1.4"
 dependencies = [
  "discvault-engine",
+ "rfd",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
  "tracing",
+ "vault-core",
  "velopack",
  "webview2-com",
  "windows-core",

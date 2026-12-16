@@ -42,6 +42,8 @@ serde_json.workspace = true
 tracing.workspace = true
 # Setup and update hooks, first thing in main (ARCHITECTURE §4.2)
 velopack = "1.2"
+# Settings' folder picker (Windows' own dialog); the same crate the egui app uses
+rfd = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 # The "needs WebView2" message box
@@ -50,3 +52,8 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 # there is one copy; Tauri has no setting for it (ARCHITECTURE §10).
 webview2-com = "0.39"
 windows-core = "0.62"
+
+[dev-dependencies]
+# The commands' tests run the accounts engine against a server that isn't there.
+vault-core = { path = "../vault-core" }
+tempfile.workspace = true

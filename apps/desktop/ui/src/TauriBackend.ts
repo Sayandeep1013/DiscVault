@@ -1,6 +1,9 @@
 import {
   type Account,
+  type AccountCatalogue,
   type ActionResult,
+  type AllAccountsListing,
+  type AppSettings,
   type Capabilities,
   type ConnectionState,
   type Drive,
@@ -14,24 +17,35 @@ import {
   type FolderRef,
   type Invite,
   type InvitePreview,
+  type ItemRef,
   type Listing,
   type Member,
+  mergeAccounts,
   type NativeDrop,
   type NewInvite,
   PIECE_SIZE,
   type Place,
   type SearchHit,
   type SearchQuery,
+  type SignedInAccount,
   type Transfer,
+  type UpdateStatus,
   type UploadItem,
   type UploadPlan,
   type UploadSource,
+  type UserId,
 } from "@discvault/drive";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { AccountBatch } from "./generated/AccountBatch";
+import type { AccountRow } from "./generated/AccountRow";
+import type { AccountTag } from "./generated/AccountTag";
+import type { AccountTransfer } from "./generated/AccountTransfer";
+import type { AppUpdate } from "./generated/AppUpdate";
 import type { CmdError } from "./generated/CmdError";
 import type { DriveEvent as EngineEvent } from "./generated/DriveEvent";
 import type { FileRow } from "./generated/FileRow";
+import type { ServerTile } from "./generated/ServerTile";
 import type { Snapshot } from "./generated/Snapshot";
 import type { TransferRow } from "./generated/TransferRow";
 
@@ -39,16 +53,24 @@ import type { TransferRow } from "./generated/TransferRow";
  * The desktop's DriveBackend (ARCHITECTURE §1.3, @discvault/drive): Tauri
  * commands into the Rust engine and one Channel for its events.
  *
- * T1.4 covers the slice: the account, drives and folders as the engine's
- * library shows them, folder listings, search by name, uploads by path,
- * cancel, transfer and change events, and Explorer drops. The rest of the
- * interface (folders and moves on the server, Trash, Starred, sharing,
- * downloads) answers "not in the desktop app yet" until T2 and T3 give the
- * engine those commands.
+ * Covered: the account, drives and folders as the engine's library shows
+ * them, folder listings, search by name, uploads by path, cancel, transfer and
+ * change events, Explorer drops; several accounts at once (T4: the switcher,
+ * Add account, sign out of one, All accounts); the app's settings and updates
+ * (T5); whole folders up and down (T3). The rest of the interface (folders and
+ * moves on the server, Trash, Starred, sharing, single-file downloads)
+ * answers "not in the desktop app yet" until the engine has those commands.
+ *
+ * Every signed-in account runs at once in the engine. The gate, library and
+ * drives are the active account's; transfers are every account's, and a
+ * transfer's id here carries its account (`<account>|<row>`), so Cancel and
+ * Retry reach the account that has it even after a switch: two accounts can
+ * both have `down:<fileId>`, and the engine won't guess.
  *
  * Desktop extras outside the interface: start(), signIn(), onSnapshot() for the
- * sign-in gate and status line, and fromPaths() (the screens' Pickers.fromPaths,
- * which they require next to onNativeDrop) for walking Explorer drops.
+ * sign-in gate and status line, fromPaths() (the screens' Pickers.fromPaths,
+ * which they require next to onNativeDrop) for walking Explorer drops, and
+ * uploadFolders() / downloadFolder() for whole folders.
  */
 
 /**
@@ -96,6 +118,78 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 }
 
+/** Between a transfer's account and its engine row id, in the ids the screens get. */
+const SEP = "|";
+
+/** The screens' id for an engine row (`up:…`, `down:…`) or folder batch (`batch:…`) of an account. */
+export function transferId(account: string, row: string): string {
+  return `${account}${SEP}${row}`;
+}
+
+/** Back to the account and the engine's id; an id without an account (older rows) is the active account's. */
+export function splitTransferId(id: string): { account: string | null; row: string } {
+  const i = id.indexOf(SEP);
+  return i < 0 ? { account: null, row: id } : { account: id.slice(0, i), row: id.slice(i + 1) };
+}
+
+/** An engine update as the screens' UpdateStatus. `upToDate`: a check was asked for and found nothing newer. */
+export function updateStatusOf(u: AppUpdate, version: string, upToDate: boolean): UpdateStatus {
+  switch (u.kind) {
+    case "idle":
+      return { version, state: upToDate ? "up-to-date" : "idle" };
+    case "checking":
+      return { version, state: "checking" };
+    case "downloading":
+      return { version, state: "downloading", progress: Math.max(0, Math.min(1, u.value / 100)) };
+    case "ready":
+      return { version, state: "ready", latest: u.value };
+    case "restarting":
+      return { version, state: "ready" };
+  }
+}
+
+/** An account row as the screens' SignedInAccount (what the engine doesn't know about it is left plain). */
+function signedInOf(r: AccountRow, extra: { hasVault: boolean; hasDrives: boolean }): SignedInAccount {
+  return { id: r.id, name: r.name, avatarUrl: r.avatar, uploadLimitBytes: null, active: r.active, ...extra };
+}
+
+function accountOf(t: AccountTag): Account {
+  return { id: t.id, name: t.name, avatarUrl: t.avatar, hasVault: true, hasDrives: true, uploadLimitBytes: null };
+}
+
+/** One account's drive tiles as Drives, with counts from its files. */
+function drivesOf(servers: ServerTile[], files: FileRow[]): Drive[] {
+  const tiles = servers.length
+    ? servers
+    : [{ id: OWN_DRIVE, name: "Your files", owner: true, canUpload: true, members: 1, implicit: true }];
+  return tiles.map((t): Drive => {
+    const inIt = files.filter((f) => f.server === t.id || (t.implicit && f.server === ""));
+    return {
+      id: t.id,
+      name: t.name,
+      role: t.owner ? "owner" : "member",
+      canUpload: t.canUpload,
+      uploadLimitBytes: null,
+      memberCount: t.members,
+      fileCount: inIt.length,
+      totalBytes: inIt.reduce((n, f) => n + f.size, 0),
+      guildId: null,
+    };
+  });
+}
+
+/** What `account_catalogues` gives: one account's drives and files as last read. */
+interface EngineCatalogue {
+  account: AccountRow;
+  drives: ServerTile[];
+  files: FileRow[];
+}
+
+/** A whole-folder upload or download, to start again for Retry. */
+type FolderRequest =
+  | { kind: "up"; account: string | null; drive: DriveId; folder: string; paths: string[] }
+  | { kind: "down"; account: string | null; drive: DriveId; folder: string; dest: string | null };
+
 /** Bytes done so far, whatever the state. */
 export function doneBytes(t: TransferRow): number {
   const st = t.state;
@@ -125,8 +219,8 @@ export class TauriBackend implements DriveBackend {
   readonly capabilities: Capabilities = {
     localPaths: true,
     background: true,
-    multiAccount: false,
-    folderDownload: false,
+    multiAccount: true,
+    folderDownload: true,
     updates: true,
   };
 
@@ -143,6 +237,17 @@ export class TauriBackend implements DriveBackend {
   private cancelled = new Set<string>();
   private dropHandlers = new Set<(e: NativeDrop) => void>();
   private dropListening: Promise<() => void> | null = null;
+  /** Every engine event as it came (addAccount and switchAccount wait on them). */
+  private rawListeners = new Set<(e: EngineEvent) => void>();
+  /** Folder batches by their screens' id, to start again for Retry. */
+  private folderRequests = new Map<string, FolderRequest>();
+  /** Batches whose end was already sent (a batch stays in the snapshot when over). */
+  private batchesEnded = new Set<string>();
+  private aboutP: Promise<About> | null = null;
+  /** Check now was pressed, and nothing newer has turned up since. */
+  private checkAsked = false;
+  /** The installed version, once `about` has answered ("" before). */
+  private version = "";
 
   constructor() {
     this.firstSnapshot = new Promise((resolve) => {
@@ -165,17 +270,16 @@ export class TauriBackend implements DriveBackend {
 
   /** Version and edition, for the header and the sign-in texts. */
   about(): Promise<About> {
-    return call("about");
+    this.aboutP ??= call<About>("about").then((a) => {
+      this.version = a.version;
+      return a;
+    });
+    return this.aboutP;
   }
 
   /** Choose the vault channel in the browser (first run, before the library). */
   pickChannel(): Promise<void> {
     return call("pick_channel");
-  }
-
-  /** Look for a newer DiscVault now; progress comes in the snapshot's `update`. */
-  checkForUpdates(): Promise<void> {
-    return call("check_for_updates");
   }
 
   /** Install the downloaded update: the app quits and starts again. */
@@ -240,10 +344,11 @@ export class TauriBackend implements DriveBackend {
   async me(): Promise<Account | null> {
     const s = await this.ready();
     if (!s.account) return null;
+    const row = s.accounts.find((r) => r.active);
     return {
-      id: s.account.username,
-      name: s.account.username,
-      avatarUrl: null,
+      id: row?.id ?? s.account.username,
+      name: row?.name ?? s.account.username,
+      avatarUrl: row?.avatar ?? null,
       hasVault: s.account.vault !== null,
       hasDrives: s.servers.length > 0,
       uploadLimitBytes: null,
@@ -258,31 +363,131 @@ export class TauriBackend implements DriveBackend {
     return null;
   }
 
-  signOut(): Promise<void> {
-    return notYet("Signing out");
+  /** Every account on this PC signs out (signOutAccount ends one). */
+  async signOut(): Promise<void> {
+    const rows = await call<AccountRow[]>("accounts");
+    for (const r of rows) await call("sign_out_account", { account: r.id });
+  }
+
+  /* ----------------------------------------------------------- accounts */
+
+  /** The accounts on this PC in sign-in order, the active one marked. */
+  async accounts(): Promise<SignedInAccount[]> {
+    const [rows, cats, s] = await Promise.all([
+      call<AccountRow[]>("accounts"),
+      call<EngineCatalogue[]>("account_catalogues"),
+      this.ready(),
+    ]);
+    return rows.map((r) => {
+      const cat = cats.find((c) => c.account.id === r.id);
+      const hasVault = r.active && s.account ? s.account.vault !== null : (cat?.drives.some((d) => d.canUpload) ?? false);
+      return signedInOf(r, { hasVault, hasDrives: (cat?.drives.length ?? 0) > 0 });
+    });
+  }
+
+  /**
+   * Discord sign-in in the browser for one more account; it becomes the active one. null: cancelled
+   * (cancelAddAccount, or the browser closed). The engine says "adding: idle" just before
+   * "accountAdded", so idle is only taken for a cancel when nothing follows it.
+   */
+  addAccount(): Promise<Account | null> {
+    return new Promise((resolve, reject) => {
+      let idle: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        off();
+        if (idle !== undefined) clearTimeout(idle);
+      };
+      const off = this.onRaw((e) => {
+        if (e.event === "accountAdded") {
+          done();
+          resolve(accountOf(e.data));
+        } else if (e.event === "adding" && e.data.kind === "failed") {
+          done();
+          reject(new DriveError(e.data.message, 400));
+        } else if (e.event === "adding" && e.data.kind === "idle" && idle === undefined) {
+          idle = setTimeout(() => {
+            off();
+            resolve(null);
+          }, 500);
+        }
+      });
+      call("add_account").catch((err: unknown) => {
+        done();
+        reject(err);
+      });
+    });
+  }
+
+  /** Stops waiting for the browser: addAccount resolves null. */
+  cancelAddAccount(): Promise<void> {
+    return call("cancel_add_account");
+  }
+
+  /** Shows another account; resolves once the engine says it's the active one. Emits { type: "account" }. */
+  switchAccount(id: UserId): Promise<void> {
+    return this.untilAccounts(
+      (rows) => rows.some((r) => r.id === id && r.active),
+      () => call("switch_account", { account: id }),
+    );
+  }
+
+  /** Signs one account out of this PC; the others stay. Emits { type: "account" } if it was the active one. */
+  signOutAccount(id: UserId): Promise<void> {
+    return this.untilAccounts(
+      (rows) => !rows.some((r) => r.id === id),
+      () => call("sign_out_account", { account: id }),
+    );
+  }
+
+  /** Every account's drives together (Recent and Starred come with the engine's v2 catalogue). */
+  async allAccounts(): Promise<AllAccountsListing> {
+    const [cats, s] = await Promise.all([call<EngineCatalogue[]>("account_catalogues"), this.ready()]);
+    const parts: AccountCatalogue[] = cats.map((c) => {
+      const drives = drivesOf(c.drives, c.files);
+      const hasVault = c.account.active && s.account ? s.account.vault !== null : c.drives.some((d) => d.canUpload);
+      return { account: signedInOf(c.account, { hasVault, hasDrives: drives.length > 0 }), drives, recent: [], starred: [] };
+    });
+    return mergeAccounts(parts);
+  }
+
+  /* ----------------------------------------------------------- settings */
+
+  /** Only the keys the engine has: the download folder and closing to the tray. */
+  settings(): Promise<AppSettings> {
+    return call<AppSettings>("settings");
+  }
+
+  setSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    return call<AppSettings>("set_settings", { patch });
+  }
+
+  /** Windows' folder picker. null: cancelled. */
+  pickDownloadFolder(): Promise<string | null> {
+    return call<string | null>("pick_download_folder");
+  }
+
+  async updates(): Promise<UpdateStatus> {
+    const [about, s] = await Promise.all([this.about(), this.ready()]);
+    return updateStatusOf(s.update, about.version, this.checkAsked);
+  }
+
+  /** Looks now; progress arrives as "update" events. */
+  async checkForUpdates(): Promise<UpdateStatus> {
+    await call("check_for_updates");
+    this.checkAsked = true;
+    const now = await this.updates();
+    return now.state === "idle" || now.state === "up-to-date" ? { ...now, state: "checking" } : now;
+  }
+
+  installUpdate(): Promise<void> {
+    return call("restart_to_update");
   }
 
   /* ---------------------------------------------------------- catalogue */
 
   async drives(): Promise<Drive[]> {
     const s = await this.ready();
-    const tiles = s.servers.length
-      ? s.servers
-      : [{ id: OWN_DRIVE, name: "Your files", owner: true, canUpload: true, members: 1, implicit: true }];
-    return tiles.map((t): Drive => {
-      const files = s.files.filter((f) => f.server === t.id || (t.implicit && f.server === ""));
-      return {
-        id: t.id,
-        name: t.name,
-        role: t.owner ? "owner" : "member",
-        canUpload: t.canUpload,
-        uploadLimitBytes: null,
-        memberCount: t.members,
-        fileCount: files.length,
-        totalBytes: files.reduce((n, f) => n + f.size, 0),
-        guildId: null,
-      };
-    });
+    return drivesOf(s.servers, s.files);
   }
 
   /** The engine knows folders as paths on files, so these are the paths in use. */
@@ -398,24 +603,66 @@ export class TauriBackend implements DriveBackend {
       const folder = [base, item.folder].filter(Boolean).join("/");
       groups.set(folder, [...(groups.get(folder) ?? []), item.source.path]);
     }
+    const account = this.activeId();
     for (const [folder, paths] of groups) {
       // the implicit drive: the engine's newest vault, at the top (as 0.1.x)
-      await call("upload", to.driveId === OWN_DRIVE && folder === "" ? { paths } : { paths, server: to.driveId, folder });
+      await call("upload", to.driveId === OWN_DRIVE && folder === "" ? { paths, account } : { paths, server: to.driveId, folder, account });
     }
     return `batch-${Date.now()}`;
   }
 
-  download(): Promise<void> {
-    return notYet("Downloading");
+  /**
+   * Whole local folders (and loose files) into a drive's folder, keeping every folder: the engine's
+   * folder upload (files already there are skipped, a stopped one carries on). Returns the transfer id.
+   */
+  uploadFolders(to: FolderRef, paths: string[]): Promise<string> {
+    return this.startFolder({ kind: "up", account: this.activeId(), drive: to.driveId, folder: this.pathOf(to), paths });
+  }
+
+  /** A drive's folder (or the whole drive) as the same tree, in `dest` or else the download folder. */
+  downloadFolder(at: FolderRef, dest: string | null = null): Promise<string> {
+    return this.startFolder({ kind: "down", account: this.activeId(), drive: at.driveId, folder: this.pathOf(at), dest });
+  }
+
+  /**
+   * An Explorer drop: folders go up whole into the first drive (the engine's folder upload);
+   * loose files as before, into the newest vault at the top. Returns the transfer ids.
+   */
+  async uploadDropped(paths: string[]): Promise<string[]> {
+    const walked = await this.fromPaths(paths);
+    const drive = (await this.drives()).find((d) => d.id !== OWN_DRIVE && d.canUpload);
+    if (walked.hasFolders && drive) return [await this.uploadFolders({ driveId: drive.id, folderId: null }, paths)];
+    const items: UploadItem[] = paths.map((path) => ({
+      name: path.split(/[\\/]/).pop() ?? path,
+      size: 0,
+      folder: "",
+      source: { kind: "path", path },
+    }));
+    return [await this.upload({ driveId: OWN_DRIVE, folderId: null }, items)];
+  }
+
+  /** Folders download whole, as trees in the download folder. Single files: not yet. */
+  async download(items: ItemRef[]): Promise<void> {
+    const files = items.filter((i) => i.kind === "file");
+    if (files.length > 0) return notYet("Downloading files");
+    for (const it of items) {
+      const driveId = it.id.slice(0, it.id.indexOf("/"));
+      await this.downloadFolder({ driveId, folderId: it.id });
+    }
   }
 
   cancel(transferId: string): Promise<void> {
     this.cancelled.add(transferId);
-    return call("cancel", { id: transferId });
+    const { account, row } = splitTransferId(transferId);
+    if (row.startsWith("batch:")) return call("folder_cancel", { account, id: row.slice("batch:".length) });
+    return call("cancel", { id: row, account });
   }
 
-  retry(): Promise<void> {
-    return notYet("Retry");
+  /** A folder batch starts again (what's there is skipped). Single transfers: with #68. */
+  async retry(transferId: string): Promise<void> {
+    const req = this.folderRequests.get(transferId);
+    if (!req) return notYet("Retry");
+    await this.startFolder(req);
   }
 
   /* --------------------------------------------------------------- push */
@@ -435,6 +682,61 @@ export class TauriBackend implements DriveBackend {
   }
 
   /* ------------------------------------------------------------ inside */
+
+  /** The account shown now, as the engine last said. */
+  private activeId(): string | null {
+    return this.snapshot?.accounts.find((r) => r.active)?.id ?? null;
+  }
+
+  /** A folder's path in its drive ("" for the top). */
+  private pathOf(at: FolderRef): string {
+    return at.folderId === null ? "" : at.folderId.slice(at.driveId.length + 1);
+  }
+
+  private async startFolder(req: FolderRequest): Promise<string> {
+    const id =
+      req.kind === "up"
+        ? await call<string>("folder_upload", { account: req.account, drive: req.drive, folder: req.folder, paths: req.paths })
+        : await call<string>("folder_download", { account: req.account, drive: req.drive, folder: req.folder, dest: req.dest });
+    const key = transferId(req.account ?? this.activeId() ?? "", `batch:${id}`);
+    this.folderRequests.set(key, req);
+    return key;
+  }
+
+  /** Every engine event as it comes, before the snapshot takes it in. */
+  private onRaw(listener: (e: EngineEvent) => void): () => void {
+    this.rawListeners.add(listener);
+    this.open();
+    return () => {
+      this.rawListeners.delete(listener);
+    };
+  }
+
+  /** Runs `act`, then waits (up to 10 s) for an accounts list that passes `done`. */
+  private untilAccounts(done: (rows: AccountRow[]) => boolean, act: () => Promise<unknown>): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        off();
+        reject(new DriveError("DiscVault didn't answer about the accounts.", 504));
+      }, 10_000);
+      const off = this.onRaw((e) => {
+        if (e.event === "accounts" && done(e.data)) {
+          clearTimeout(timer);
+          off();
+          resolve();
+        } else if (e.event === "status" && e.data.kind === "problem") {
+          clearTimeout(timer);
+          off();
+          reject(new DriveError(e.data.text, 400));
+        }
+      });
+      act().catch((err: unknown) => {
+        clearTimeout(timer);
+        off();
+        reject(err);
+      });
+    });
+  }
 
   private ready(): Promise<Snapshot> {
     this.open();
@@ -480,9 +782,11 @@ export class TauriBackend implements DriveBackend {
   private onEngine(e: EngineEvent): void {
     if (this.received.length < 10_000) this.received.push(`${performance.now().toFixed(0)} ${e.event}`);
     this.checkIdleLater();
+    for (const l of this.rawListeners) l(e);
     const before = this.snapshot;
     const s: Snapshot = before ? { ...before } : emptySnapshot();
     const out: DriveEvent[] = [];
+    const sameRow = (t: AccountTransfer, account: string, id: string) => t.account === account && t.id === id;
     switch (e.event) {
       case "snapshot":
         Object.assign(s, e.data);
@@ -490,6 +794,7 @@ export class TauriBackend implements DriveBackend {
           const tr = this.transferOf(t, null);
           if (tr) out.push({ type: "transfer", transfer: tr });
         }
+        for (const b of e.data.batches) out.push(...this.batchEvents(b));
         out.push({ type: "changed" });
         break;
       case "gate":
@@ -510,27 +815,60 @@ export class TauriBackend implements DriveBackend {
       case "status":
         s.status = e.data;
         break;
-      case "update":
+      case "update": {
         s.update = e.data;
+        if (e.data.kind !== "idle" && e.data.kind !== "checking") this.checkAsked = false;
+        out.push({ type: "update", status: updateStatusOf(e.data, this.version, this.checkAsked) });
         break;
+      }
       case "transfer": {
-        const i = s.transfers.findIndex((t) => t.id === e.data.id);
-        s.transfers = i < 0 ? [...s.transfers, e.data] : s.transfers.map((t, j) => (j === i ? e.data : t));
-        const tr = this.transferOf(e.data, null);
+        const t = e.data;
+        const i = s.transfers.findIndex((r) => sameRow(r, t.account, t.id));
+        s.transfers = i < 0 ? [...s.transfers, t] : s.transfers.map((r, j) => (j === i ? t : r));
+        const tr = this.transferOf(t, null);
         if (tr) out.push({ type: "transfer", transfer: tr });
         break;
       }
       case "transferGone": {
-        const last = s.transfers.find((t) => t.id === e.data);
-        s.transfers = s.transfers.filter((t) => t.id !== e.data);
+        const { account, id } = e.data;
+        const last = s.transfers.find((t) => sameRow(t, account, id));
+        s.transfers = s.transfers.filter((t) => !sameRow(t, account, id));
         if (last) {
-          const cancelled = this.cancelled.delete(e.data);
+          const cancelled = this.cancelled.delete(transferId(account, id));
           const ended = cancelled ? "cancelled" : last.state.kind === "running" ? "done" : null;
           const tr = ended ? this.transferOf(last, ended) : null;
           if (tr) out.push({ type: "transfer", transfer: tr });
         }
         break;
       }
+      case "accounts": {
+        const was = before?.accounts.find((r) => r.active)?.id ?? null;
+        s.accounts = e.data;
+        const now = e.data.find((r) => r.active)?.id ?? null;
+        if (before && was !== now) out.push({ type: "account", accountId: now }, { type: "changed" });
+        break;
+      }
+      case "accountConfirmed": {
+        const { from, to } = e.data;
+        s.transfers = s.transfers.map((t) => (t.account === from ? { ...t, account: to } : t));
+        s.batches = s.batches.map((b) => (b.account === from ? { ...b, account: to } : b));
+        s.accounts = s.accounts.map((r) => (r.id === from ? { ...r, id: to } : r));
+        break;
+      }
+      case "accountSignedOut":
+        s.transfers = s.transfers.filter((t) => t.account !== e.data);
+        s.batches = s.batches.filter((b) => b.account !== e.data);
+        break;
+      case "batch": {
+        const b = e.data;
+        const i = s.batches.findIndex((r) => r.account === b.account && r.id === b.id);
+        s.batches = i < 0 ? [...s.batches, b] : s.batches.map((r, j) => (j === i ? b : r));
+        out.push(...this.batchEvents(b));
+        break;
+      }
+      case "adding":
+      case "accountAdded":
+        break;
     }
     if (connectionOf(before) !== connectionOf(s)) out.push({ type: "connection", state: connectionOf(s) });
     this.snapshot = s;
@@ -539,12 +877,49 @@ export class TauriBackend implements DriveBackend {
     for (const ev of out) for (const l of this.listeners) l(ev);
   }
 
+  /** A folder batch as the screens' Transfer (files for pieces); its end goes out once. */
+  private batchEvents(b: AccountBatch): DriveEvent[] {
+    const id = transferId(b.account, `batch:${b.id}`);
+    const st = b.state;
+    const status: Transfer["status"] =
+      st.kind === "listing" || st.kind === "planning" ? "queued"
+      : st.kind === "running" ? "running"
+      : st.kind === "done" ? "done"
+      : st.kind === "cancelled" ? "cancelled"
+      : "failed";
+    const over = status === "done" || status === "cancelled" || status === "failed";
+    if (over) {
+      if (this.batchesEnded.has(id)) return [];
+      this.batchesEnded.add(id);
+    }
+    const files = b.filesDone + b.filesSkipped + b.filesFailed;
+    return [
+      {
+        type: "transfer",
+        transfer: {
+          id,
+          batchId: id,
+          direction: b.direction,
+          name: b.label,
+          driveId: b.drive,
+          folder: "",
+          size: b.bytesTotal,
+          bytesDone: status === "done" ? b.bytesTotal : b.bytesDone,
+          pieces: Math.max(1, b.filesTotal),
+          piecesDone: Math.min(Math.max(1, b.filesTotal), files),
+          status,
+          error: st.kind === "failed" ? st.message : st.kind === "stopped" ? "Stopped" : b.filesFailed > 0 ? `${b.filesFailed} files failed` : undefined,
+        },
+      },
+    ];
+  }
+
   /**
    * An engine row as the screens' Transfer. Removal rows (`del:…`: the pieces
    * of a cancelled upload or a deleted file leaving Discord) are clean-up,
    * not transfers, and aren't shown.
    */
-  private transferOf(t: TransferRow, ended: "done" | "cancelled" | null): Transfer | null {
+  private transferOf(t: AccountTransfer, ended: "done" | "cancelled" | null): Transfer | null {
     if (!t.id.startsWith("up:") && !t.id.startsWith("down:")) return null;
     const st = t.state;
     const status: Transfer["status"] =
@@ -555,9 +930,10 @@ export class TauriBackend implements DriveBackend {
       : "running");
     const done = ended === "done" ? t.size : doneBytes(t);
     const pieces = Math.max(1, Math.ceil(t.size / PIECE_SIZE));
+    const id = transferId(t.account, t.id);
     return {
-      id: t.id,
-      batchId: t.id,
+      id,
+      batchId: id,
       direction: t.direction,
       name: t.name,
       driveId: OWN_DRIVE,
@@ -623,6 +999,8 @@ function emptySnapshot(): Snapshot {
     status: { kind: "quiet" },
     servers: [],
     update: { kind: "idle" },
+    accounts: [],
+    batches: [],
   };
 }
 

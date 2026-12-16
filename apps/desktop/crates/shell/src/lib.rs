@@ -11,6 +11,7 @@
 mod bridge;
 mod commands;
 mod profile;
+mod settings;
 mod tray;
 mod updates;
 mod walk;
@@ -21,12 +22,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc, OnceLock},
 };
 
-use discvault_engine::{
-    model::AppUpdate,
-    platform, store,
-    wire::DriveEvent,
-    worker::{Commands, Worker},
-};
+use discvault_engine::{accounts::Engine, model::AppUpdate, platform, store, wire::DriveEvent};
 use tauri::RunEvent;
 
 /// Which exe this is.
@@ -52,14 +48,60 @@ pub(crate) fn app_name() -> &'static str {
     }
 }
 
+/// The accounts engine, shared by the commands and the bridge thread. Its
+/// event receiver isn't `Sync`, so it sits behind a lock; every call only
+/// hands work to the engine's runtime and returns.
+pub struct EngineCell(std::sync::Mutex<Engine>);
+
+impl EngineCell {
+    /// Takes the engine's events out for the bridge thread.
+    pub fn split(mut engine: Engine) -> (Self, std::sync::mpsc::Receiver<discvault_engine::accounts::Out>) {
+        let events = std::mem::replace(&mut engine.events, std::sync::mpsc::channel().1);
+        (Self(std::sync::Mutex::new(engine)), events)
+    }
+
+    fn get(&self) -> std::sync::MutexGuard<'_, Engine> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// To the active account (a transfer's buttons: to the one that has it).
+    pub fn send(&self, cmd: discvault_engine::worker::Cmd) {
+        self.get().send(cmd);
+    }
+
+    /// To one account, by id or name.
+    pub fn send_to(&self, account: &str, cmd: discvault_engine::worker::Cmd) {
+        self.get().send_to(account, cmd);
+    }
+
+    pub fn ask(&self, ask: discvault_engine::model::AccountAsk) {
+        self.get().ask(ask);
+    }
+
+    pub fn folders(&self, account: Option<&str>) -> Option<discvault_engine::folders::Folders> {
+        self.get().folders(account)
+    }
+
+    pub fn accounts(&self) -> Vec<discvault_engine::model::AccountRow> {
+        self.get().accounts()
+    }
+
+    pub fn handle(&self) -> tauri::async_runtime::TokioHandle {
+        self.get().handle()
+    }
+}
+
 /// What the commands reach.
 pub struct Shell {
-    pub commands: Commands,
+    /// Every signed-in account at once (`accounts::Engine`).
+    pub engine: Arc<EngineCell>,
     pub bridge: Arc<bridge::Bridge>,
     /// `start` was called (once per run, not once per window).
     pub started: AtomicBool,
     /// `events.log` in the data folder: what kept the app busy (bridge, `diag`).
     pub log: PathBuf,
+    /// The data folder (`settings.json`).
+    pub dir: PathBuf,
 }
 
 pub fn run(edition: Edition) {
@@ -96,25 +138,29 @@ pub fn run(edition: Edition) {
     let settings = store::load_settings(&dir);
     let pieces = settings.as_ref().map_or(2, |s| s.prefs.pieces_at_once);
     let keep_awake = settings.as_ref().is_some_and(|s| s.prefs.keep_awake);
-    // The worker wakes nobody: the bridge thread blocks on its events.
-    let worker = match Worker::start(Arc::new(|| {}), dir.clone(), pieces) {
-        Ok(w) => w,
+    // The engine wakes nobody: the bridge thread blocks on its events. It
+    // runs every signed-in account; the 0.1.x sign-in is the first, in place.
+    let engine = match Engine::start(Arc::new(|| {}), pieces) {
+        Ok(e) => e,
         Err(e) => {
             tracing::error!("couldn't start the engine: {e}");
             return;
         }
     };
+    let (engine, events) = EngineCell::split(engine);
+    let engine = Arc::new(engine);
     if edition == Edition::Release {
-        updates::check_if_due(&dir, settings, &worker.commands());
+        updates::check_if_due(&dir, settings, |cmd| engine.send(cmd));
     }
     // Tauri's async work runs on the engine's runtime instead of a second one.
-    // The bridge thread keeps the Worker, and so the runtime, alive.
-    tauri::async_runtime::set(worker.handle());
+    // The bridge thread keeps the engine, and so the runtime, alive.
+    tauri::async_runtime::set(engine.handle());
     let shell = Arc::new(Shell {
-        commands: worker.commands(),
+        engine: engine.clone(),
         bridge: Arc::new(bridge::Bridge::default()),
         started: AtomicBool::new(false),
         log: dir.join("events.log"),
+        dir: dir.clone(),
     });
 
     let app = tauri::Builder::default()
@@ -132,6 +178,18 @@ pub fn run(edition: Edition) {
             commands::check_for_updates,
             commands::restart_to_update,
             commands::walk_paths,
+            commands::accounts,
+            commands::add_account,
+            commands::cancel_add_account,
+            commands::switch_account,
+            commands::sign_out_account,
+            commands::account_catalogues,
+            commands::settings,
+            commands::set_settings,
+            commands::pick_download_folder,
+            commands::folder_upload,
+            commands::folder_download,
+            commands::folder_cancel,
         ])
         .on_window_event(window::on_event)
         .setup(move |app| {
@@ -140,32 +198,43 @@ pub fn run(edition: Edition) {
             let handle = app.handle().clone();
             let watch = shell.bridge.clone();
             let mut awake = false;
-            bridge::spawn(worker, shell.bridge.clone(), Some(shell.log.clone()), move |events| {
-                if events
-                    .iter()
-                    .any(|e| matches!(e, DriveEvent::Update(AppUpdate::Restarting)))
-                {
-                    // Velopack installs the update once this process ends
-                    handle.exit(0);
-                    return;
-                }
-                if !events
-                    .iter()
-                    .any(|e| matches!(e, DriveEvent::Transfer(_) | DriveEvent::TransferGone(_)))
-                {
-                    return;
-                }
-                let busy = watch.busy();
-                tray::transfers_changed(&handle, busy);
-                // Keep the PC awake while anything moves (as 0.1.x). It's a
-                // per-thread flag, and this runs on the bridge thread, which
-                // lives as long as the app.
-                let want = keep_awake && busy;
-                if want != awake {
-                    platform::keep_awake(want);
-                    awake = want;
-                }
-            });
+            bridge::spawn(
+                events,
+                engine,
+                shell.bridge.clone(),
+                Some(shell.log.clone()),
+                move |events| {
+                    if events
+                        .iter()
+                        .any(|e| matches!(e, DriveEvent::Update(AppUpdate::Restarting)))
+                    {
+                        // Velopack installs the update once this process ends
+                        handle.exit(0);
+                        return;
+                    }
+                    if !events.iter().any(|e| {
+                        matches!(
+                            e,
+                            DriveEvent::Transfer(_)
+                                | DriveEvent::TransferGone { .. }
+                                | DriveEvent::Batch(_)
+                                | DriveEvent::AccountSignedOut(_)
+                        )
+                    }) {
+                        return;
+                    }
+                    let busy = watch.busy();
+                    tray::transfers_changed(&handle, busy);
+                    // Keep the PC awake while anything moves (as 0.1.x). It's a
+                    // per-thread flag, and this runs on the bridge thread, which
+                    // lives as long as the app.
+                    let want = keep_awake && busy;
+                    if want != awake {
+                        platform::keep_awake(want);
+                        awake = want;
+                    }
+                },
+            );
             let _ = APP.set(app.handle().clone());
             Ok(())
         })

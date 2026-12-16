@@ -504,9 +504,14 @@ pub struct FolderUpload {
     pub paths: Vec<std::path::PathBuf>,
     /// The drive (DiscVault server id).
     pub drive: String,
-    /// The folder it goes into, by id; `None`: the drive's top level.
+    /// The folder it goes into, by id; wins over `folder`. With neither:
+    /// the drive's top level.
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// The folder it goes into, by path, e.g. `The Series/Book 1` (the
+    /// desktop app knows folders by their paths); `""`: the top level.
+    #[serde(default)]
+    pub folder: String,
     /// Leave out files already there with the same name and size (resuming a
     /// stopped or failed upload). On unless turned off.
     #[serde(default = "yes")]

@@ -1032,11 +1032,20 @@ impl Run {
                 .await;
         };
         // the server's path limit counts the drive folder it goes into
-        let base = match &req.parent_id {
-            None => String::new(),
-            Some(id) => match access.api.folders(&access.session, &server.id).await {
-                Ok(list) => match list.into_iter().find(|f| &f.id == id) {
-                    Some(f) => f.path,
+        // by id, or by path (the folder's id is looked up)
+        let by_path = match clean_folder(&req.folder) {
+            Ok(p) => p,
+            Err(e) => return self.give_up(e).await,
+        };
+        let (parent_id, base) = match (&req.parent_id, by_path.is_empty()) {
+            (None, true) => (None, String::new()),
+            (want, _) => match access.api.folders(&access.session, &server.id).await {
+                Ok(list) => match list.into_iter().find(|f| match want {
+                    Some(id) => &f.id == id,
+                    // the drive's own spelling, whatever the case asked for
+                    None => f.path.to_lowercase() == by_path.to_lowercase(),
+                }) {
+                    Some(f) => (Some(f.id), f.path),
                     None => return self.give_up(FOLDER_GONE).await,
                 },
                 Err(e) => return self.give_up(format!("Couldn't read the drive: {e}")).await,
@@ -1084,7 +1093,7 @@ impl Run {
             let empty: &[String] = if n == 0 { &walk.empty_folders } else { &[] };
             let planned = access
                 .api
-                .plan_upload(&access.session, &server.id, req.parent_id.as_deref(), part, empty)
+                .plan_upload(&access.session, &server.id, parent_id.as_deref(), part, empty)
                 .await;
             match planned {
                 Ok(p) => plan.extend(p.files),

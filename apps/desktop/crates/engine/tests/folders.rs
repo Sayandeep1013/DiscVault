@@ -529,6 +529,7 @@ impl Bench {
             paths: vec![top.to_owned()],
             drive: DRIVE.into(),
             parent_id: None,
+            folder: String::new(),
             skip_existing: true,
             files_at_once: Some(2),
         })
@@ -742,6 +743,7 @@ async fn a_drive_without_a_vault_channel_says_so() {
         paths: vec![top],
         drive: DRIVE.into(),
         parent_id: None,
+        folder: String::new(),
         skip_existing: true,
         files_at_once: None,
     });
@@ -1178,4 +1180,37 @@ async fn a_signed_out_download_stops_the_batch_once() {
             .all(|i| i.state == ItemState::Stopped || i.state == ItemState::Done),
         "{items:?}"
     );
+}
+
+/// The desktop app knows a drive's folders by their paths: an upload into
+/// one by path finds its id, and a path the drive doesn't have says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upload_into_a_folder_by_its_path() {
+    let b = bench(Duration::ZERO).await;
+    let top = series(&b.dir.path().join("src"));
+    let first = b.upload(&top);
+    assert_eq!(b.summary(&first).await.state, BatchState::Done);
+
+    let extra = b.dir.path().join("extra").join("Extra");
+    write(&extra.join("x.bin"), &bytes(10, 9));
+    let into = |folder: &str| {
+        b.folders.upload(FolderUpload {
+            paths: vec![extra.clone()],
+            drive: DRIVE.into(),
+            parent_id: None,
+            folder: folder.into(),
+            skip_existing: true,
+            files_at_once: None,
+        })
+    };
+    let found = into("The Series/Book 1");
+    let found = b.summary(&found).await;
+    assert_eq!(found.state, BatchState::Done, "{found:?}");
+    assert_eq!(found.files_done, 1);
+
+    let gone = into("No Such Folder");
+    match b.summary(&gone).await.state {
+        BatchState::Failed { message } => assert_eq!(message, "That folder isn't in the drive anymore."),
+        other => panic!("{other:?}"),
+    }
 }
