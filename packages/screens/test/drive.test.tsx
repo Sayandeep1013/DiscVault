@@ -275,6 +275,28 @@ describe("first run", () => {
     expect(screen.getAllByText(/Connect a channel/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Upload your first file/).length).toBeGreaterThan(0);
   });
+
+  it("signed out on a folder link: Sign in comes back to that folder", async () => {
+    const backend = new FakeBackend({ now: FIXTURE_NOW });
+    await backend.signOut();
+    const asked: string[] = [];
+    const signInFor = (href: string) => {
+      asked.push(href);
+      return `/api/auth/login?next=${encodeURIComponent(href)}`;
+    };
+    renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series", "Book 1"] }, links: { signIn: "/api/auth/login", signInFor } });
+    const link = await screen.findByRole("link", { name: "Sign in with Discord" });
+    const here = `/drive/${V}/The%20Series/Book%201`;
+    expect(asked[asked.length - 1]).toBe(here);
+    expect(link.getAttribute("href")).toBe(`/api/auth/login?next=${encodeURIComponent(here)}`);
+  });
+
+  it("signed out, with no page-aware link from the host: the plain sign-in", async () => {
+    const backend = new FakeBackend({ now: FIXTURE_NOW });
+    await backend.signOut();
+    renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] } });
+    expect((await screen.findByRole("link", { name: "Sign in with Discord" })).getAttribute("href")).toBe("/login");
+  });
 });
 
 describe("sharing", () => {

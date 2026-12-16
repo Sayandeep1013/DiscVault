@@ -1,6 +1,6 @@
 import { DRIVE_IDS, FakeBackend, type FakeBackendOptions, FIXTURE_NOW } from "@discvault/drive";
 import { render, screen, within } from "@testing-library/react";
-import { DriveApp, type DriveNav, type Route, type Scene, useMemoryNav } from "../src";
+import { DriveApp, type DriveNav, type HostLinks, type Route, type Scene, useMemoryNav } from "../src";
 import type { Pickers, UploadEntry } from "../src/lib/pick";
 
 export const V = DRIVE_IDS.vault;
@@ -11,13 +11,13 @@ export function noPickers(entries: UploadEntry[] = []): Pickers {
 }
 
 /** The whole drive on a FakeBackend, in memory; returns the backend and the live nav. */
-export function renderDrive(opts: { route?: Route; scene?: Scene; backend?: FakeBackend | FakeBackendOptions; pickers?: Pickers } = {}) {
+export function renderDrive(opts: { route?: Route; scene?: Scene; backend?: FakeBackend | FakeBackendOptions; pickers?: Pickers; links?: HostLinks } = {}) {
   const backend = opts.backend instanceof FakeBackend ? opts.backend : new FakeBackend({ now: FIXTURE_NOW, ...opts.backend });
   const navRef: { current: DriveNav | null } = { current: null };
   function Host() {
     const nav = useMemoryNav(opts.route ?? session1);
     navRef.current = nav;
-    return <DriveApp backend={backend} nav={nav} storage={null} theme="light" scene={opts.scene} pickers={opts.pickers ?? noPickers()} now={() => FIXTURE_NOW} />;
+    return <DriveApp backend={backend} nav={nav} storage={null} theme="light" scene={opts.scene} pickers={opts.pickers ?? noPickers()} links={opts.links} now={() => FIXTURE_NOW} />;
   }
   const result = render(<Host />);
   return { ...result, backend, nav: () => navRef.current as DriveNav };

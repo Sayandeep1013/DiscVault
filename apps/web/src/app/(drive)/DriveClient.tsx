@@ -3,7 +3,7 @@ import { WebBackend } from "@discvault/drive";
 import { DriveApp, type DriveNav, hrefOf, type Route, routeFromSegments, segmentsFromPathname } from "@discvault/screens";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { driveHrefFromHome, SITE_LINKS } from "@/site/links";
+import { driveHrefFromHome, loginHref, SITE_LINKS, signInHrefFor } from "@/site/links";
 
 // One backend for the life of the tab, so uploads and the transfer list survive moving between folders.
 let backend: WebBackend | null = null;
@@ -35,10 +35,13 @@ function useUrlNav(): DriveNav {
   );
 }
 
+/** The site's pages, and sign-in links that come back to the page on screen (the drive asks per route). */
+const DRIVE_LINKS = { ...SITE_LINKS, signInFor: signInHrefFor, signedOutFor: loginHref };
+
 function Drive() {
   const nav = useUrlNav();
   const be = useMemo(webBackend, []);
-  return <DriveApp backend={be} nav={nav} links={SITE_LINKS} />;
+  return <DriveApp backend={be} nav={nav} links={DRIVE_LINKS} />;
 }
 
 /**

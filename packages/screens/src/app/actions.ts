@@ -193,7 +193,7 @@ export function useActions() {
           });
           return false;
         }
-        const to = backend.signInUrl();
+        const to = ctx.links.signedOutFor ? ctx.links.signedOutFor(nav.href(nav.route)) : backend.signInUrl();
         if (to && typeof window !== "undefined") window.location.assign(to);
         return true;
       },

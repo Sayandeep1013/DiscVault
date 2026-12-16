@@ -70,9 +70,10 @@ export async function GET(req: NextRequest) {
 
     await upsertUser(discordUser.id, discordUser.username, discordUser.avatar);
 
-    // Back where sign-in started (an invite link), when it said so
+    // Back where sign-in started (an invite link, a folder, Settings...), when it
+    // said so. "/" is no particular page: a first sign-in still goes to setup.
     const next = safeReturnPath(req.cookies.get(RETURN_COOKIE)?.value);
-    if (next) return await webSignIn(discordUser.id, `${appUrl}${next}`);
+    if (next && next !== "/") return await webSignIn(discordUser.id, `${appUrl}${next}`);
 
     // Setup only when there is nowhere to keep files yet: no bot server, no
     // vault channel picked (the desktop app's or the website's "Pick the
