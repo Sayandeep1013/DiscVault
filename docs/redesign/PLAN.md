@@ -116,7 +116,7 @@ Each item is one PR with CI green, plus the live check named. The merge and rele
 - [ ] **T5** Settings page and search everything (Ctrl+K). Check: component tests; every setting can be found by a word in its label.
 
 ### Website on the shared UI
-- [ ] **W1** The website uses `packages/ui` screens: drive view, folders, trash, search, settings. Check: Playwright on the preview; live on discvault.onrender.com.
+- [x] **W1** The website uses `packages/ui` screens: drive view, folders, trash, search, settings. Check: Playwright on the preview; live on discvault.onrender.com. Done 16 Dec (#50, #52, #53): v2 is the whole website; the old web UI is deleted (owner: no outside users).
 
 ### Release
 - [ ] **V1** 0.2.0: release notes, user guide rewritten around the new screens with new screenshots.
