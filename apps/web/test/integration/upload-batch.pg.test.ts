@@ -124,6 +124,21 @@ describe.skipIf(!LOCAL)("folder uploads on a real Postgres", () => {
     expect(again.files.every((f, i) => f.existing?.fileId === `s${i}`)).toBe(true);
   });
 
+  it("the website's bot uploads land in the folder too (finalize's saveFile takes the folder)", async () => {
+    const m = {
+      version: 1, fileId: "bot1", title: "Act 9.mp4", originalFilename: "Act 9.mp4", size: 1, mimeType: "video/mp4", chunkSize: 9 * MB,
+      totalChunks: 0, fileSha256: "", createdAt: "2026-12-16T00:00:00.000Z", chunks: [],
+    };
+    expect(await db.saveFile(m as never, { ownerId: "bob", guildId: GUILD, manifestChannelId: "m1", manifestMessageId: null, folder: "the series/Book 1/Session 1" })).toBe("saved");
+    const row = (await sql.query(`SELECT folder FROM files WHERE id = 'bot1'`)).rows[0];
+    expect(row.folder).toBe("The Series/Book 1/Session 1");
+    // saving it again (a sync) never moves it
+    expect(await db.saveFile(m as never, { ownerId: "bob", guildId: GUILD, manifestChannelId: "m1", manifestMessageId: null, folder: "Elsewhere" })).toBe("saved");
+    expect((await sql.query(`SELECT folder FROM files WHERE id = 'bot1'`)).rows[0].folder).toBe("The Series/Book 1/Session 1");
+    expect((await sql.query(`SELECT count(*)::int AS n FROM folders WHERE lower(path) = 'elsewhere'`)).rows[0].n).toBe(0);
+    await sql.query(`DELETE FROM files WHERE id = 'bot1'`);
+  });
+
   it("merges into folders already there, whatever their case; into a folder; with empty folders", async () => {
     const r = await post("bob", { serverId: G, files: [{ path: "THE SERIES\\Book 6\\Session 1\\Act 1.mp4", size: 1 }] });
     expect(r.status).toBe(200);

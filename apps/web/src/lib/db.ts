@@ -992,6 +992,8 @@ export interface FileMeta {
   guildId: string;
   manifestChannelId: string | null;
   manifestMessageId: string | null;
+  /** Checked with normalizeFolder; '' is the top level. Only set when the file is new. */
+  folder?: string;
 }
 
 /**
@@ -1004,25 +1006,41 @@ export interface FileMeta {
  */
 export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<"saved" | "conflict"> {
   const guildId = meta?.guildId ?? manifest.chunks[0]?.discordGuildId ?? null;
-  const { rows } = await (await db()).query(
-    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
-                        owner_id, guild_id, manifest_channel_id, manifest_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-     ON CONFLICT(id) DO UPDATE SET
-       manifest_json = ${KEEP_TITLE},
-       guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
-       manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
-       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
-     WHERE files.owner_id IS NOT DISTINCT FROM EXCLUDED.owner_id
-       AND files.deleted_at IS NULL
-       AND files.webhook_id IS NULL
-     RETURNING id`,
-    [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
-     manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
-     manifest.createdAt, JSON.stringify(manifest),
-     meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null]
-  );
-  return rows.length > 0 ? "saved" : "conflict";
+  const folder = meta?.folder ?? "";
+  const insert = async (c: Queryable) => {
+    const { rows } = await c.query(
+      `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
+                          owner_id, guild_id, manifest_channel_id, manifest_message_id, folder)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       ON CONFLICT(id) DO UPDATE SET
+         manifest_json = ${KEEP_TITLE},
+         guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
+         manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
+         manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
+       WHERE files.owner_id IS NOT DISTINCT FROM EXCLUDED.owner_id
+         AND files.deleted_at IS NULL
+         AND files.webhook_id IS NULL
+       RETURNING id, (xmax = 0) AS inserted`,
+      [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
+       manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
+       manifest.createdAt, JSON.stringify(manifest),
+       meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null, folder]
+    );
+    return rows[0] as { id: string; inserted?: boolean } | undefined;
+  };
+  if (!folder || !guildId) return (await insert(await db())) ? "saved" : "conflict";
+  // Into a folder (a website folder upload): as saveVaultFile, the folder rows
+  // are made in the same transaction, in the stored case of existing ones.
+  return withTx(async (c) => {
+    const spaceId = await lockSpaceOfGuild(c, guildId, "share");
+    const row = await insert(c);
+    if (!row) return "conflict";
+    if (row.inserted && spaceId) {
+      const stored = (await ensureFolderPaths(c, spaceId, [folder], meta?.ownerId ?? null)).get(folder)!.path;
+      if (stored !== folder) await c.query(`UPDATE files SET folder = $2 WHERE id = $1`, [row.id, stored]);
+    }
+    return "saved";
+  });
 }
 
 // Every live file in the servers where this user is an active member, plus their

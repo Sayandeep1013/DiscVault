@@ -12,9 +12,12 @@ export const dynamic = "force-dynamic";
 // Makes every folder (merging into folders already there, whatever their case)
 // and answers where each file goes:
 // → { serverId, parent, folders: [{ id, path, created }], files: [{ path, name, folder, folderId, size, existing }], totals }
-// Each file is then uploaded as today, with its `folder`. `existing` names a
-// live file of the same name already in that folder, so a repeated upload can
-// skip it. Who: an active member who can upload into the server.
+// Each file is then uploaded as today, with its `folder`: the desktop app
+// saves it through POST /api/v2/files ({ folder }), the website through
+// POST /api/upload/finalize ({ folder }, by webhook or bot). `existing` names
+// a live file of the same name already in that folder, so a repeated upload
+// can skip it. Who: an active member with a way to upload into the server (a
+// vault channel or a bot of theirs there).
 export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return NextResponse.json({ error: "Not signed in" }, { status: 401 });

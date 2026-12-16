@@ -5,6 +5,7 @@ import {
 import { uploadRefusal } from "@/lib/access";
 import { getFileRow, saveFile, saveVaultFile } from "@/lib/db";
 import { FILE_ID, checkVaultManifest } from "@/lib/manifest-check";
+import { normalizeFolder } from "@/lib/folders";
 import { PIECE_SIZE, TOO_BIG_MESSAGE, WEBHOOK_UPLOAD_LIMIT } from "@/lib/upload-limits";
 import { postWebhookFile, redact } from "@/lib/webhook";
 import { uploadChunk, createDiscordClient } from "@discvault/discord-adapter";
@@ -19,6 +20,8 @@ const ID_IN_USE = "This file id is already in use. Upload again to get a new one
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as {
     guildId?: unknown;
+    /** The folder path to put a new file in ('' or absent: the top level), as POST /api/v2/uploads/batch gave it */
+    folder?: unknown;
     fileId: string;
     filename: string;
     title?: string;
@@ -43,6 +46,9 @@ export async function POST(req: NextRequest) {
   const refused = await uploadRefusal(target.userId, targetGuildId(target));
   if (refused) return NextResponse.json({ error: refused }, { status: 403 });
   if (target.kind === "none") return NextResponse.json({ error: CANT_UPLOAD_HERE_MESSAGE }, { status: 409 });
+
+  const folder = normalizeFolder(body.folder);
+  if (!folder.ok) return NextResponse.json({ error: folder.error }, { status: 400 });
 
   const { fileId, filename, title, size, chunks } = body;
   if (!fileId || !filename || !chunks?.length) {
@@ -85,7 +91,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: ID_IN_USE }, { status: 409 });
   }
 
-  if (target.kind === "webhook") return finalizeWebhook(target, manifest);
+  if (target.kind === "webhook") return finalizeWebhook(target, manifest, folder.folder);
 
   // Every piece must be in this bot's server and one of its vault channels:
   // the file is saved in that server's library.
@@ -114,6 +120,7 @@ export async function POST(req: NextRequest) {
       guildId: config.guildId,
       manifestChannelId: config.manifestChannelId,
       manifestMessageId,
+      folder: folder.folder,
     });
   } catch (err) {
     console.error("saveFile failed:", err);
@@ -128,7 +135,7 @@ export async function POST(req: NextRequest) {
 // point the manifest anywhere else), the manifest is posted silently through the
 // webhook as a readable backup, and the file is saved with the webhook that
 // posted it, the same way the desktop app saves its uploads.
-async function finalizeWebhook(target: WebhookUploadTarget, built: Manifest): Promise<NextResponse> {
+async function finalizeWebhook(target: WebhookUploadTarget, built: Manifest, folder: string): Promise<NextResponse> {
   const { vault, token, userId } = target;
   const checked = checkVaultManifest(built, vault);
   if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
@@ -150,6 +157,7 @@ async function finalizeWebhook(target: WebhookUploadTarget, built: Manifest): Pr
       channelId: vault.channelId,
       webhookId: vault.webhookId,
       manifestMessageId,
+      folder,
     });
   } catch (err) {
     console.error("saveVaultFile failed:", err instanceof Error ? err.message : String(err));
