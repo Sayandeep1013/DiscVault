@@ -83,9 +83,13 @@ export async function entriesFromDrop(dt: DataTransfer): Promise<{ entries: Uplo
   const out: UploadEntry[] = [];
   const dirs: string[] = [];
   const items = Array.from(dt.items ?? []);
-  const roots = items
-    .map((i) => (i.kind === "file" ? ((i as DataTransferItem & { webkitGetAsEntry?: () => FsEntry | null }).webkitGetAsEntry?.() ?? null) : null))
-    .filter((e): e is FsEntry => !!e);
+  const roots: FsEntry[] = [];
+  for (const i of items) {
+    if (i.kind !== "file") continue;
+    const getEntry = (i as unknown as { webkitGetAsEntry?: () => unknown }).webkitGetAsEntry;
+    const e = getEntry ? (getEntry.call(i) as FsEntry | null) : null;
+    if (e) roots.push(e);
+  }
   if (roots.length) {
     for (const r of roots) await walk(r, "", out, dirs);
   } else {
