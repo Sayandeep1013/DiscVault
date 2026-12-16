@@ -1,4 +1,4 @@
-import { hrefOf, routeFromSegments, segmentsFromPathname } from "../src";
+import { hrefOf, routeFromSegments, type SearchRoute, segmentsFromPathname } from "../src";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -86,7 +86,7 @@ describe("search results", () => {
   });
 
   it("has a real URL: /drive/search?q=…&type=…&in=…", () => {
-    const r = { view: "search", q: "act 1", type: "video", driveId: V, path: ["The Series", "Book 1"] } as const;
+    const r: SearchRoute = { view: "search", q: "act 1", type: "video", driveId: V, path: ["The Series", "Book 1"] };
     const href = hrefOf(r);
     expect(href.startsWith("/drive/search?q=act+1&type=video&in=")).toBe(true);
     const url = new URL(href, "https://x.test");
