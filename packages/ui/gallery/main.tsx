@@ -25,6 +25,7 @@ import {
   type MenuEntry,
   MenuButton,
   MenuList,
+  type PieceState,
   PiecesStrip,
   ProgressBar,
   SearchField,
@@ -589,22 +590,25 @@ function Files() {
 
 function Pieces() {
   const live = useMemo(
-    () => Array.from({ length: 69 }, (_, i) => (i < 40 ? "done" : i === 52 || i === 53 ? "failed" : "pending") as "done" | "pending" | "failed"),
+    () => Array.from({ length: 69 }, (_, i) => (i < 40 ? "done" : i === 40 ? "active" : "pending") as PieceState),
     []
   );
+  const stuck = useMemo(() => Array.from({ length: 24 }, (_, i) => (i < 17 ? "done" : i === 17 ? "failed" : "pending") as PieceState), []);
   return (
-    <Section id="pieces" title="Pieces and progress" note="Every file is a run of 9 MB pieces. Stored pieces are quiet ticks that light up on hover; moving ones are coloured by state; progress fills piece by piece.">
-      <Row label="File (quiet, lit)">
-        <PiecesStrip total={43} style={{ width: 160 }} />
-        <PiecesStrip total={69} className="is-lit" style={{ width: 160 }} />
-        <PiecesStrip total={420} max={60} />
+    <Section id="pieces" title="The reel" note="Every file is a reel: a clear leader, then one frame per 9 MB piece, counted in tens. Frames are grey at rest and ink in on hover or selection. A long reel fades out; the count beside it says the rest. While uploading, sent frames are solid, the one in flight breathes and waiting frames are open.">
+      <Row label="File (rest, inked, long)">
+        <PiecesStrip total={7} />
+        <PiecesStrip total={23} />
+        <PiecesStrip total={23} className="is-lit" />
+        <PiecesStrip total={420} />
       </Row>
-      <Row label="Folder (one block per file)">
+      <Row label="Folder (one frame per file)">
         <PiecesStrip variant="blocks" total={14} />
-        <PiecesStrip variant="blocks" total={192} max={30} />
+        <PiecesStrip variant="blocks" total={192} />
       </Row>
-      <Row label="Uploading">
+      <Row label="Uploading, failed">
         <PiecesStrip states={live} max={69} />
+        <PiecesStrip states={stuck} />
       </Row>
       <div className="g-split">
         <div className="g-ink">

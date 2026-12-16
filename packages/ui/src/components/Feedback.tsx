@@ -48,8 +48,11 @@ export function SkeletonRows({ rows = 8, label = "Loading files" }: { rows?: num
 /* -------------------------------------------------------------- EmptyState */
 
 export interface EmptyStateProps {
-  /** "disc" (default): the mark with faint pieces. An icon name, or your own art. */
-  art?: "disc" | IconName | ReactNode;
+  /**
+   * "reel" (default): an empty reel waiting for its first frame (an empty drive or folder).
+   * "disc": the mark with faint pieces. An icon name (drawn plain, no tile), or your own art.
+   */
+  art?: "reel" | "disc" | IconName | ReactNode;
   title: ReactNode;
   children?: ReactNode;
   /** One clear next step (a Button), sometimes two. */
@@ -59,13 +62,14 @@ export interface EmptyStateProps {
 }
 
 /** What an empty view says, with what to do next. */
-export function EmptyState({ art = "disc", title, children, actions, size = "m", className }: EmptyStateProps) {
+export function EmptyState({ art = "reel", title, children, actions, size = "m", className }: EmptyStateProps) {
   let pic: ReactNode;
-  if (art === "disc") pic = <DiscMark size={84} variant="faint" className="dv-empty__art" />;
+  if (art === "reel") pic = <span className="dv-empty__reel" aria-hidden="true" />;
+  else if (art === "disc") pic = <DiscMark size={84} variant="faint" className="dv-empty__art" />;
   else if (typeof art === "string")
     pic = (
       <span className="dv-empty__icon">
-        <Icon name={art as IconName} size={30} />
+        <Icon name={art as IconName} size={size === "s" ? 24 : 28} />
       </span>
     );
   else pic = isValidElement(art) ? art : null;

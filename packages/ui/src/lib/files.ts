@@ -2,7 +2,8 @@ import type { IconName } from "../icons";
 import { naturalCompare, piecesOf } from "./format";
 
 export type FileKind = "folder" | "video" | "image" | "archive" | "doc" | "audio" | "file";
-export type PieceState = "done" | "pending" | "failed";
+/** done: on Discord. active: in flight. pending: waiting. failed: didn't go up. */
+export type PieceState = "done" | "active" | "pending" | "failed";
 
 export interface Person {
   name: string;

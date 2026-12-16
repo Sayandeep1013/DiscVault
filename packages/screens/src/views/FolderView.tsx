@@ -124,7 +124,6 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
   ) : drive ? (
     loc.folder ? (
       <EmptyState
-        art="folder"
         title="This folder is empty"
         actions={
           canUpload ? (

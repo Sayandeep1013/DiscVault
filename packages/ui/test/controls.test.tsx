@@ -195,16 +195,30 @@ describe("Breadcrumbs", () => {
 });
 
 describe("pieces", () => {
-  it("PiecesStrip draws up to its max and describes the rest", () => {
+  it("PiecesStrip draws a reel up to its max, counted in tens, and describes the rest", () => {
     render(<PiecesStrip total={69} max={60} />);
     const strip = screen.getByRole("img", { name: "69 pieces" });
     expect(strip.querySelectorAll("i")).toHaveLength(60);
-    expect(strip).toHaveTextContent("+9");
+    expect(strip.querySelectorAll(".dv-strip__leader")).toHaveLength(1);
+    expect(strip.querySelectorAll("i[data-group]")).toHaveLength(6);
+    // A longer reel fades out instead of printing "+9"; the label and the count beside it say the rest.
+    expect(strip).toHaveClass("is-cut");
+    expect(strip).toHaveTextContent("");
+  });
+
+  it("PiecesStrip as a contact sheet: rows of twenty, labelled by their first piece", () => {
+    render(<PiecesStrip variant="map" total={45} />);
+    const sheet = screen.getByRole("img", { name: "45 pieces" });
+    const rows = sheet.querySelectorAll(".dv-strip__row");
+    expect(rows).toHaveLength(3);
+    expect([...rows].map((r) => r.querySelector(".dv-strip__n")?.textContent)).toEqual(["1", "21", "41"]);
+    expect(rows[2]?.querySelectorAll("i")).toHaveLength(5);
   });
 
   it("PiecesStrip in motion counts done and failed pieces", () => {
-    render(<PiecesStrip states={["done", "done", "pending", "failed"]} />);
-    expect(screen.getByRole("img", { name: "2 of 4 pieces done, 1 failed" })).toBeInTheDocument();
+    render(<PiecesStrip states={["done", "done", "active", "pending", "failed"]} />);
+    const strip = screen.getByRole("img", { name: "2 of 5 pieces done, 1 failed" });
+    expect(strip.querySelector('i[data-s="active"]')).not.toBeNull();
   });
 
   it("ProgressBar fills by pieces and reports them", () => {

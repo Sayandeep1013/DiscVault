@@ -76,8 +76,9 @@ export function toFileItem(it: DriveItem, date: DateField = "added", opts: ItemO
 /** A file still going up, drawn as a row whose pieces fill in. */
 export function uploadRow(t: Transfer): FileItem {
   const total = Math.max(1, t.pieces || piecesOf(t.size));
+  // Sent pieces are solid, the one in flight breathes, a failed one turns warm, the rest wait.
   const states: PieceState[] = Array.from({ length: total }, (_, i) =>
-    i < t.piecesDone ? "done" : t.status === "failed" ? "failed" : "pending"
+    i < t.piecesDone ? "done" : i > t.piecesDone ? "pending" : t.status === "failed" ? "failed" : t.status === "running" ? "active" : "pending"
   );
   return { id: `upload:${t.id}`, name: t.name, kind: kindOf(t.name), size: t.size, pieces: total, pieceStates: states };
 }
