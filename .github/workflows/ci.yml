@@ -68,6 +68,22 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
 
+      # Smoke test of the built site: next start, its pages headless with the API mocked in the
+      # browser, no page errors allowed. Artifact: web-shots.
+      - name: Install Chromium for the site smoke test
+        run: pnpm --filter @discvault/screens exec playwright install --with-deps chromium
+
+      - name: Smoke test the website (next start, mocked API)
+        run: pnpm --filter @discvault/screens site-shots
+
+      - name: Upload the website screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-shots
+          path: packages/screens/site-shots/
+          if-no-files-found: warn
+
   # The drive data layer (packages/drive): DriveBackend, WebBackend, FakeBackend, contract tests.
   drive:
     runs-on: ubuntu-latest

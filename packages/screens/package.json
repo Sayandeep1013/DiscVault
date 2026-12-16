@@ -19,7 +19,8 @@
     "test": "vitest run",
     "gallery": "vite --config gallery/vite.config.ts",
     "build:gallery": "vite build --config gallery/vite.config.ts",
-    "shots": "node scripts/shoot-gallery.mjs"
+    "shots": "node scripts/shoot-gallery.mjs",
+    "site-shots": "node scripts/shoot-site.mjs"
   },
   "dependencies": {
     "@discvault/drive": "workspace:*",
