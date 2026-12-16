@@ -700,7 +700,8 @@ function Screen({
           ]
       : [
           `${keys.search} search`,
-          inDrive && canUpload ? `${keys.upload} upload` : "",
+          // A key turned off in the shortcuts list isn't offered here either.
+          inDrive && canUpload && may(keys.upload) ? `${keys.upload} upload` : "",
           inDrive ? `${keys.editPath} type a location` : "",
           `${keys.help} all keys`,
         ]

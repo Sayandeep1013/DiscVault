@@ -27,12 +27,13 @@ import { type Density, useAccounts, useDrive } from "../app/context";
 import { useShortcutList } from "../dialogs/Simple";
 import { LoadFailed } from "../parts/LoadFailed";
 import { useAppSettings, useChannels, useSettingsEnv, useUpdates } from "./data";
-import { type SectionId, type SettingDef, settingMatches, visibleSections, visibleSettings } from "./registry";
+import { describe, type SectionId, type SettingDef, settingMatches, visibleSections, visibleSettings } from "./registry";
 
-const THEMES: Array<{ value: Theme; label: string }> = [
+/** The desktop app follows Windows; the website, whatever device it's on. */
+const themes = (desktop: boolean): Array<{ value: Theme; label: string }> => [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
-  { value: "system", label: "Same as Windows" },
+  { value: "system", label: desktop ? "Same as Windows" : "Same as your device" },
 ];
 const DENSITIES: Array<{ value: Density; label: string }> = [
   { value: "comfortable", label: "Comfortable" },
@@ -150,18 +151,19 @@ function SettingRow({ def, flash }: { def: SettingDef; flash: boolean }) {
   const id = useId();
   const labelId = `${id}-l`;
   const descId = `${id}-d`;
+  const description = describe(def, useDrive().backend.capabilities.localPaths);
   return (
     <div className={cx("dv-set__row", def.layout === "block" && "is-wide", flash && "is-flash")} data-setting={def.id} tabIndex={-1}>
       <div className="dv-set__text">
         <b id={labelId}>{def.label}</b>
-        {def.description ? (
+        {description ? (
           <span id={descId} className="dv-dim">
-            {def.description}
+            {description}
           </span>
         ) : null}
       </div>
       <div className="dv-set__ctl">
-        <SettingControl def={def} labelId={labelId} descId={def.description ? descId : undefined} />
+        <SettingControl def={def} labelId={labelId} descId={description ? descId : undefined} />
       </div>
     </div>
   );
@@ -205,7 +207,7 @@ function SettingControl({ def, labelId, descId }: ControlProps) {
         </Button>
       );
     case "appearance.theme":
-      return <SegmentedControl label={label} value={ctx.theme} onChange={ctx.setTheme} options={THEMES} size="s" />;
+      return <SegmentedControl label={label} value={ctx.theme} onChange={ctx.setTheme} options={themes(ctx.backend.capabilities.localPaths)} size="s" />;
     case "appearance.density":
       return <SegmentedControl label={label} value={ctx.density} onChange={ctx.setDensity} options={DENSITIES} size="s" />;
     case "appearance.motion":
