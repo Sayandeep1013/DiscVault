@@ -29,7 +29,7 @@ export function Skeleton({ width = "100%", height = 10, radius, index = 0, class
 }
 
 /** A column of the file list, for skeleton rows that line up with the real ones. */
-export type SkeletonColumn = "name" | "pieces" | "size" | "modified" | "uploader" | "more";
+export type SkeletonColumn = "name" | "location" | "pieces" | "size" | "modified" | "uploader" | "more";
 
 export interface SkeletonRowsProps {
   rows?: number;
@@ -55,6 +55,7 @@ export function SkeletonRows({ rows = 7, label = "Loading files", template, colu
           <span />
           {cols.map((col) => {
             if (col === "name") return <Skeleton key={col} width={`${30 + ((i * 37) % 44)}%`} index={i} />;
+            if (col === "location") return <Skeleton key={col} width={`${40 + ((i * 23) % 40)}%`} index={i} />;
             if (col === "pieces")
               return <span key={col} className="dv-skel-reel dv-loop" style={{ "--n": 4 + ((i * 13) % 29) } as CSSProperties} />;
             if (col === "size") return <Skeleton key={col} width={44} index={i} className="dv-skel-row__end" />;
