@@ -1,14 +1,14 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
 import { Breadcrumbs, type BreadcrumbsHandle, Button, type Crumb, cx, EmptyState, formatCount, formatSize, Icon, IconButton, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
-import { type DragEvent, useMemo, useRef, useState } from "react";
+import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
 import { useKeys } from "../app/keys";
 import type { Loc } from "../app/location";
 import type { Route } from "../app/routes";
 import { totals, uploadRow } from "../lib/items";
-import { entriesFromDrop } from "../lib/pick";
+import { type DroppedTree, entriesFromDrop, entriesFromPaths } from "../lib/pick";
 import { ItemsView, ViewControls } from "../parts/ItemsView";
 
 export { ViewControls };
@@ -104,19 +104,45 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
     ? `You can download from ${drive.name}. Uploading needs a channel of yours in its Discord server.`
     : undefined;
 
-  const onDrop = async (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
+  /** A drop, from the page (web) or from Explorer as paths (desktop): files upload, a folder asks first. */
+  const dropped = async (read: () => Promise<DroppedTree>) => {
     setDropping(false);
     if (!loc.here || !drive) return;
     if (!canUpload) {
       toast.show({ icon: "warn", tone: "warn", message: noUpload ?? "" });
       return;
     }
-    const { entries, folders, hasFolders } = await entriesFromDrop(e.dataTransfer);
+    let tree: DroppedTree;
+    try {
+      tree = await read();
+    } catch (err) {
+      toast.show({ icon: "warn", tone: "warn", message: `Couldn't read what was dropped. ${err instanceof Error ? err.message : String(err)}` });
+      return;
+    }
+    const { entries, folders, hasFolders } = tree;
     if (!entries.length && !folders.length) return;
     if (hasFolders) openDialog({ kind: "upload", to: loc.here, entries, folders });
     else void actions.uploadFiles(loc.here, folderPath, entries, drive);
   };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const dt = e.dataTransfer;
+    void dropped(() => entriesFromDrop(dt));
+  };
+
+  // The desktop app: Explorer drags arrive from the backend as paths, not as page events.
+  const nativeDrop = useRef(dropped);
+  nativeDrop.current = dropped;
+  const { backend, pickers } = ctx;
+  useEffect(() => {
+    if (!backend.onNativeDrop) return;
+    return backend.onNativeDrop((e) => {
+      if (e.type === "enter" || e.type === "over") setDropping(true);
+      else if (e.type === "leave") setDropping(false);
+      else if (e.paths.length) void nativeDrop.current(() => entriesFromPaths(e.paths, pickers));
+      else setDropping(false);
+    });
+  }, [backend, pickers]);
 
   const failed = !!listing.error && !listing.data;
   const empty = failed ? (
@@ -179,7 +205,7 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDropping(false);
       }}
-      onDrop={(e) => void onDrop(e)}
+      onDrop={onDrop}
     >
       <header className="dv-app__head">
         <div className="dv-app__loc">

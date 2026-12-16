@@ -248,6 +248,24 @@ export interface Transfer {
   fileId?: string;
 }
 
+/* --------------------------------------------------------------- native drops */
+
+/** Where the pointer is over the window, in CSS pixels. */
+export interface DropPosition {
+  x: number;
+  y: number;
+}
+
+/**
+ * A drag from Explorer over the desktop window (Tauri turns HTML5 drop off in the webview, so
+ * files arrive as full paths). Paths come on enter and drop; "over" only says it's still there.
+ */
+export type NativeDrop =
+  | { type: "enter"; paths: string[]; position?: DropPosition }
+  | { type: "over"; position?: DropPosition }
+  | { type: "drop"; paths: string[]; position?: DropPosition }
+  | { type: "leave" };
+
 /* ------------------------------------------------------------------- events */
 
 export type ConnectionState = "connected" | "connecting" | "offline";

@@ -12,6 +12,7 @@ import type {
   ItemRef,
   Listing,
   Member,
+  NativeDrop,
   NewInvite,
   Place,
   SearchHit,
@@ -100,6 +101,12 @@ export interface DriveBackend {
   retry(transferId: string): Promise<void>;
 
   /* push */
+  /**
+   * Files and folders dragged from Explorer onto the window, as full paths (desktop: Tauri's
+   * drag-drop event; HTML5 drop is off in its webview). Returns the unsubscribe. Absent on the
+   * web, where the page's own drop events carry the files.
+   */
+  onNativeDrop?(handler: (e: NativeDrop) => void): () => void;
   connection(): ConnectionState;
   subscribe(listener: (e: DriveEvent) => void): () => void;
 }

@@ -23,6 +23,16 @@ export {
 } from "./app/routes";
 export { useMemoryNav } from "./app/useMemoryNav";
 export { CACHE_PREFIX, clearDriveCache, DriveStore, LAST_DRIVE_KEY, type StorageLike } from "./app/store";
-export { browserPickers, entriesFromDrop, type Pickers, summarizeUpload, type TreeSummary, type UploadEntry } from "./lib/pick";
+export {
+  baseName,
+  browserPickers,
+  type DroppedTree,
+  entriesFromDrop,
+  entriesFromPaths,
+  type Pickers,
+  summarizeUpload,
+  type TreeSummary,
+  type UploadEntry,
+} from "./lib/pick";
 export { keyOf, refFromKey, toFileItem } from "./lib/items";
 export { KEYS as KEYBOARD_SHORTCUTS } from "./dialogs/Simple";

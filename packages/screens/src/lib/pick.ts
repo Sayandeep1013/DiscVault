@@ -11,6 +11,32 @@ export interface UploadEntry {
 export interface Pickers {
   files(): Promise<UploadEntry[] | null>;
   folder(): Promise<UploadEntry[] | null>;
+  /**
+   * Paths dropped from Explorer (backend.onNativeDrop), walked into entries: a folder brings its
+   * tree ("The Series/Book 1/Act 1.mp4") and its empty folders. The desktop app passes it; without
+   * it every path is taken as one file.
+   */
+  fromPaths?(paths: string[]): Promise<DroppedTree>;
+}
+
+/** What a drop holds: the files, every folder (empty ones too), and whether any folder came. */
+export interface DroppedTree {
+  entries: UploadEntry[];
+  folders: string[];
+  hasFolders: boolean;
+}
+
+/** "D:\\Videos\\Act 1.mp4" → "Act 1.mp4". */
+export const baseName = (path: string): string => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+
+/** Dropped paths as entries: through the host's walk when it has one, else one file each. */
+export async function entriesFromPaths(paths: readonly string[], pickers: Pickers): Promise<DroppedTree> {
+  if (pickers.fromPaths) return pickers.fromPaths([...paths]);
+  return {
+    entries: paths.map((p) => ({ path: baseName(p), size: 0, source: { kind: "path", path: p } })),
+    folders: [],
+    hasFolders: false,
+  };
 }
 
 function pick(dir: boolean): Promise<UploadEntry[] | null> {
@@ -79,7 +105,7 @@ async function walk(entry: FsEntry, prefix: string, out: UploadEntry[], dirs: st
 }
 
 /** Files and folders dropped from the desktop, walked into entries (folders keep their tree). */
-export async function entriesFromDrop(dt: DataTransfer): Promise<{ entries: UploadEntry[]; folders: string[]; hasFolders: boolean }> {
+export async function entriesFromDrop(dt: DataTransfer): Promise<DroppedTree> {
   const out: UploadEntry[] = [];
   const dirs: string[] = [];
   const items = Array.from(dt.items ?? []);
