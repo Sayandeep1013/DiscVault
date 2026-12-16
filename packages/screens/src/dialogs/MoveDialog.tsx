@@ -3,6 +3,7 @@ import { descendants, type DriveItem, type FolderRef, indexFolders } from "@disc
 import { Button, Dialog, Icon, SkeletonRows, Tree, type TreeNode } from "@discvault/ui";
 import { useMemo, useState } from "react";
 import { useActions } from "../app/actions";
+import { LoadFailed } from "../parts/LoadFailed";
 import { useDrive, useFolders } from "../app/context";
 import { describe } from "../lib/items";
 
@@ -102,6 +103,8 @@ export function MoveDialog({ items, from, onClose }: { items: DriveItem[]; from:
       <div className="dv-move">
         {folders.loading ? (
           <SkeletonRows rows={5} label="Loading folders" />
+        ) : folders.error && !folders.data ? (
+          <LoadFailed size="s" what="The folders" error={folders.error} onRetry={folders.reload} />
         ) : (
           <Tree
             label={`Folders in ${drive?.name ?? "this drive"}`}

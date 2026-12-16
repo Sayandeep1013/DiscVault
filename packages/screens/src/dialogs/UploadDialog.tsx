@@ -4,6 +4,7 @@ import { Button, Checkbox, cx, Dialog, formatCount, formatSize, Icon, piecesOf, 
 import { useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useFolders } from "../app/context";
+import { LoadFailed } from "../parts/LoadFailed";
 import { driveSub } from "../shell/Rail";
 import { summarizeUpload, type TreeSummary, type UploadEntry } from "../lib/pick";
 
@@ -196,6 +197,9 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
           </div>
           <h3 className="dv-up__h">Folder</h3>
           <div className="dv-up__dest">
+            {dest.error && !dest.data ? (
+              <LoadFailed size="s" what={`The folders in ${drive?.name ?? "this drive"}`} error={dest.error} onRetry={dest.reload} />
+            ) : null}
             <Tree
               key={driveId}
               label={`Folders in ${drive?.name ?? "the drive"}`}

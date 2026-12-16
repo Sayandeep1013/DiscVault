@@ -174,6 +174,32 @@
   padding: 12px 10px 4px 30px;
   opacity: 0.5;
 }
+.dv-app__tree-err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px 8px 30px;
+  border: 0;
+  border-radius: var(--dv-r-m);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.dv-app__tree-err:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.dv-app__drive.is-error .dv-app__glyph {
+  background: var(--dv-marigold);
+  color: var(--dv-ink);
+}
+.dv-app__loadfail .dv-empty__text {
+  max-width: 46ch;
+}
 .dv-app__up {
   display: inline-grid;
   color: var(--dv-marigold);

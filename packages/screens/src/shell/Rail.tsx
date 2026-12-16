@@ -186,6 +186,13 @@ function FolderTree({ drive, current }: { drive: Drive; current: DriveFolder | n
       </div>
     );
   }
+  if (folders.error && !folders.data) {
+    return (
+      <button type="button" className="dv-app__tree-err" onClick={folders.reload}>
+        <Icon name="warn" size={14} /> Folders didn't load. Try again
+      </button>
+    );
+  }
   if (!nodes.length) return null;
   return (
     <Tree

@@ -2,6 +2,7 @@
 import type { Invite, Member, NewInvite } from "@discvault/drive";
 import { Avatar, Badge, Button, Dialog, formatDate, Icon, SegmentedControl, SkeletonRows, TextField, useToast } from "@discvault/ui";
 import { useState } from "react";
+import { LoadFailed } from "../parts/LoadFailed";
 import { useDrive } from "../app/context";
 import { useResource } from "../app/store";
 
@@ -66,7 +67,7 @@ export function MembersDialog({ driveId, onClose }: { driveId: string; onClose: 
       {members.loading ? (
         <SkeletonRows rows={3} label="Loading people" />
       ) : members.error && !members.data ? (
-        <p className="dv-field__error">{members.error.message}</p>
+        <LoadFailed size="s" what="The people in this drive" error={members.error} onRetry={members.reload} />
       ) : (
         <ul className="dv-people">
           {(members.data ?? []).map((m) => {
@@ -195,6 +196,8 @@ export function InviteDialog({ driveId, onClose }: { driveId: string; onClose: (
         <h3 className="dv-invite__h">Links that work now</h3>
         {invites.loading ? (
           <SkeletonRows rows={2} label="Loading invite links" />
+        ) : invites.error && !invites.data ? (
+          <LoadFailed size="s" what="Invite links" error={invites.error} onRetry={invites.reload} />
         ) : invites.data?.length ? (
           <ul className="dv-invite__list">
             {invites.data.map((i) => (
