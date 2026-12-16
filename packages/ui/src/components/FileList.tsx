@@ -594,7 +594,9 @@ export function nameTail(name: string): string | null {
   let m: RegExpExecArray | null = null;
   for (let x = ep.exec(name); x; x = ep.exec(name)) m = x;
   if (m && name.length - m.index <= 28 && m.index > 0) return name.slice(m.index);
-  const digits = name.search(/\d+(?!.*\d)/);
+  // The last number before the extension ("2024 final.mp4"), not the 4 in ".mp4".
+  const ext = name.match(/\.[^.\s]{1,6}$/)?.[0] ?? "";
+  const digits = name.slice(0, name.length - ext.length).search(/\d+(?!.*\d)/);
   if (digits > 0 && name.length - digits <= 14) return name.slice(digits);
   return name.slice(-10);
 }

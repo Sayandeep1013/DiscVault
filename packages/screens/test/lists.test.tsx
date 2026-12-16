@@ -66,7 +66,7 @@ describe("sorting", () => {
     const user = userEvent.setup();
     const { nav } = renderDrive({ route: { view: "drive", driveId: V, path: [] } });
     await findList(/^Files in /);
-    await user.click(screen.getByRole("button", { name: "Grid" }));
+    await user.click(screen.getByRole("radio", { name: "Grid" }));
     const box = await screen.findByRole("listbox", { name: /^Files in / });
     await user.click(screen.getByRole("button", { name: /^Sort: Name, A to Z/ }));
     await user.click(await screen.findByRole("menuitemcheckbox", { name: "Size" }));

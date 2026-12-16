@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -155,7 +155,7 @@ describe("menus opened with the mouse", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Sort" }));
-    screen.getByRole("button", { name: "Elsewhere" }).focus();
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
   });
 });
