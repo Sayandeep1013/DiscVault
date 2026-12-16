@@ -1,9 +1,23 @@
 "use client";
 import { WebBackend } from "@discvault/drive";
-import { DriveApp, type DriveNav, hrefOf, type Route, routeFromSegments, segmentsFromPathname } from "@discvault/screens";
+import { DriveApp, type DriveNav, type HostLinks, type Route } from "@discvault/screens";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { driveHrefFromHome, loginHref, SITE_LINKS, signInHrefFor } from "@/site/links";
+import { connectMessage } from "@/lib/messages";
+import { webHref, webRoute } from "@/site/drive-routes";
+import { CODES_HREF, driveHrefFromHome, loginHref, PICK_CHANNEL_HREF, SITE_LINKS, signInHrefFor } from "@/site/links";
+
+/** What the drive links to on this website. Sign-in and sign-out come back to the page on screen. */
+const LINKS: HostLinks = {
+  signIn: SITE_LINKS.signIn,
+  signInFor: signInHrefFor,
+  signedOutFor: loginHref,
+  setup: SITE_LINKS.setup,
+  help: SITE_LINKS.help,
+  codes: CODES_HREF,
+  pickChannel: PICK_CHANNEL_HREF,
+  addBot: "/setup?advanced=1",
+};
 
 // One backend for the life of the tab, so uploads and the transfer list survive moving between folders.
 let backend: WebBackend | null = null;
@@ -18,30 +32,44 @@ function useUrlNav(): DriveNav {
   const params = useSearchParams();
   const router = useRouter();
   const select = params?.get("file") ?? null;
-  const route = useMemo((): Route => routeFromSegments(segmentsFromPathname(pathname), select, params), [pathname, select, params]);
+  const route = useMemo((): Route => webRoute(pathname, select, params), [pathname, select, params]);
   const routerRef = useRef(router);
   routerRef.current = router;
   return useMemo(
     (): DriveNav => ({
       route,
       go(next, opts) {
-        const href = hrefOf(next);
+        const href = webHref(next);
         if (opts?.replace) routerRef.current.replace(href, { scroll: false });
         else routerRef.current.push(href, { scroll: false });
       },
-      href: (r) => hrefOf(r),
+      href: webHref,
     }),
     [route]
   );
 }
 
-/** The site's pages, and sign-in links that come back to the page on screen (the drive asks per route). */
-const DRIVE_LINKS = { ...SITE_LINKS, signInFor: signInHrefFor, signedOutFor: loginHref };
+/**
+ * Back from "Pick the channel" with an error: the words for Settings, read once. The error leaves
+ * the address at once, so a reload or Back doesn't show it again.
+ */
+function noticeFromUrl(): string | null {
+  const url = new URL(window.location.href);
+  const e = url.searchParams.get("connect_error");
+  if (!e) return null;
+  const words = connectMessage(e, url.searchParams.get("wait"));
+  url.searchParams.delete("connect_error");
+  url.searchParams.delete("wait");
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  return words;
+}
 
 function Drive() {
   const nav = useUrlNav();
   const be = useMemo(webBackend, []);
-  return <DriveApp backend={be} nav={nav} links={DRIVE_LINKS} />;
+  // Back from "Pick the channel" with an error: Settings says what happened.
+  const [notice] = useState(() => noticeFromUrl());
+  return <DriveApp backend={be} nav={nav} links={LINKS} settingsNotice={notice} />;
 }
 
 /**

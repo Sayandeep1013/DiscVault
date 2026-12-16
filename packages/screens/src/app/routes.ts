@@ -8,6 +8,7 @@
  *   /drive/starred | recent | shared | trash
  *   /drive/search?q=act&type=video&in=sp_x/The Series   search results (in a drive or folder, or everywhere)
  *   /drive/all                              every signed-in account together (T4)
+ *   /drive/settings[/appearance]            Settings, at a section (T5; the website serves it at /settings)
  */
 
 /** The type filter of a search: as the server takes it. */
@@ -27,7 +28,8 @@ export type ViewName = "starred" | "recent" | "shared" | "trash" | "all";
 export type Route =
   | { view: "drive"; driveId?: string; path: string[]; select?: string }
   | { view: ViewName }
-  | SearchRoute;
+  | SearchRoute
+  | { view: "settings"; section?: string };
 
 export const VIEWS: readonly ViewName[] = ["starred", "recent", "shared", "trash", "all"];
 
@@ -58,11 +60,13 @@ export function routeFromSegments(segments: readonly string[], select?: string |
     }
     return r;
   }
+  if (first === "settings" && rest.length <= 1) return rest[0] ? { view: "settings", section: rest[0] } : { view: "settings" };
   if ((VIEWS as readonly string[]).includes(first) && rest.length === 0) return { view: first as ViewName };
   return select ? { view: "drive", driveId: first, path: rest, select } : { view: "drive", driveId: first, path: rest };
 }
 
 export function segmentsOf(route: Route): string[] {
+  if (route.view === "settings") return route.section ? ["settings", route.section] : ["settings"];
   if (route.view !== "drive") return [route.view];
   return route.driveId ? [route.driveId, ...route.path] : [];
 }

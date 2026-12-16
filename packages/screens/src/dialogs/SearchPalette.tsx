@@ -13,6 +13,8 @@ export interface Command {
   words?: string;
   keys?: string;
   hint?: string;
+  /** Listed only once something is typed (each setting: too many for the empty palette). */
+  searchOnly?: boolean;
   run: () => void;
 }
 
@@ -192,7 +194,7 @@ export function SearchPalette({ initial = "", commands, onClose }: { initial?: s
         out.push({ id: `re-${it.id}`, group: "Recent files", icon: kindIcon[kindOf(it.name)], label: it.name, sub: where(it, drives), run: () => nav.go(actions.routeOf(it)) });
     }
     for (const c of commands) {
-      if (text && !matches(text, c.label, c.words)) continue;
+      if (text ? !matches(text, c.label, c.words) : c.searchOnly) continue;
       const group: Option["group"] = c.id.startsWith("set-") ? "Settings" : c.id.startsWith("go-") ? "Go to" : "Actions";
       if (!text && group !== "Go to") continue;
       out.push({ id: c.id, group, icon: c.icon, label: c.label, sub: c.hint, keys: c.keys, run: c.run });

@@ -4,6 +4,9 @@ import {
   type Account,
   type ActionResult,
   type AllAccountsListing,
+  type AppSettings,
+  type BotServerIds,
+  type ChannelSetup,
   type ConnectionState,
   type Drive,
   DriveError,
@@ -26,6 +29,7 @@ import {
   type UploadItem,
   type UploadPlan,
   type UploadPlanRequest,
+  type UpdateStatus,
   type UserId,
 } from "../types";
 import { type Fixture, emptyFixture, piecesOf, PIECE_BYTES, seriesFixture } from "./fixture";
@@ -48,7 +52,28 @@ export interface FakeBackendOptions {
    * Sayan and Priya). "all" also turns capabilities.multiAccount on.
    */
   signedIn?: "primary" | "all";
+  /**
+   * The desktop app's settings and updates: settings() returns every AppSettings key and
+   * capabilities.updates is on. Without it, settings() is empty (the website has none).
+   */
+  desktop?: boolean;
+  /** What Check now finds (desktop): a newer version (default), none, or a failure. */
+  updateScript?: "newer" | "none" | "fail";
+  /** The wait between update steps (default 40 ms). */
+  updateStepMs?: number;
 }
+
+/** What a fresh desktop install has. */
+export const DESKTOP_SETTINGS: Required<AppSettings> = {
+  parallelTransfers: 2,
+  downloadFolder: "D:\\Downloads\\DiscVault",
+  askWhereToSave: false,
+  startWithWindows: true,
+  startMinimized: false,
+  closeToTray: true,
+  autoUpdate: true,
+  updateChannel: "stable",
+};
 
 type Waiter = () => void;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -74,6 +99,10 @@ export class FakeBackend implements DriveBackend {
   private idleWaiters: Waiter[] = [];
   /** The signed-in accounts' ids, in sign-in order; `store.me` is the active one. */
   private signedIn: string[] = [];
+  private app: AppSettings;
+  private update: UpdateStatus;
+  private updateScript: "newer" | "none" | "fail";
+  private updateStepMs: number;
 
   constructor(opts: FakeBackendOptions = {}) {
     const clock = typeof opts.now === "function" ? opts.now : opts.now ? () => opts.now as Date : () => new Date();
@@ -88,9 +117,13 @@ export class FakeBackend implements DriveBackend {
       background: false,
       multiAccount: all,
       folderDownload: true,
-      updates: false,
+      updates: !!opts.desktop,
       ...opts.capabilities,
     };
+    this.app = opts.desktop ? { ...DESKTOP_SETTINGS } : {};
+    this.update = { version: "0.2.0", state: "up-to-date", latest: null, checkedAt: this.store.now(), notesUrl: null };
+    this.updateScript = opts.updateScript ?? "newer";
+    this.updateStepMs = opts.updateStepMs ?? 40;
     if (opts.wakeAfterMs && opts.wakeAfterMs > 0) {
       this.state = "connecting";
       const t = setTimeout(() => this.setConnection("connected"), opts.wakeAfterMs);
@@ -532,6 +565,73 @@ export class FakeBackend implements DriveBackend {
       this.publish(t);
       this.queue.push(t.id);
       void this.pump();
+    });
+  }
+
+  /* ------------------------------------------------------------ settings */
+
+  channels(): Promise<ChannelSetup> {
+    return this.call("channels", () => this.store.channels());
+  }
+  saveBotServer(ids: BotServerIds): Promise<void> {
+    return this.call("saveBotServer", () => this.store.saveBotServer(ids));
+  }
+  removeBotServer(guildId: string): Promise<void> {
+    return this.call("removeBotServer", () => this.store.removeBotServer(guildId));
+  }
+  renameDrive(driveId: DriveId, name: string): Promise<void> {
+    return this.call("renameDrive", () => {
+      this.store.renameDrive(driveId, name);
+      this.changed(driveId);
+    });
+  }
+  settings(): Promise<AppSettings> {
+    return this.call("settings", () => ({ ...this.app }));
+  }
+  setSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    return this.call("setSettings", () => {
+      for (const [k, v] of Object.entries(patch) as Array<[keyof AppSettings, unknown]>) {
+        if (!(k in this.app)) throw new DriveError(`This app has no setting "${k}"`, 400);
+        if (k === "parallelTransfers" && (typeof v !== "number" || v < 1 || v > 6)) throw new DriveError("Between 1 and 6 at once", 400);
+        (this.app as Record<string, unknown>)[k] = v;
+      }
+      return { ...this.app };
+    });
+  }
+  pickDownloadFolder(): Promise<string | null> {
+    return this.call("pickDownloadFolder", () => (this.capabilities.updates ? "D:\\Videos\\DiscVault" : null));
+  }
+  updates(): Promise<UpdateStatus> {
+    return this.call("updates", () => ({ ...this.update }));
+  }
+  private setUpdate(next: Partial<UpdateStatus>): void {
+    this.update = { ...this.update, ...next };
+    this.emit({ type: "update", status: { ...this.update } });
+  }
+  checkForUpdates(): Promise<UpdateStatus> {
+    return this.call("checkForUpdates", () => {
+      if (!this.capabilities.updates) throw new DriveError("This app doesn't update itself", 400);
+      if (this.update.state === "checking" || this.update.state === "downloading") return { ...this.update };
+      this.setUpdate({ state: "checking", error: undefined, progress: undefined });
+      const step = this.updateStepMs;
+      const later = (ms: number, fn: () => void) => {
+        const t = setTimeout(fn, ms);
+        (t as unknown as { unref?: () => void }).unref?.();
+      };
+      later(step, () => {
+        const checkedAt = this.store.now();
+        if (this.updateScript === "fail") return this.setUpdate({ state: "failed", checkedAt, error: "Couldn't reach GitHub to check for updates. Try again in a minute." });
+        if (this.updateScript === "none") return this.setUpdate({ state: "up-to-date", checkedAt, latest: null });
+        this.setUpdate({ state: "downloading", checkedAt, latest: "0.2.1", progress: 0, notesUrl: "https://github.com/Sayandeep1013/DiscVault/releases" });
+        [0.25, 0.5, 0.75, 1].forEach((p, i) => later(step * (i + 1), () => this.setUpdate(p < 1 ? { progress: p } : { state: "ready", progress: 1 })));
+      });
+      return { ...this.update };
+    });
+  }
+  installUpdate(): Promise<void> {
+    return this.call("installUpdate", () => {
+      if (this.update.state !== "ready") throw new DriveError("No update is ready yet", 409);
+      this.setUpdate({ version: this.update.latest ?? this.update.version, state: "up-to-date", latest: null, progress: undefined });
     });
   }
 

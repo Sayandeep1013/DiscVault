@@ -3,6 +3,8 @@ import { withStats, withTrashStats } from "../stats";
 import {
   type Account,
   type ActionResult,
+  type BotServerIds,
+  type ChannelSetup,
   type Drive,
   DriveError,
   type DriveFile,
@@ -78,6 +80,8 @@ export class FakeStore {
   private primary: UserId | null;
   /** Every account this store knows (the fixture's `me` and its `others`). */
   readonly accounts: Account[];
+  /** Vault channel and bot servers, by user id. */
+  private channelsBy = new Map<UserId, ChannelSetup>();
   private seq = 0;
   private clock: () => Date;
 
@@ -115,6 +119,7 @@ export class FakeStore {
         new Set([...this.folders, ...this.files].filter((x) => x.starred).map((x) => `${x.kind}:${x.id}`))
       );
     }
+    if (this.primary) this.channelsBy.set(this.primary, f.channels ?? { vault: null, bots: [] });
     for (const o of f.others ?? []) {
       this.recentsBy.set(o.account.id, new Map(o.recents.map((r) => [r.fileId, r.openedAt])));
       this.starsBy.set(o.account.id, new Set(o.stars));
@@ -696,6 +701,33 @@ export class FakeStore {
       ]);
     }
     return this.drive(i.driveId) as Drive;
+  }
+
+  /* ------------------------------------------------------------ settings */
+
+  channels(): ChannelSetup {
+    return clone(this.channelsBy.get(this.meId) ?? { vault: null, bots: [] });
+  }
+  saveBotServer(ids: BotServerIds): void {
+    const setup = this.channelsBy.get(this.meId);
+    const bot = setup?.bots.find((b) => b.guildId === ids.guildId);
+    if (!setup || !bot) throw new DriveError("No bot config found. Complete setup first.", 404);
+    if (!ids.vaultChannelIds.length || !ids.manifestChannelId.trim()) throw new DriveError("Missing required fields", 400);
+    bot.vaultChannelIds = [...ids.vaultChannelIds];
+    bot.manifestChannelId = ids.manifestChannelId.trim();
+  }
+  removeBotServer(guildId: string): void {
+    const setup = this.channelsBy.get(this.meId);
+    if (setup) setup.bots = setup.bots.filter((b) => b.guildId !== guildId);
+  }
+  renameDrive(driveId: DriveId, name: string): Drive {
+    const d = this.requireMember(driveId);
+    if (!this.isOwner(driveId)) throw new DriveError(MESSAGES.ownerOnly, 403);
+    const n = name.trim().replace(/\s+/g, " ");
+    if (!n) throw new DriveError(MESSAGES.emptyName, 400);
+    if (n.length > 100) throw new DriveError("A name can be at most 100 characters", 400);
+    d.name = n;
+    return this.drive(driveId) as Drive;
   }
 
   /* ------------------------------------------------------------ uploads */

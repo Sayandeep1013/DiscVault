@@ -2,6 +2,9 @@ import type {
   Account,
   ActionResult,
   AllAccountsListing,
+  AppSettings,
+  BotServerIds,
+  ChannelSetup,
   ConnectionState,
   Drive,
   DriveEvent,
@@ -22,6 +25,7 @@ import type {
   UploadItem,
   UploadPlan,
   UploadPlanRequest,
+  UpdateStatus,
   UserId,
 } from "./types";
 
@@ -121,6 +125,27 @@ export interface DriveBackend {
   download(items: ItemRef[]): Promise<void>;
   cancel(transferId: string): Promise<void>;
   retry(transferId: string): Promise<void>;
+
+  /* settings (T5): Settings shows a section only for what the backend has */
+  /** Your vault channel and bot servers (web: GET /api/user/bot-config). */
+  channels?(): Promise<ChannelSetup>;
+  /** Changes a bot server's channel ids (the bot token stays where it is). */
+  saveBotServer?(ids: BotServerIds): Promise<void>;
+  /** DiscVault stops using that bot; files already in its channels stay in Discord. */
+  removeBotServer?(guildId: string): Promise<void>;
+  /** Renames a drive you own. */
+  renameDrive?(driveId: DriveId, name: string): Promise<void>;
+  /** The app's own settings; only the keys present are shown (desktop: settings.json). */
+  settings?(): Promise<AppSettings>;
+  setSettings?(patch: Partial<AppSettings>): Promise<AppSettings>;
+  /** Pick the download folder (desktop: the Windows folder picker). null: cancelled. */
+  pickDownloadFolder?(): Promise<string | null>;
+  /** The installed version and the update in progress (capabilities.updates). */
+  updates?(): Promise<UpdateStatus>;
+  /** Check now; progress arrives as "update" events. */
+  checkForUpdates?(): Promise<UpdateStatus>;
+  /** Restart into a downloaded update. */
+  installUpdate?(): Promise<void>;
 
   /* push */
   /**

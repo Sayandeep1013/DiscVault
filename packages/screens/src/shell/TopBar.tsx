@@ -15,7 +15,7 @@ const THEME_LABEL = { light: "Light", dark: "Dark", system: "System" } as const;
  * that's [menu] [search] [avatar], with nothing off-screen.
  */
 export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; menuOpen?: boolean; menuRef?: Ref<HTMLButtonElement> }) {
-  const { me, connection, openDialog, transfers, panel, setPanel, theme, setTheme, links } = useDrive();
+  const { me, connection, openDialog, transfers, panel, setPanel, theme, setTheme, links, nav } = useDrive();
   const actions = useActions();
   const keys = useKeys();
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued").length;
@@ -26,7 +26,7 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
   const account: MenuEntry[] = [
     ...(accounts.length ? accounts : [{ type: "heading" as const, label: me ? `Signed in as ${me.name}` : "Not signed in" }]),
     ...(accounts.length ? [{ type: "separator" as const }] : []),
-    ...(links.settings ? [{ id: "settings", label: "Settings", icon: "settings" as const, keys: "Ctrl+,", onSelect: () => go(links.settings) }] : []),
+    { id: "settings", label: "Settings", icon: "settings", keys: "Ctrl+,", onSelect: () => nav.go({ view: "settings" }) },
     ...(links.classic ? [{ id: "classic", label: "Back to the classic site", icon: "external" as const, onSelect: () => go(links.classic) }] : []),
     {
       id: "transfers",

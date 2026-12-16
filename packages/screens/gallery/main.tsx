@@ -51,7 +51,19 @@ const click = (sel: string, name?: RegExp) => {
   el?.click();
 };
 
+/** Types into an input the way a person does, so React sees it. */
+const typeInto = (sel: string, text: string) => {
+  const el = document.querySelector<HTMLInputElement>(sel);
+  if (!el) return;
+  el.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, text);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const key = (k: string, opts: KeyboardEventInit = {}) =>
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...opts }));
+
 const series = (...path: string[]): Route => ({ view: "drive", driveId: V, path });
+const settings = (section?: string): Route => (section ? { view: "settings", section } : { view: "settings" });
 
 const SCENES: SceneDef[] = [
   { id: "drive-session", title: "Drive: Session 1, two acts selected, details", route: series("The Series", "Book 1", "Session 1"), scene: { selected: ["file:vv_b1s1a3", "file:vv_b1s1a4"], panel: "details" } },
@@ -129,6 +141,44 @@ const SCENES: SceneDef[] = [
       await wait(500);
     },
   },
+  { id: "settings-appearance", title: "Settings: Appearance (website)", route: settings("appearance"), web: true },
+  { id: "settings-drives", title: "Settings: Drives and channels (website)", route: settings("drives"), web: true },
+  { id: "settings-accounts", title: "Settings: Accounts, two signed in (desktop)", route: settings("accounts"), backend: { signedIn: "all", desktop: true } },
+  { id: "settings-transfers", title: "Settings: Transfers (desktop)", route: settings("transfers"), backend: { desktop: true } },
+  {
+    id: "settings-updates",
+    title: "Settings: Updates, downloading 0.2.1 (desktop)",
+    route: settings("updates"),
+    backend: { desktop: true, updateStepMs: 250 },
+    poke: async () => {
+      click("button", /^Check now$/);
+      await wait(600);
+    },
+  },
+  {
+    id: "settings-search",
+    title: "Settings: searching “folder”",
+    route: settings(),
+    backend: { desktop: true },
+    poke: async () => {
+      typeInto('input[aria-label="Search settings"]', "folder");
+      await wait(250);
+    },
+  },
+  {
+    id: "settings-jump",
+    title: "Ctrl+K “tray” opens Keep running in the tray, highlighted",
+    route: series("The Series"),
+    backend: { desktop: true },
+    poke: async () => {
+      key("k", { ctrlKey: true });
+      await wait(250);
+      typeInto('[role="dialog"] input', "tray");
+      await wait(400);
+      key("Enter");
+      await wait(500);
+    },
+  },
   { id: "accounts-add", title: "Desktop with one account: Add another account", route: series(), backend: { capabilities: { multiAccount: true } } },
   {
     id: "connecting",
@@ -189,7 +239,7 @@ function SceneApp({ def, backend, storage, theme }: { def: SceneDef; backend: Dr
       storage={storage}
       theme={theme}
       scene={scene}
-      links={{ setup: "#setup", settings: "#settings", classic: "#classic" }}
+      links={{ setup: "#setup", classic: "#classic", help: "#help", pickChannel: "#pick-channel", addBot: "#add-bot", codes: "#codes" }}
       now={fixtureNow}
     />
   );

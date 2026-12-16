@@ -15,12 +15,16 @@ import { Rail } from "../shell/Rail";
 import { TopBar } from "../shell/TopBar";
 import { FolderView } from "../views/FolderView";
 import { AllAccountsView } from "../views/AllAccountsView";
+import { useSettingsEnv } from "../settings/data";
+import { SETTINGS, sectionTitle, visibleSettings } from "../settings/registry";
+import { SettingsView } from "../settings/SettingsView";
 import { PlaceView, SharedView } from "../views/PlaceView";
 import { SearchView } from "../views/SearchView";
 import { Welcome } from "../views/Welcome";
 import { useActions } from "./actions";
 import {
   DriveContext,
+  type Density,
   type DriveContextValue,
   type DialogState,
   type HostLinks,
@@ -58,12 +62,23 @@ export interface DriveAppProps {
   scene?: Scene;
   /** The clock behind "gone in 28 days" and the date columns. Default: the real one. */
   now?: () => Date;
+  /** A message for the top of Settings, from the host ("You cancelled on Discord's screen"). */
+  settingsNotice?: string | null;
   className?: string;
 }
 
 const realNow = () => new Date();
 
-const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel", sort: "dv-sort", singleKeys: "dv-single-keys" };
+const STORE_KEYS = {
+  theme: "dv-theme",
+  view: "dv-view",
+  lastDrive: LAST_DRIVE_KEY,
+  panel: "dv-panel",
+  sort: "dv-sort",
+  singleKeys: "dv-single-keys",
+  density: "dv-density",
+  motion: "dv-reduce-motion",
+};
 
 function readSorts(storage: StorageLike | null): Record<string, SortState> {
   try {
@@ -73,6 +88,16 @@ function readSorts(storage: StorageLike | null): Record<string, SortState> {
   } catch {
     return {};
   }
+}
+
+/** Appearance choices that apply to the whole app (DvRoot), remembered here. */
+interface Look {
+  theme: Theme;
+  setTheme: (t: Theme) => void;
+  density: Density;
+  setDensity: (d: Density) => void;
+  reduceMotion: boolean;
+  setReduceMotion: (on: boolean) => void;
 }
 
 function readPref<T extends string>(storage: StorageLike | null, key: string, ok: readonly T[], fallback: T): T {
@@ -99,21 +124,42 @@ function defaultStorage(): StorageLike | null {
 export function DriveApp(props: DriveAppProps) {
   const storage = props.storage === undefined ? defaultStorage() : props.storage;
   const [theme, setThemeState] = useState<Theme>(() => readPref(storage, STORE_KEYS.theme, ["light", "dark", "system"], props.theme ?? "system"));
-  const setTheme = useCallback(
-    (t: Theme) => {
-      setThemeState(t);
+  const [density, setDensityState] = useState<Density>(() => readPref(storage, STORE_KEYS.density, ["comfortable", "compact"], "comfortable"));
+  const [reduceMotion, setMotionState] = useState(() => readPref(storage, STORE_KEYS.motion, ["on", "off"], "off") === "on");
+  const remember = useCallback(
+    (key: string, value: string) => {
       try {
-        storage?.setItem(STORE_KEYS.theme, t);
+        storage?.setItem(key, value);
       } catch {
         /* ignore */
       }
     },
     [storage]
   );
+  const look: Look = useMemo(
+    () => ({
+      theme,
+      setTheme: (t: Theme) => {
+        setThemeState(t);
+        remember(STORE_KEYS.theme, t);
+      },
+      density,
+      setDensity: (d: Density) => {
+        setDensityState(d);
+        remember(STORE_KEYS.density, d);
+      },
+      reduceMotion,
+      setReduceMotion: (on: boolean) => {
+        setMotionState(on);
+        remember(STORE_KEYS.motion, on ? "on" : "off");
+      },
+    }),
+    [theme, density, reduceMotion, remember]
+  );
   return (
-    <DvRoot theme={theme} className={cx("dv-app-root", props.className)}>
+    <DvRoot theme={theme} density={density} reduceMotion={reduceMotion} className={cx("dv-app-root", props.className)}>
       <ToastProvider>
-        <Shell {...props} storage={storage} theme={theme} setTheme={setTheme} />
+        <Shell {...props} storage={storage} look={look} />
       </ToastProvider>
     </DvRoot>
   );
@@ -126,10 +172,13 @@ function Shell({
   pickers = browserPickers,
   storage = null,
   scene,
-  theme,
-  setTheme,
+  look,
   now = realNow,
-}: DriveAppProps & { theme: Theme; setTheme: (t: Theme) => void; storage: StorageLike | null }) {
+  settingsNotice = null,
+}: DriveAppProps & { look: Look; storage: StorageLike | null }) {
+  const { theme, setTheme } = look;
+  const [settingFocus, setSettingFocus] = useState<string | null>(null);
+  const [notice, setNotice] = useState(settingsNotice);
   const [store] = useState(() => new DriveStore(storage));
   const [connection, setConnection] = useState<ConnectionState>(() => backend.connection());
   const [transfers, setTransfers] = useState<Transfer[]>([]);
@@ -206,6 +255,8 @@ function Shell({
         } else if (e.type === "connection") {
           setConnection(e.state);
           if (e.state === "connected") store.retryFailed();
+        } else if (e.type === "update") {
+          store.set("updates", () => e.status);
         } else if (e.type === "account") {
           // Someone else's drives now: drop every list and load again as them. "Open as" ends
           // unless this is the account it opened.
@@ -297,6 +348,19 @@ function Shell({
     now,
     openedAs,
     setOpenedAs,
+    density: look.density,
+    setDensity: look.setDensity,
+    reduceMotion: look.reduceMotion,
+    setReduceMotion: look.setReduceMotion,
+    openSetting: (id: string) => {
+      const def = SETTINGS.find((x) => x.id === id);
+      setSettingFocus(id);
+      nav.go({ view: "settings", section: def?.section });
+    },
+    settingFocus,
+    clearSettingFocus: () => setSettingFocus(null),
+    settingsNotice: notice,
+    dismissSettingsNotice: () => setNotice(null),
   };
 
   return (
@@ -353,6 +417,22 @@ function Screen({
   const actions = useActions();
   const { multi, accounts, many } = useAccounts();
   const all = useAllAccounts();
+  const settingsEnv = useSettingsEnv();
+  // Every setting this backend has, by its label (Ctrl+K opens it and highlights it).
+  const settingCommands = useMemo(
+    (): Command[] =>
+      visibleSettings(settingsEnv).map((d) => ({
+        id: `set-${d.id}`,
+        label: d.label,
+        icon: "settings",
+        hint: sectionTitle(d.section),
+        words: `${d.words ?? ""} setting`,
+        searchOnly: true,
+        run: () => ctx.openSetting(d.id),
+      })),
+    // biome-ignore lint/correctness/useExhaustiveDependencies: openSetting only closes over nav
+    [settingsEnv, nav]
+  );
   const toast = useToast();
   // An Explorer drop where no folder is open (Starred, Trash…): say where to drop instead.
   const toastRef = useRef(toast);
@@ -445,7 +525,7 @@ function Screen({
   useHotkey(keys.transfers, () => setPanel(panel === "transfers" ? null : "transfers"));
   useHotkey(keys.help, () => openDialog({ kind: "keys" }), noDialog);
   useHotkey("?", () => openDialog({ kind: "keys" }), noDialog && ctx.singleKeys);
-  useHotkey("Ctrl+,", () => links.settings && window.location.assign(links.settings), noDialog && !!links.settings);
+  useHotkey("Ctrl+,", () => nav.go({ view: "settings" }), noDialog);
 
   // The phone drawer: closing it gives focus back to the menu button. A window widened past the
   // drawer's breakpoint closes it, so nothing stays inert behind a rail that isn't a drawer anymore.
@@ -513,7 +593,8 @@ function Screen({
       { id: "set-view-list", label: "Show as a list", icon: "list", words: "view rows details layout", hint: view === "list" ? "On" : "View", run: () => setView("list") },
       { id: "set-view-grid", label: "Show as a grid", icon: "grid", words: "view tiles thumbnails layout", hint: view === "grid" ? "On" : "View", run: () => setView("grid") },
       { id: "set-details", label: panel === "details" ? "Hide details" : "Show details", icon: "details", keys: keys.details, words: "info panel pieces", run: () => setPanel(panel === "details" ? null : "details") },
-      ...(links.settings ? [{ id: "set-account", label: "Account settings", icon: "settings" as const, keys: "Ctrl+,", words: "settings preferences bot channel vault", run: () => window.location.assign(links.settings as string) }] : []),
+      { id: "go-settings", label: "Settings", icon: "settings", keys: "Ctrl+,", words: "settings preferences options account", run: () => nav.go({ view: "settings" }) },
+      ...settingCommands,
       ...(links.help ? [{ id: "help", label: "Help: how DiscVault works", icon: "info" as const, words: "help guide pieces faq how", run: () => window.location.assign(links.help as string) }] : []),
       ...(links.classic ? [{ id: "classic", label: "Open the classic site", icon: "external" as const, words: "old previous", run: () => window.location.assign(links.classic as string) }] : []),
       ...accountCommands(),
@@ -527,7 +608,7 @@ function Screen({
     ];
     return list;
     // biome-ignore lint/correctness/useExhaustiveDependencies: rebuilt when what it shows changes
-  }, [drives, loc.drive, theme, view, panel, links, nav, backend, keys, accounts, me, all.data]);
+  }, [drives, loc.drive, theme, view, panel, links, nav, backend, keys, accounts, me, all.data, settingCommands]);
 
   /** Switch to each other account, All accounts, Add another account, and Open this drive as… */
   function accountCommands(): Command[] {
@@ -554,7 +635,10 @@ function Screen({
   }, [route.view, multi, nav]);
 
   // Signed out, or signed in with nowhere to keep files: the first-run guide.
-  const needsWelcome = me === null || (me && !me.hasVault && !me.hasDrives && drives !== undefined && drives.length === 0);
+  // Settings stays open to anyone signed in: a new account comes back there from Pick the channel,
+  // with what went wrong at the top.
+  const needsWelcome =
+    me === null || (me && route.view !== "settings" && !me.hasVault && !me.hasDrives && drives !== undefined && drives.length === 0);
 
   const dialogEl = (() => {
     if (!dialog) return null;
@@ -619,7 +703,8 @@ function Screen({
     .join(" · ");
 
   let content: ReactNode;
-  if (route.view === "all") content = <AllAccountsView />;
+  if (route.view === "settings") content = <SettingsView />;
+  else if (route.view === "all") content = <AllAccountsView />;
   else if (route.view === "shared") content = <SharedView />;
   else if (route.view === "search") content = <SearchView route={route} selected={selected} onSelectionChange={setSelected} />;
   else if (route.view !== "drive") content = <PlaceView loc={loc} selected={selected} onSelectionChange={setSelected} />;
@@ -731,7 +816,7 @@ function Screen({
         <TopBar onMenu={() => setDrawer(!drawer)} menuOpen={drawer} menuRef={menuBtn} />
         <OpenedAsBanner />
         {content}
-        <StatusLine count={items.length} selection={selItems} hints={hints} />
+        {route.view === "settings" ? null : <StatusLine count={items.length} selection={selItems} hints={hints} />}
       </main>
       {panel === "details" ? (
         <DetailsPanel loc={loc} selection={selItems} drives={drives} onClose={() => setPanel(null)} />

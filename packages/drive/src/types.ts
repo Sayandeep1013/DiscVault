@@ -293,6 +293,76 @@ export interface AllAccountsListing {
   starred: Array<FromAccount<DriveItem>>;
 }
 
+/* ----------------------------------------------------------------- settings (T5) */
+
+/** The channel picked on Discord's own screen ("Pick the channel"): where uploads go. Ids only, never the webhook. */
+export interface VaultChannel {
+  guildId: string;
+  channelId: string;
+  connectedAt: string;
+}
+
+/** A Discord server reached through the person's own bot (the old, advanced way). */
+export interface BotServer {
+  guildId: string;
+  guildName: string;
+  botUsername: string;
+  vaultChannelIds: string[];
+  manifestChannelId: string;
+}
+
+/** Where this account's uploads can go. */
+export interface ChannelSetup {
+  vault: VaultChannel | null;
+  bots: BotServer[];
+}
+
+/** A bot server's channel ids, as Settings edits them. */
+export interface BotServerIds {
+  guildId: string;
+  vaultChannelIds: string[];
+  manifestChannelId: string;
+}
+
+/**
+ * The app's own settings (desktop: settings.json). Settings shows a row only for the keys the
+ * backend sends, so a backend without a setting simply leaves it out.
+ */
+export interface AppSettings {
+  /** Files moving at once, 1-6. */
+  parallelTransfers?: number;
+  /** Where downloads go; null: Windows' Downloads folder. */
+  downloadFolder?: string | null;
+  /** Ask where to save each download. */
+  askWhereToSave?: boolean;
+  startWithWindows?: boolean;
+  /** Start in the tray, without a window. */
+  startMinimized?: boolean;
+  /** Closing the window keeps DiscVault running in the tray. */
+  closeToTray?: boolean;
+  /** Download updates by themselves (they install on the next start). */
+  autoUpdate?: boolean;
+  updateChannel?: "stable" | "beta";
+}
+
+export type UpdateState = "idle" | "checking" | "up-to-date" | "available" | "downloading" | "ready" | "failed";
+
+/** The app's own updates (capabilities.updates): never stuck, always with a percentage or Retry (R-D8). */
+export interface UpdateStatus {
+  /** Installed: "0.2.0". */
+  version: string;
+  state: UpdateState;
+  /** The newest version found, when there is one. */
+  latest?: string | null;
+  /** 0-1 while downloading. */
+  progress?: number;
+  /** Why the check or the download failed, in words. */
+  error?: string;
+  checkedAt?: string | null;
+  /** What's new in `latest`. */
+  notesUrl?: string | null;
+}
+
 /* ------------------------------------------------------------------- events */
 
 export type ConnectionState = "connected" | "connecting" | "offline";
@@ -303,7 +373,9 @@ export type DriveEvent =
   | { type: "changed"; driveId?: DriveId }
   | { type: "connection"; state: ConnectionState }
   /** The active account changed (switch, add, sign out of one): everything on screen is someone else's now. */
-  | { type: "account"; accountId: UserId | null };
+  | { type: "account"; accountId: UserId | null }
+  /** An update check or download moved on (capabilities.updates). */
+  | { type: "update"; status: UpdateStatus };
 
 /** An error the server or the engine gave, with its words kept for the screen. */
 export class DriveError extends Error {

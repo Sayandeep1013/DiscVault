@@ -1,8 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { JoinView } from "@/site/JoinView";
-import { signOutHere } from "@/site/session";
-import { LoadFailedRow } from "@/site/settings-parts";
 import { botIdFromToken, botInviteUrl, driveHrefFromHome, signInError, signInHref } from "@/site/links";
 
 // The website around the drive: the invite page's words, sign-in errors, and the small rules the
@@ -55,53 +53,5 @@ describe("site rules", () => {
     expect(botIdFromToken(token)).toBe("123456789012345678");
     expect(botIdFromToken("not a token")).toBeNull();
     expect(botInviteUrl("123456789012345678")).toContain("permissions=101376");
-  });
-});
-
-describe("Settings", () => {
-  const storage = () => {
-    const data = new Map<string, string>([
-      ["dv-drive:v1:me", "{}"],
-      ["dv-drive:v1:100000000000000001:drives", "[]"],
-      ["dv-last-drive", "sp_x"],
-      ["dv-theme", "dark"],
-    ]);
-    return {
-      data,
-      getItem: (k: string) => data.get(k) ?? null,
-      setItem: (k: string, v: string) => void data.set(k, v),
-      removeItem: (k: string) => void data.delete(k),
-      get length() {
-        return data.size;
-      },
-      key: (i: number) => [...data.keys()][i] ?? null,
-    };
-  };
-
-  it("Sign out forgets the saved drives and the last drive, and ends the session", async () => {
-    const s = storage();
-    const calls: string[] = [];
-    const ok = (async (u: string, i?: RequestInit) => {
-      calls.push(`${i?.method} ${u}`);
-      return new Response("{}", { status: 200 });
-    }) as unknown as typeof fetch;
-    expect(await signOutHere(ok, s)).toBeNull();
-    expect(calls).toEqual(["POST /api/auth/logout"]);
-    expect([...s.data.keys()]).toEqual(["dv-theme"]);
-  });
-
-  it("Sign out still forgets this browser's copy when the server can't be reached, and says so", async () => {
-    const s = storage();
-    const down = (async () => {
-      throw new TypeError("fetch failed");
-    }) as unknown as typeof fetch;
-    expect(await signOutHere(down, s)).toMatch(/Couldn't reach DiscVault to sign out/);
-    expect([...s.data.keys()]).toEqual(["dv-theme"]);
-  });
-
-  it("a section that didn't load says so, with its action, instead of a skeleton", () => {
-    const html = renderToStaticMarkup(<LoadFailedRow what="Your drives" action={<button type="button">Try again</button>} />);
-    expect(html).toContain("Your drives didn&#x27;t load");
-    expect(html).toContain("Try again");
   });
 });

@@ -63,6 +63,8 @@ const PAGES = [
   { name: "home-signed-out", path: "/", signedIn: false },
   { name: "setup", path: "/setup", signedIn: true },
   { name: "settings", path: "/settings", signedIn: true },
+  { name: "settings-drives", path: "/settings/drives", signedIn: true },
+  { name: "settings-connect-error", path: "/settings/drives?connect_error=access_denied", signedIn: true },
   { name: "help", path: "/help", signedIn: true },
   { name: "join", path: "/join/AbCd1234efgh", signedIn: false },
   { name: "cli-success", path: "/auth/cli-success", signedIn: false },
