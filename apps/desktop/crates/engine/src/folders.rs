@@ -600,16 +600,17 @@ impl Folders {
                     .into(),
             ),
         }
-        let ids: Vec<String> = inside.iter().map(|f| f.id.clone()).collect();
-        let gone = a.api.purge_folders(&a.session, &ids).await.map_err(|e| e.to_string())?;
-        if gone.len() < ids.len() {
-            return Err(format!(
-                "{} of {} folders were removed; the rest are in Trash. Empty it from there.",
-                gone.len(),
-                ids.len()
-            ));
+        // the folders inside went to Trash with it, and go for good with it
+        // (the server answers with the top folder's id only)
+        let gone = a
+            .api
+            .purge_folders(&a.session, std::slice::from_ref(&top.id))
+            .await
+            .map_err(|e| format!("{e}. The folder is in Trash: empty it from there."))?;
+        if !gone.contains(&top.id) {
+            return Err("The folder went to Trash but couldn't be deleted for good. Empty it from there.".into());
         }
-        Ok(gone.len())
+        Ok(inside.len())
     }
 }
 

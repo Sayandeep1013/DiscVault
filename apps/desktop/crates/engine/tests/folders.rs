@@ -53,6 +53,8 @@ struct Store {
     /// Folders brought back from Trash, and deleted for good.
     restores: usize,
     purges: usize,
+    /// Deleting for good is refused.
+    refuse_purge: bool,
 }
 
 impl Store {
@@ -200,9 +202,40 @@ impl Respond for FakeVault {
             }
             ("DELETE", "/api/v2/trash") => {
                 st.purges += 1;
-                let folders = body()["folders"].clone();
+                let asked: Vec<String> = body()["folders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect();
+                if st.refuse_purge {
+                    return ResponseTemplate::new(200).set_body_json(json!({
+                        "deleted": { "files": [], "folders": [] }, "removedByApp": [], "failed": [],
+                        "refused": asked.iter().map(|id| json!({ "kind": "folder", "id": id, "status": 404 })).collect::<Vec<_>>(),
+                    }));
+                }
+                // as the server does: a folder goes with everything trashed
+                // with it, and only the folders asked for that were still in
+                // Trash on their own are listed
+                let path_of = |id: &str| st.folders.iter().find(|(i, _)| i == id).map(|(_, p)| p.to_lowercase());
+                let tops: Vec<String> = asked
+                    .iter()
+                    .filter(|id| {
+                        let Some(p) = path_of(id) else { return false };
+                        !asked
+                            .iter()
+                            .filter_map(|other| path_of(other))
+                            .any(|o| p.starts_with(&format!("{o}/")))
+                    })
+                    .cloned()
+                    .collect();
+                let roots: Vec<String> = tops.iter().filter_map(|id| path_of(id)).collect();
+                st.folders.retain(|(_, p)| {
+                    let p = p.to_lowercase();
+                    !roots.iter().any(|r| p == *r || p.starts_with(&format!("{r}/")))
+                });
                 ResponseTemplate::new(200).set_body_json(json!({
-                    "deleted": { "files": [], "folders": folders }, "removedByApp": [], "failed": [], "refused": [],
+                    "deleted": { "files": [], "folders": tops }, "removedByApp": [], "failed": [], "refused": [],
                 }))
             }
             ("GET", "/api/v2/folders") => {
@@ -1042,8 +1075,26 @@ async fn a_folder_that_got_files_after_the_check_is_never_deleted_for_good() {
         st.hide_files = false;
         st.ensure("Empty/Inner");
     }
+    // the server's answer lists the top folder only: the one inside went with it
     assert_eq!(b.folders.remove_empty_folder(DRIVE, "Empty").await, Ok(2));
-    assert_eq!(b.store.lock().unwrap().purges, 1);
+    {
+        let st = b.store.lock().unwrap();
+        assert_eq!(st.purges, 1);
+        assert!(
+            !st.folders.iter().any(|(_, p)| p.starts_with("Empty")),
+            "{:?}",
+            st.folders
+        );
+    }
+
+    // refused for good: it says the folder is in Trash, and nothing about counts
+    {
+        let mut st = b.store.lock().unwrap();
+        st.refuse_purge = true;
+        st.ensure("Empty 2/Inner");
+    }
+    let e = b.folders.remove_empty_folder(DRIVE, "Empty 2").await.unwrap_err();
+    assert!(e.contains("Trash") && !e.contains(" of "), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

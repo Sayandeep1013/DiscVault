@@ -327,7 +327,7 @@ pub(crate) struct Hands {
     /// tests, which never touch it.
     slot: Option<platform::SessionSlot>,
     /// Whole-folder uploads and downloads of this account's sign-in (`folders.rs`).
-    folder_batches: folders::Batches,
+    pub(crate) folder_batches: folders::Batches,
 }
 
 /// A new version on disk and the installer's handle to it.
@@ -2327,7 +2327,7 @@ impl Hands {
 
 /// What folder batches (`folders.rs`) get from the worker: its sign-in, its
 /// webhook client, its event stream and its delete list.
-struct FolderHost(Arc<Hands>);
+pub(crate) struct FolderHost(pub(crate) Arc<Hands>);
 
 impl folders::Host for FolderHost {
     fn access(&self) -> Result<folders::Access, String> {
