@@ -8,7 +8,7 @@ import { type Command, SearchPalette } from "../dialogs/SearchPalette";
 import { InviteDialog, MembersDialog } from "../dialogs/Sharing";
 import { UploadDialog } from "../dialogs/UploadDialog";
 import { itemsByKey } from "../lib/items";
-import { browserPickers, type Pickers } from "../lib/pick";
+import { browserPickers, nativeDropTargets, type Pickers } from "../lib/pick";
 import { LoadFailed } from "../parts/LoadFailed";
 import { DetailsPanel, TransfersPanel } from "../parts/Panels";
 import { Rail } from "../shell/Rail";
@@ -327,6 +327,16 @@ function Screen({
   const { nav, me, drives, panel, setPanel, dialog, openDialog, closeDialog, pickers, transfers, backend, theme, setTheme, view, setView, links } = ctx;
   const actions = useActions();
   const toast = useToast();
+  // An Explorer drop where no folder is open (Starred, Trash…): say where to drop instead.
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  useEffect(() => {
+    if (!backend.onNativeDrop) return;
+    return backend.onNativeDrop((e) => {
+      if (e.type !== "drop" || !e.paths.length || (nativeDropTargets.get(backend) ?? 0) > 0) return;
+      toastRef.current.show({ icon: "upload", message: "To upload, open a drive or a folder, then drop the files on it." });
+    });
+  }, [backend]);
   const loc = useLoc(route, lastDrive);
   const placeListing = useListing(loc.place);
   const searchListing = useSearchListing(route.view === "search" ? route : null);

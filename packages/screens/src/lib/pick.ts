@@ -11,7 +11,39 @@ export interface UploadEntry {
 export interface Pickers {
   files(): Promise<UploadEntry[] | null>;
   folder(): Promise<UploadEntry[] | null>;
+  /**
+   * Paths dropped from Explorer (backend.onNativeDrop), walked into entries: a folder brings its
+   * tree ("The Series/Book 1/Act 1.mp4") and its empty folders, every file its size. Required
+   * with a backend that has onNativeDrop: without it a drop is refused (a path alone can't say
+   * whether it's a folder, or how big it is).
+   */
+  fromPaths?(paths: string[]): Promise<DroppedTree>;
 }
+
+/** What a drop holds: the files, every folder (empty ones too), and whether any folder came. */
+export interface DroppedTree {
+  entries: UploadEntry[];
+  folders: string[];
+  hasFolders: boolean;
+}
+
+/** "D:\\Videos\\Act 1.mp4" → "Act 1.mp4". */
+export const baseName = (path: string): string => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+
+/** Why a native drop can't be read: the host passed no Pickers.fromPaths. */
+export const NO_PATH_WALK = "This app can't read dropped files yet. Use Upload files or Upload a folder instead.";
+
+/** Dropped paths as entries, through the host's walk. Refuses without one (never 0-byte guesses). */
+export async function entriesFromPaths(paths: readonly string[], pickers: Pickers): Promise<DroppedTree> {
+  if (!pickers.fromPaths) throw new Error(NO_PATH_WALK);
+  return pickers.fromPaths([...paths]);
+}
+
+/**
+ * How many folder views take Explorer drops right now, per backend: with none on screen (Starred,
+ * Settings…), DriveApp says where to drop instead.
+ */
+export const nativeDropTargets = new WeakMap<object, number>();
 
 function pick(dir: boolean): Promise<UploadEntry[] | null> {
   return new Promise((resolve) => {
@@ -79,7 +111,7 @@ async function walk(entry: FsEntry, prefix: string, out: UploadEntry[], dirs: st
 }
 
 /** Files and folders dropped from the desktop, walked into entries (folders keep their tree). */
-export async function entriesFromDrop(dt: DataTransfer): Promise<{ entries: UploadEntry[]; folders: string[]; hasFolders: boolean }> {
+export async function entriesFromDrop(dt: DataTransfer): Promise<DroppedTree> {
   const out: UploadEntry[] = [];
   const dirs: string[] = [];
   const items = Array.from(dt.items ?? []);
