@@ -292,6 +292,117 @@ pub struct Account {
     pub vault: Option<String>,
 }
 
+/// An account as every row, drive and listing names it: Discord user id,
+/// username and picture. The 0.1.x account's id is `0.1.x` until the server
+/// confirms it (then an `accountConfirmed` event says its real id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AccountTag {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+/// One account in the switcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRow {
+    #[serde(flatten)]
+    pub tag: AccountTag,
+    /// The account the window shows.
+    pub active: bool,
+    /// False once the server ended its session: Add account signs it in again.
+    pub signed_in: bool,
+}
+
+/// A drive in the "All accounts" view. A drive two of your accounts can see
+/// is listed once, under the account with the most rights on it (owner, then
+/// upload); `via_accounts` lists every account that sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AllDrive {
+    #[serde(flatten)]
+    pub drive: ServerTile,
+    pub account: AccountTag,
+    pub via_accounts: Vec<String>,
+}
+
+/// A file in the "All accounts" view: like [`AllDrive`], once per drive and
+/// file, under the account that may do the most with it (edit, then delete).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AllFile {
+    #[serde(flatten)]
+    pub file: FileRow,
+    pub account: AccountTag,
+    pub via_accounts: Vec<String>,
+}
+
+/// Every account's drives and files together, from what each last read: no
+/// network call.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct AllListing {
+    pub drives: Vec<AllDrive>,
+    pub files: Vec<AllFile>,
+}
+
+/// What a window asks about accounts. Commands for one account's files and
+/// transfers stay `worker::Cmd`, sent to that account (or the active one).
+/// JSON: `{ "ask": "switchAccount", "account": "111" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "ask", rename_all = "camelCase")]
+pub enum AccountAsk {
+    /// The switcher's list again (an `accounts` event).
+    ListAccounts,
+    /// Sign in one more Discord account in the browser.
+    AddAccount,
+    /// Stop waiting for the browser.
+    CancelAddAccount,
+    /// Show this account (id, or name). Transfers of the others carry on.
+    SwitchAccount { account: String },
+    /// Sign this account out of this PC; the others stay signed in.
+    SignOutAccount { account: String },
+    /// Every account's drives and files together (an `allAccounts` event).
+    ListAll,
+    /// Show one drive as one account without switching ("Open as…").
+    OpenAs { account: String, drive: String },
+    /// A `discvault://open?account=<id>&drive=<id>` link, as a second
+    /// launch passes it.
+    OpenLink { url: String },
+}
+
+/// What changed about the accounts. JSON: `{ "event": "accounts", "data": [ … ] }`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "event", content = "data", rename_all = "camelCase")]
+pub enum AccountsEvent {
+    /// The switcher's list, after a start, add, switch or sign-out, a name
+    /// or picture that changed, or a session the server ended.
+    Accounts(Vec<AccountRow>),
+    /// The add-account browser flow.
+    Adding(Step),
+    /// An account was added, or signed in again.
+    AccountAdded(AccountTag),
+    /// The 0.1.x account's stand-in id is now its real one: events for
+    /// `from` that are still on their way belong to `to`.
+    AccountConfirmed { from: String, to: String },
+    /// That account is off this PC now.
+    AccountSignedOut(String),
+    /// Every account's drives and files together.
+    AllAccounts(AllListing),
+    /// Show this drive as this account (Open as…, or a link).
+    OpenDrive { account: AccountTag, drive: String },
+    /// Something about accounts went wrong, for the status line.
+    Problem(String),
+}
+
 /// The window's look, saved in `settings.json` by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Skin {
@@ -401,6 +512,36 @@ mod tests {
 
     fn json<T: Serialize>(v: &T) -> String {
         serde_json::to_string(v).unwrap()
+    }
+
+    #[test]
+    fn account_data_reads_well_in_a_webview() {
+        let tag = AccountTag {
+            id: "111".into(),
+            name: "rein1013".into(),
+            avatar: None,
+        };
+        let row = AccountRow {
+            tag: tag.clone(),
+            active: true,
+            signed_in: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            serde_json::json!({"id": "111", "name": "rein1013", "avatar": null, "active": true, "signedIn": true})
+        );
+        let e = AccountsEvent::OpenDrive {
+            account: tag,
+            drive: "drv_1".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"event": "openDrive", "data": {"account": {"id": "111", "name": "rein1013", "avatar": null}, "drive": "drv_1"}})
+        );
+        let ask: AccountAsk = serde_json::from_str(r#"{"ask":"switchAccount","account":"222"}"#).unwrap();
+        assert_eq!(ask, AccountAsk::SwitchAccount { account: "222".into() });
+        let ask: AccountAsk = serde_json::from_str(r#"{"ask":"addAccount"}"#).unwrap();
+        assert_eq!(ask, AccountAsk::AddAccount);
     }
 
     #[test]

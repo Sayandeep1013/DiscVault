@@ -31,18 +31,37 @@
 //! the list before each save is kept as `accounts.json.bak`. A list that
 //! can't be read is never saved over, and no account's folder is swept away
 //! on its word ([`AccountStore::open`]).
+//!
+//! [`Engine`] runs every signed-in account at once: one worker per account,
+//! each with its own session, files and transfers. So a request always goes
+//! out with its own account's token, a transfer stays with the account that
+//! started it whatever the window shows, and one account's file names never
+//! show under another. Its events come tagged with their account.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc, Arc, Mutex, MutexGuard, Weak,
+    },
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
+use vault_core::{
+    api::{ApiClient, Session},
+    browser::{self, FlowError, BROWSER_WAIT},
+};
 
 use crate::{
+    model::{
+        AccountAsk, AccountRow, AccountTag, AccountsEvent, AllDrive, AllFile, AllListing, FileRow, Gate, ServerTile,
+        Step,
+    },
     platform::{self, CredentialStore, SessionSlot},
     store,
+    worker::{open_in_browser, Cmd, Event, Hands, Sink, Waker},
 };
 
 /// The id the 0.1.x account goes by until the server says who it is. Never a
@@ -743,6 +762,816 @@ impl AccountStore {
     }
 }
 
+// ------------------------------------------------------------------ the engine
+
+/// What the accounts engine sends a window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Out {
+    /// One account's worker event, tagged with that account's id.
+    Account { account: String, event: Event },
+    /// The app's own (updates), whichever account is shown.
+    App(Event),
+    /// About the accounts themselves.
+    Accounts(AccountsEvent),
+}
+
+/// A `discvault://` link the engine acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// `discvault://open?account=<id or name>&drive=<id>`: show that drive as
+    /// that account ("Open as…"), for testing sharing with two accounts.
+    Open { account: String, drive: String },
+}
+
+/// Ids and names in a link: letters, digits, `-`, `_` and `.`, at most 128.
+fn link_part_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Reads a `discvault://open?account=…&drive=…` link (any case for the
+/// scheme, with or without `//`). `None` for anything else.
+pub fn parse_link(url: &str) -> Option<Link> {
+    let url = url.trim();
+    let scheme = url.get(..10)?;
+    if !scheme.eq_ignore_ascii_case("discvault:") {
+        return None;
+    }
+    let rest = url[10..].trim_start_matches('/');
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (what, query) = rest.split_once('?')?;
+    if !what.trim_end_matches('/').eq_ignore_ascii_case("open") {
+        return None;
+    }
+    let (mut account, mut drive) = (None, None);
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        match key {
+            "account" => account = Some(percent_decode(value)?),
+            "drive" => drive = Some(percent_decode(value)?),
+            _ => {}
+        }
+    }
+    let (account, drive) = (account?, drive?);
+    (link_part_ok(&account) && link_part_ok(&drive)).then_some(Link::Open { account, drive })
+}
+
+/// What a launch was asked to open: a `discvault://` link among its
+/// arguments, or `--open-as <account> --drive <drive>`.
+pub fn link_from_args(args: &[String]) -> Option<Link> {
+    if let Some(link) = args.iter().find_map(|a| parse_link(a.as_str())) {
+        return Some(link);
+    }
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let (account, drive) = (value("--open-as")?, value("--drive")?);
+    (link_part_ok(&account) && link_part_ok(&drive)).then_some(Link::Open { account, drive })
+}
+
+/// One account's catalogue, for [`merge`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub account: AccountTag,
+    pub drives: Vec<ServerTile>,
+    pub files: Vec<FileRow>,
+}
+
+fn drive_rank(d: &ServerTile) -> u8 {
+    u8::from(d.owner) * 2 + u8::from(d.can_upload)
+}
+
+fn file_rank(f: &FileRow) -> u8 {
+    u8::from(f.can_edit) * 2 + u8::from(f.can_delete)
+}
+
+fn push_unique(list: &mut Vec<String>, id: &str) {
+    if !list.iter().any(|x| x == id) {
+        list.push(id.to_owned());
+    }
+}
+
+/// The "All accounts" view: every account's drives and files, each tagged
+/// with its account. A drive (or a file in it) that several accounts see is
+/// listed once, under the account with the most rights on it; on a tie, the
+/// earlier part (put the active account first). A drive without an id of its
+/// own (an older server's whole library, "Other files") is its account's alone.
+pub fn merge(parts: Vec<Part>) -> AllListing {
+    let mut out = AllListing::default();
+    let mut drive_at: HashMap<String, usize> = HashMap::new();
+    let mut file_at: HashMap<(String, String), usize> = HashMap::new();
+    for part in parts {
+        let own = |id: &str| format!("{}\u{0}{id}", part.account.id);
+        for d in part.drives {
+            let key = if d.implicit || d.id.is_empty() {
+                own(&d.id)
+            } else {
+                d.id.clone()
+            };
+            match drive_at.get(&key) {
+                Some(&i) => {
+                    let e = &mut out.drives[i];
+                    push_unique(&mut e.via_accounts, &part.account.id);
+                    if drive_rank(&d) > drive_rank(&e.drive) {
+                        e.drive = d;
+                        e.account = part.account.clone();
+                    }
+                }
+                None => {
+                    drive_at.insert(key, out.drives.len());
+                    out.drives.push(AllDrive {
+                        drive: d,
+                        account: part.account.clone(),
+                        via_accounts: vec![part.account.id.clone()],
+                    });
+                }
+            }
+        }
+        for f in part.files {
+            let drive = if f.server.is_empty() { own("") } else { f.server.clone() };
+            let key = (drive, f.id.clone());
+            match file_at.get(&key) {
+                Some(&i) => {
+                    let e = &mut out.files[i];
+                    push_unique(&mut e.via_accounts, &part.account.id);
+                    if file_rank(&f) > file_rank(&e.file) {
+                        e.file = f;
+                        e.account = part.account.clone();
+                    }
+                }
+                None => {
+                    file_at.insert(key, out.files.len());
+                    out.files.push(AllFile {
+                        file: f,
+                        account: part.account.clone(),
+                        via_accounts: vec![part.account.id.clone()],
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tag_of(rec: &AccountRecord) -> AccountTag {
+    AccountTag {
+        id: rec.id.clone(),
+        name: rec.name.clone(),
+        avatar: rec.avatar.clone(),
+    }
+}
+
+fn gate_signed_in(g: &Gate) -> bool {
+    !matches!(g, Gate::Welcome(_))
+}
+
+fn not_here(account: &str) -> String {
+    format!("{account} isn't signed in on this PC. Add that account first.")
+}
+
+/// What an account's worker last said: for the switcher, the "All
+/// accounts" view, and so Pause and Cancel reach a transfer after a switch.
+#[derive(Default)]
+struct Seen {
+    gate: Option<Gate>,
+    files: Vec<FileRow>,
+    drives: Vec<ServerTile>,
+    rows: HashSet<String>,
+}
+
+/// A running account.
+#[derive(Clone)]
+struct Live {
+    hands: Arc<Hands>,
+    /// The id its events go out under: the 0.1.x account's changes once, and
+    /// `""` silences a worker that is being let go.
+    key: Arc<Mutex<String>>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+/// Work an event leads to, done off the worker's path.
+enum Follow {
+    List,
+    Learn,
+}
+
+pub(crate) struct Hub {
+    wake: Waker,
+    out: Mutex<mpsc::Sender<Out>>,
+    store: AccountStore,
+    index: Mutex<AccountIndex>,
+    api: Arc<ApiClient>,
+    discord_api: Option<String>,
+    pieces_at_once: AtomicU8,
+    live: Mutex<HashMap<String, Live>>,
+    /// Updates are the app's, not an account's.
+    app: Arc<Hands>,
+    /// The add-account browser wait, to cancel it.
+    adding: Mutex<Option<Arc<AtomicBool>>>,
+    started: AtomicBool,
+}
+
+/// An account worker's events: noted, then sent on tagged with its account.
+fn sink_for(hub: Weak<Hub>, key: Arc<Mutex<String>>, seen: Arc<Mutex<Seen>>) -> Sink {
+    Box::new(move |event: Event| {
+        let Some(hub) = hub.upgrade() else {
+            return false;
+        };
+        let account = lock(&key).clone();
+        if account.is_empty() {
+            return true;
+        }
+        let mut follow = None;
+        {
+            let mut s = lock(&seen);
+            match &event {
+                Event::Gate(g) => {
+                    let was = s.gate.as_ref().map(gate_signed_in);
+                    if was != Some(gate_signed_in(g)) {
+                        follow = Some(Follow::List);
+                    }
+                    s.gate = Some(g.clone());
+                }
+                Event::Account(Some(_)) => follow = Some(Follow::Learn),
+                Event::Files(files) => s.files = files.clone(),
+                Event::Servers(drives) => s.drives = drives.clone(),
+                Event::Transfer(t) => {
+                    s.rows.insert(t.id.clone());
+                }
+                Event::TransferGone(id) => {
+                    s.rows.remove(id);
+                }
+                _ => {}
+            }
+        }
+        let sent = hub.emit(Out::Account {
+            account: account.clone(),
+            event,
+        });
+        if let (Some(f), Ok(rt)) = (follow, tokio::runtime::Handle::try_current()) {
+            rt.spawn(async move { hub.follow(account, f).await });
+        }
+        sent
+    })
+}
+
+impl Hub {
+    pub(crate) fn new(
+        wake: Waker,
+        out: mpsc::Sender<Out>,
+        store: AccountStore,
+        api: Arc<ApiClient>,
+        discord_api: Option<String>,
+        pieces_at_once: u8,
+    ) -> Arc<Self> {
+        let pieces = pieces_at_once.clamp(1, 3);
+        let data = store.data_dir().to_owned();
+        Arc::new_cyclic(|hub: &Weak<Hub>| {
+            let to_hub = hub.clone();
+            let app_sink: Sink = Box::new(move |e| to_hub.upgrade().is_some_and(|h| h.emit(Out::App(e))));
+            let app = Arc::new(Hands::for_account(
+                app_sink,
+                data,
+                pieces,
+                api.clone(),
+                None,
+                discord_api.clone(),
+            ));
+            Hub {
+                wake,
+                out: Mutex::new(out),
+                store,
+                index: Mutex::new(AccountIndex::default()),
+                api,
+                discord_api,
+                pieces_at_once: AtomicU8::new(pieces),
+                live: Mutex::new(HashMap::new()),
+                app,
+                adding: Mutex::new(None),
+                started: AtomicBool::new(false),
+            }
+        })
+    }
+
+    fn emit(&self, o: Out) -> bool {
+        let sent = lock(&self.out).send(o).is_ok();
+        if sent {
+            (self.wake)();
+        }
+        sent
+    }
+
+    fn tell(&self, e: AccountsEvent) {
+        self.emit(Out::Accounts(e));
+    }
+
+    fn problem(&self, s: impl Into<String>) {
+        self.tell(AccountsEvent::Problem(s.into()));
+    }
+
+    pub(crate) fn index(&self) -> AccountIndex {
+        lock(&self.index).clone()
+    }
+
+    fn active_id(&self) -> Option<String> {
+        lock(&self.index).active.clone()
+    }
+
+    fn signed_in_now(&self, rec: &AccountRecord, live: Option<&Live>) -> bool {
+        match live.and_then(|l| lock(&l.seen).gate.clone()) {
+            Some(g) => gate_signed_in(&g),
+            // still starting: as its saved sign-in says
+            None => self.store.signed_in(rec),
+        }
+    }
+
+    /// The switcher's list.
+    pub(crate) fn rows(&self) -> Vec<AccountRow> {
+        let index = self.index();
+        let live = lock(&self.live).clone();
+        index
+            .accounts
+            .iter()
+            .map(|rec| AccountRow {
+                tag: tag_of(rec),
+                active: index.active.as_deref() == Some(rec.id.as_str()),
+                signed_in: self.signed_in_now(rec, live.get(&rec.id)),
+            })
+            .collect()
+    }
+
+    fn list(&self) {
+        self.tell(AccountsEvent::Accounts(self.rows()));
+    }
+
+    /// Every account's drives and files together, from what each last read.
+    pub(crate) fn all(&self) -> AllListing {
+        let index = self.index();
+        let live = lock(&self.live).clone();
+        let mut order: Vec<&AccountRecord> = index.accounts.iter().collect();
+        // the active account first: it wins a tie
+        order.sort_by_key(|rec| index.active.as_deref() != Some(rec.id.as_str()));
+        let parts = order
+            .into_iter()
+            .filter_map(|rec| {
+                let l = live.get(&rec.id)?;
+                let s = lock(&l.seen);
+                Some(Part {
+                    account: tag_of(rec),
+                    drives: s.drives.clone(),
+                    files: s.files.clone(),
+                })
+            })
+            .collect();
+        merge(parts)
+    }
+
+    /// The running account named by `to` (id or name), else the active one.
+    fn target(&self, to: Option<&str>) -> Option<Live> {
+        let id = match to {
+            Some(account) => self.index().find(account).map(|r| r.id.clone())?,
+            None => self.active_id()?,
+        };
+        lock(&self.live).get(&id).cloned()
+    }
+
+    /// The account a transfer row belongs to: the active one if it has it,
+    /// else whichever does. A switch never moves a transfer.
+    fn owner_of_row(&self, row: &str) -> Option<Live> {
+        let active = self.active_id();
+        let live = lock(&self.live).clone();
+        let has = |l: &Live| lock(&l.seen).rows.contains(row);
+        active
+            .as_ref()
+            .and_then(|a| live.get(a))
+            .filter(|&l| has(l))
+            .cloned()
+            .or_else(|| live.values().find(|&l| has(l)).cloned())
+    }
+
+    /// Starts an account's worker; it signs in from its own credential.
+    fn go_live(self: &Arc<Self>, rec: &AccountRecord) {
+        let key = Arc::new(Mutex::new(rec.id.clone()));
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let hands = Arc::new(Hands::for_account(
+            sink_for(Arc::downgrade(self), key.clone(), seen.clone()),
+            self.store.dir_of(rec),
+            self.pieces_at_once.load(Ordering::SeqCst),
+            self.api.clone(),
+            Some(self.store.slot(rec)),
+            self.discord_api.clone(),
+        ));
+        let old = lock(&self.live).insert(
+            rec.id.clone(),
+            Live {
+                hands: hands.clone(),
+                key,
+                seen,
+            },
+        );
+        if let Some(old) = old {
+            // signed in again after the server ended it: the old worker is idle
+            *lock(&old.key) = String::new();
+        }
+        tokio::spawn(async move { hands.handle(Cmd::Start).await });
+    }
+
+    async fn follow(self: &Arc<Self>, key: String, f: Follow) {
+        match f {
+            Follow::List => self.list(),
+            Follow::Learn => self.learn(&key).await,
+        }
+    }
+
+    /// An account's worker heard from the server who it is: its name and
+    /// picture are kept, and the 0.1.x account gets its real id.
+    async fn learn(self: &Arc<Self>, key: &str) {
+        let live = lock(&self.live).get(key).cloned();
+        let Some((id, name, avatar)) = live.and_then(|l| l.hands.who()) else {
+            return;
+        };
+        let who = Who { id, name, avatar };
+        let (changed, duplicate, dup_live) = {
+            let mut index = lock(&self.index);
+            let before = index.clone();
+            let duplicate = self.store.confirm(&mut index, key, &who);
+            let changed = *index != before;
+            let mut dup_live = None;
+            if changed && key != who.id {
+                // index, then live: the one order both are ever held in
+                let mut live = lock(&self.live);
+                dup_live = live.remove(&who.id);
+                if let Some(me) = live.remove(key) {
+                    *lock(&me.key) = who.id.clone();
+                    live.insert(who.id.clone(), me);
+                }
+            }
+            (changed, duplicate, dup_live)
+        };
+        if !changed {
+            return;
+        }
+        if key != who.id {
+            self.tell(AccountsEvent::AccountConfirmed {
+                from: key.to_owned(),
+                to: who.id.clone(),
+            });
+        }
+        if let Some(dup) = duplicate {
+            // the same Discord account was added again before it was confirmed:
+            // that second session ends, and the 0.1.x one (with its files) stays
+            if let Some(d) = dup_live {
+                *lock(&d.key) = String::new();
+                d.hands.clone().handle(Cmd::SignOut).await;
+            }
+            self.store.discard(&dup);
+        }
+        self.list();
+    }
+
+    /// Once, at launch: the accounts (the 0.1.x sign-in becomes the first),
+    /// each one's worker, and the switcher's list.
+    async fn start(self: &Arc<Self>) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            self.list();
+            return;
+        }
+        let index = self.store.open();
+        self.store.sweep(&index);
+        *lock(&self.index) = index.clone();
+        for rec in &index.accounts {
+            self.go_live(rec);
+        }
+        self.list();
+        if index.accounts.is_empty() {
+            // wake the free server while the welcome screen is read
+            let api = self.api.clone();
+            tokio::spawn(async move {
+                let _ = api.wake().await;
+            });
+        }
+    }
+
+    /// Add account: the browser sign-in, as today, then the account's own
+    /// credential and worker.
+    async fn add_account(self: &Arc<Self>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut adding = lock(&self.adding);
+            if adding.is_some() {
+                return;
+            }
+            *adding = Some(cancel.clone());
+        }
+        self.tell(AccountsEvent::Adding(Step::Waking));
+        let me = self.clone();
+        let open = move |url: &str| {
+            me.tell(AccountsEvent::Adding(Step::WaitingForBrowser));
+            open_in_browser(url);
+        };
+        let result = browser::sign_in(&self.api, &open, &platform::device_name(), BROWSER_WAIT, cancel).await;
+        *lock(&self.adding) = None;
+        let session = match result {
+            Ok(session) => session,
+            Err(FlowError::Cancelled) => {
+                self.tell(AccountsEvent::Adding(Step::Idle));
+                return;
+            }
+            Err(e) => {
+                self.tell(AccountsEvent::Adding(Step::Failed(e.to_string())));
+                return;
+            }
+        };
+        match self.api.me(&session).await {
+            Ok(me) => {
+                let who = Who {
+                    id: me.user_id,
+                    name: me.username,
+                    avatar: me.avatar_url,
+                };
+                self.signed_in_as(session, who).await;
+            }
+            Err(e) => {
+                let _ = self.api.sign_out(&session).await;
+                self.tell(AccountsEvent::Adding(Step::Failed(format!(
+                    "Signed in, but DiscVault couldn't tell which account it was: {e}"
+                ))));
+            }
+        }
+    }
+
+    fn cancel_adding(&self) {
+        if let Some(cancel) = lock(&self.adding).as_ref() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn signed_in_here(&self, id: &str) -> bool {
+        let rec = self.index().get(id).cloned();
+        let live = lock(&self.live).get(id).cloned();
+        match (rec, live) {
+            (Some(rec), Some(live)) => self.signed_in_now(&rec, Some(&live)),
+            _ => false,
+        }
+    }
+
+    /// After the browser: `session` is `who`'s.
+    pub(crate) async fn signed_in_as(self: &Arc<Self>, session: Session, who: Who) {
+        if self.signed_in_here(&who.id) {
+            // the browser was still signed in to Discord as that account
+            let _ = self.api.sign_out(&session).await;
+            self.switch(&who.id);
+            self.tell(AccountsEvent::Adding(Step::Failed(format!(
+                "That was {}, who is already signed in here. To add another account, sign in to Discord in \
+                 your browser as that account first (or press \u{201c}Not you?\u{201d} on Discord's screen), \
+                 then try again.",
+                who.name
+            ))));
+            return;
+        }
+        let added = {
+            let mut index = lock(&self.index);
+            self.store.add(&mut index, &who, session.secret())
+        };
+        match added {
+            Ok(rec) => {
+                self.go_live(&rec);
+                self.tell(AccountsEvent::Adding(Step::Idle));
+                self.tell(AccountsEvent::AccountAdded(tag_of(&rec)));
+                self.list();
+            }
+            Err(e) => {
+                let _ = self.api.sign_out(&session).await;
+                self.tell(AccountsEvent::Adding(Step::Failed(e)));
+            }
+        }
+    }
+
+    fn switch(&self, account: &str) {
+        let id = self.index().find(account).map(|r| r.id.clone());
+        let switched = id.is_some_and(|id| {
+            let mut index = lock(&self.index);
+            self.store.switch(&mut index, &id)
+        });
+        if switched {
+            self.list();
+        } else {
+            self.problem(not_here(account));
+        }
+    }
+
+    /// Signs one account out of this PC: its session ends on the server, its
+    /// transfers stop, and its credential, folder and entry go. The other
+    /// accounts carry on.
+    async fn sign_out_account(self: &Arc<Self>, account: &str) {
+        let Some(rec) = self.index().find(account).cloned() else {
+            self.problem(not_here(account));
+            return;
+        };
+        let live = lock(&self.live).remove(&rec.id);
+        if let Some(live) = live {
+            live.hands.clone().handle(Cmd::SignOut).await;
+        }
+        {
+            let mut index = lock(&self.index);
+            self.store.remove(&mut index, &rec.id);
+        }
+        self.tell(AccountsEvent::AccountSignedOut(rec.id.clone()));
+        self.list();
+    }
+
+    /// Shows a drive as an account without switching ("Open as…").
+    fn open_as(&self, account: &str, drive: &str) {
+        let Some(rec) = self.index().find(account).cloned() else {
+            self.problem(format!(
+                "{account} isn't signed in on this PC. Add that account, then open the link again."
+            ));
+            return;
+        };
+        let live = lock(&self.live).get(&rec.id).cloned();
+        if !self.signed_in_now(&rec, live.as_ref()) {
+            self.problem(format!(
+                "{} is signed out on this PC. Sign in again with Add account, then open the link again.",
+                rec.name
+            ));
+            return;
+        }
+        let drives = live.as_ref().map(|l| lock(&l.seen).drives.clone()).unwrap_or_default();
+        if !drives.is_empty() && !drives.iter().any(|d| d.id == drive) {
+            self.problem(format!(
+                "{} isn't a member of that drive. Ask its owner for an invite.",
+                rec.name
+            ));
+            return;
+        }
+        self.tell(AccountsEvent::OpenDrive {
+            account: tag_of(&rec),
+            drive: drive.to_owned(),
+        });
+    }
+
+    pub(crate) async fn ask(self: &Arc<Self>, ask: AccountAsk) {
+        match ask {
+            AccountAsk::ListAccounts => self.list(),
+            AccountAsk::AddAccount => self.add_account().await,
+            AccountAsk::CancelAddAccount => self.cancel_adding(),
+            AccountAsk::SwitchAccount { account } => self.switch(&account),
+            AccountAsk::SignOutAccount { account } => self.sign_out_account(&account).await,
+            AccountAsk::ListAll => self.tell(AccountsEvent::AllAccounts(self.all())),
+            AccountAsk::OpenAs { account, drive } => self.open_as(&account, &drive),
+            AccountAsk::OpenLink { url } => match parse_link(&url) {
+                Some(Link::Open { account, drive }) => self.open_as(&account, &drive),
+                None => self.problem("DiscVault can't open that link."),
+            },
+        }
+    }
+
+    /// A worker command, for account `to` (id or name) or the active one.
+    pub(crate) async fn command(self: &Arc<Self>, to: Option<String>, cmd: Cmd) {
+        let row = match &cmd {
+            Cmd::Pause(row) | Cmd::Resume(row) | Cmd::Cancel(row) | Cmd::Retry(row) => Some(row.clone()),
+            _ => None,
+        };
+        if let (None, Some(row)) = (&to, row) {
+            // a transfer's buttons reach the account that started it
+            if let Some(live) = self.owner_of_row(&row).or_else(|| self.target(None)) {
+                live.hands.handle(cmd).await;
+            }
+            return;
+        }
+        match cmd {
+            Cmd::Start => self.start().await,
+            Cmd::SignIn => self.add_account().await,
+            Cmd::SignOut => {
+                if let Some(account) = to.or_else(|| self.active_id()) {
+                    self.sign_out_account(&account).await;
+                }
+            }
+            Cmd::CancelWait => {
+                self.cancel_adding();
+                if let Some(live) = self.target(to.as_deref()) {
+                    live.hands.handle(Cmd::CancelWait).await;
+                }
+            }
+            Cmd::SetPiecesAtOnce(n) => {
+                self.pieces_at_once.store(n.clamp(1, 3), Ordering::SeqCst);
+                let all: Vec<Arc<Hands>> = lock(&self.live).values().map(|l| l.hands.clone()).collect();
+                for hands in all {
+                    hands.handle(Cmd::SetPiecesAtOnce(n)).await;
+                }
+                self.app.clone().handle(Cmd::SetPiecesAtOnce(n)).await;
+            }
+            Cmd::CheckForUpdates { .. } | Cmd::RestartToUpdate => self.app.clone().handle(cmd).await,
+            other => match self.target(to.as_deref()) {
+                Some(live) => live.hands.handle(other).await,
+                None => match to {
+                    Some(account) => self.problem(not_here(&account)),
+                    None => self.problem("Add an account first."),
+                },
+            },
+        }
+    }
+}
+
+/// The window's end of the accounts engine: every signed-in account at once,
+/// on one small runtime. Worker commands go to the active account (or one
+/// named), account asks to the engine; events come back tagged ([`Out`]).
+pub struct Engine {
+    hub: Arc<Hub>,
+    pub events: mpsc::Receiver<Out>,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Engine {
+    /// The app's: `%APPDATA%\DiscVault`, Credential Manager, the real server.
+    pub fn start(wake: Waker, pieces_at_once: u8) -> std::io::Result<Self> {
+        // CI only: the fake server and Discord of the e2e-ui job
+        #[cfg(feature = "test-hooks")]
+        if let Some(server) = crate::worker::test_hooks::server() {
+            let api = ApiClient::with_base(&server, std::time::Duration::from_secs(10));
+            let discord = crate::worker::test_hooks::discord_api();
+            return Self::with(wake, AccountStore::system(), api, discord, pieces_at_once);
+        }
+        Self::with(wake, AccountStore::system(), ApiClient::new(), None, pieces_at_once)
+    }
+
+    /// Another store or server (drivers, tests); `discord_api`: another
+    /// Discord API base.
+    pub fn with(
+        wake: Waker,
+        store: AccountStore,
+        api: ApiClient,
+        discord_api: Option<String>,
+        pieces_at_once: u8,
+    ) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("discvault-engine")
+            .enable_all()
+            .build()?;
+        let (out, events) = mpsc::channel();
+        let hub = Hub::new(wake, out, store, Arc::new(api), discord_api, pieces_at_once);
+        Ok(Self { hub, events, runtime })
+    }
+
+    /// To the active account; a transfer's Pause, Resume, Cancel and Retry
+    /// go to the account that has it. `Cmd::Start` starts every account.
+    pub fn send(&self, cmd: Cmd) {
+        let hub = self.hub.clone();
+        self.runtime.spawn(async move { hub.command(None, cmd).await });
+    }
+
+    /// To one account, by id or name, whichever is shown.
+    pub fn send_to(&self, account: &str, cmd: Cmd) {
+        let (hub, to) = (self.hub.clone(), account.to_owned());
+        self.runtime.spawn(async move { hub.command(Some(to), cmd).await });
+    }
+
+    pub fn ask(&self, ask: AccountAsk) {
+        let hub = self.hub.clone();
+        self.runtime.spawn(async move { hub.ask(ask).await });
+    }
+
+    /// The switcher's list now.
+    pub fn accounts(&self) -> Vec<AccountRow> {
+        self.hub.rows()
+    }
+
+    /// Every account's drives and files together, now.
+    pub fn all(&self) -> AllListing {
+        self.hub.all()
+    }
+
+    /// The engine's runtime, for a host that wants to share it.
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1290,5 +2119,612 @@ mod tests {
             s.dir_of(&index.accounts[0]),
             pc.data.path().join("accounts").join("222")
         );
+    }
+}
+
+/// The engine with two accounts against a fake DiscVault server and a fake
+/// Discord: rein1013 (`111`, token-a) and saiyaan1013 (`222`, token-b). Each
+/// owns a drive of its own; both see the shared drive `drv_s`, which
+/// rein1013 owns.
+#[cfg(test)]
+mod engine_tests {
+    use std::time::{Duration, Instant};
+
+    use serde_json::{json, Value};
+    use wiremock::{
+        matchers::{header, method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    use super::*;
+    use crate::platform::MemoryCredentials;
+
+    struct Two {
+        hub: Arc<Hub>,
+        events: mpsc::Receiver<Out>,
+        seen: Vec<Out>,
+        server: MockServer,
+        creds: Arc<MemoryCredentials>,
+        data: tempfile::TempDir,
+    }
+
+    /// (token, user id, name, own drive, own file)
+    const A: (&str, &str, &str, &str, &str) = ("token-a", "111", "rein1013", "drv_a", "fa");
+    const B: (&str, &str, &str, &str, &str) = ("token-b", "222", "saiyaan1013", "drv_b", "fb");
+
+    const PIECE: &[u8] = b"hello";
+
+    fn file_json(id: &str, drive: &str, can_edit: bool) -> Value {
+        json!({
+            "manifest": {
+                "version": 1, "fileId": id, "title": format!("{id}.txt"),
+                "originalFilename": format!("{id}.txt"), "size": PIECE.len(), "mimeType": "text/plain",
+                "chunkSize": vault_core::PIECE_SIZE, "totalChunks": 1, "fileSha256": "",
+                "createdAt": "2026-12-16T10:00:00Z",
+                "chunks": [{
+                    "index": 0, "discordGuildId": "g", "discordChannelId": "1", "discordMessageId": "m1",
+                    "attachmentName": format!("{id}.part0"),
+                    "chunkSha256": vault_core::hash::sha256_hex(PIECE)
+                }]
+            },
+            "postedBy": "bot", "canDelete": can_edit, "addedAt": "2026-12-16T10:00:00Z",
+            "serverId": drive, "folder": "", "canEdit": can_edit
+        })
+    }
+
+    fn drive_json(id: &str, name: &str, owner: bool) -> Value {
+        json!({
+            "id": id, "guildId": format!("g_{id}"), "name": name,
+            "role": if owner { "owner" } else { "member" }, "canUpload": false, "memberCount": 2
+        })
+    }
+
+    /// What the fake server answers one account: only with its own token.
+    async fn answers(server: &MockServer, discord: &MockServer, who: (&str, &str, &str, &str, &str)) {
+        let (token, id, name, drive, file) = who;
+        let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        let bearer = format!("Bearer {token}");
+        let get = |p: String| {
+            Mock::given(method("GET"))
+                .and(path(p))
+                .and(header("authorization", bearer.as_str()))
+        };
+        let owner = id == A.1;
+        get("/api/auth/me".into())
+            .respond_with(ok(json!({
+                "userId": id, "username": name, "avatarUrl": format!("https://cdn.example/{id}.png")
+            })))
+            .mount(server)
+            .await;
+        get("/api/v2/vault".into())
+            .respond_with(ok(
+                json!({"vault": null, "hasBotVault": false, "username": name, "vaults": []}),
+            ))
+            .mount(server)
+            .await;
+        get("/api/v2/files".into())
+            .respond_with(ok(
+                json!({"files": [file_json(file, drive, true), file_json("fs", "drv_s", owner)]}),
+            ))
+            .mount(server)
+            .await;
+        get("/api/v2/servers".into())
+            .respond_with(ok(json!({"servers": [
+                drive_json(drive, &format!("{name}'s drive"), true),
+                drive_json("drv_s", "Shared", owner)
+            ]})))
+            .mount(server)
+            .await;
+        get(format!("/api/v2/files/{file}/links"))
+            .respond_with(ok(
+                json!({"links": [{"index": 0, "url": format!("{}/pieces/{file}", discord.uri())}]}),
+            ))
+            .mount(server)
+            .await;
+        get(format!("/api/v2/servers/{drive}/members"))
+            .respond_with(ok(json!({"members": [
+                {"userId": id, "name": name, "role": "owner", "canUpload": false, "joinedAt": "2026-12-01"}
+            ]})))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/logout"))
+            .and(header("authorization", bearer.as_str()))
+            .respond_with(ok(json!({"ok": true})))
+            .mount(server)
+            .await;
+        // a piece takes a moment, so a switch can happen while it downloads
+        Mock::given(method("GET"))
+            .and(path(format!("/pieces/{file}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(PIECE)
+                    .set_delay(Duration::from_millis(800)),
+            )
+            .mount(discord)
+            .await;
+    }
+
+    /// `legacy`: the PC had 0.1.x signed in as rein1013 (its credential and
+    /// cached library); else it starts with no accounts.
+    async fn two(legacy: bool) -> (Two, MockServer) {
+        let server = MockServer::start().await;
+        let discord = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/health"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+            .mount(&server)
+            .await;
+        answers(&server, &discord, A).await;
+        answers(&server, &discord, B).await;
+        let creds = Arc::new(MemoryCredentials::default());
+        let data = tempfile::tempdir().unwrap();
+        if legacy {
+            creds.write("DiscVault/session", A.0).unwrap();
+            store::save_cache(
+                data.path(),
+                &store::Cache {
+                    username: A.2.into(),
+                    vault: None,
+                    files: vec![],
+                    servers: None,
+                },
+            )
+            .unwrap();
+        }
+        let (out, events) = mpsc::channel();
+        let hub = Hub::new(
+            Arc::new(|| {}),
+            out,
+            AccountStore::new(data.path().to_owned(), None, creds.clone()),
+            Arc::new(ApiClient::with_base(&server.uri(), Duration::from_secs(5))),
+            Some(discord.uri()),
+            2,
+        );
+        let t = Two {
+            hub,
+            events,
+            seen: Vec::new(),
+            server,
+            creds,
+            data,
+        };
+        (t, discord)
+    }
+
+    fn who(a: (&str, &str, &str, &str, &str)) -> Who {
+        Who {
+            id: a.1.into(),
+            name: a.2.into(),
+            avatar: None,
+        }
+    }
+
+    async fn until(what: &str, ok: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    impl Two {
+        /// Both accounts signed in and their libraries read.
+        async fn both_ready(&self) {
+            until("both libraries", || {
+                let all = self.hub.all();
+                all.files.len() == 3 && all.drives.len() == 3
+            })
+            .await;
+        }
+
+        /// Takes in the events so far.
+        fn drain(&mut self) {
+            self.seen.extend(self.events.try_iter());
+        }
+
+        /// Waits for an event, taking in the ones before it.
+        async fn until_event(&mut self, what: &str, ok: impl Fn(&Out) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                self.drain();
+                if self.seen.iter().any(&ok) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        async fn requests(&self, verb: &str, p: &str) -> Vec<wiremock::Request> {
+            self.server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.method.as_str() == verb && r.url.path() == p)
+                .collect()
+        }
+    }
+
+    fn token_of(r: &wiremock::Request) -> String {
+        r.headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn file_ids(files: &[FileRow]) -> Vec<&str> {
+        files.iter().map(|f| f.id.as_str()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_account_sees_only_its_own_drives_and_files() {
+        let (mut t, _discord) = two(true).await;
+        t.hub.command(None, Cmd::Start).await;
+        // the 0.1.x sign-in came along as the first account, and the server said who it is
+        until("the 0.1.x account confirmed", || {
+            t.hub.index().active.as_deref() == Some("111")
+        })
+        .await;
+        t.hub.signed_in_as(Session::new(B.0.into()), who(B)).await;
+        t.both_ready().await;
+
+        let all = t.hub.all();
+        let drives: Vec<(&str, &str, Vec<&str>)> = all
+            .drives
+            .iter()
+            .map(|d| {
+                (
+                    d.drive.id.as_str(),
+                    d.account.id.as_str(),
+                    d.via_accounts.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            drives,
+            vec![
+                ("drv_a", "111", vec!["111"]),
+                ("drv_s", "111", vec!["111", "222"]),
+                ("drv_b", "222", vec!["222"]),
+            ],
+            "the shared drive once, under its owner"
+        );
+        let files: Vec<(&str, &str)> = all
+            .files
+            .iter()
+            .map(|f| (f.file.id.as_str(), f.account.id.as_str()))
+            .collect();
+        assert_eq!(files, vec![("fa", "111"), ("fs", "111"), ("fb", "222")]);
+        assert_eq!(all.drives[0].account.name, "rein1013");
+        // the pictures come with each account's first read of who it is
+        until("both pictures", || {
+            t.hub.all().drives.iter().all(|d| d.account.avatar.is_some())
+        })
+        .await;
+        assert_eq!(
+            t.hub.all().drives[2].account.avatar.as_deref(),
+            Some("https://cdn.example/222.png")
+        );
+
+        // every library each account was sent is its own
+        t.drain();
+        let mut lists = 0;
+        for o in &t.seen {
+            if let Out::Account {
+                account,
+                event: Event::Files(files),
+            } = o
+            {
+                let ids = file_ids(files);
+                match account.as_str() {
+                    "0.1.x" | "111" => assert!(!ids.contains(&"fb"), "{ids:?} for rein1013"),
+                    "222" => assert!(!ids.contains(&"fa"), "{ids:?} for saiyaan1013"),
+                    other => panic!("an event for {other}"),
+                }
+                lists += 1;
+            }
+        }
+        assert!(lists >= 2);
+        // and each account's cache is in its own folder
+        let a = store::load_cache(t.data.path()).unwrap();
+        let b = store::load_cache(&t.data.path().join("accounts").join("222")).unwrap();
+        assert_eq!(a.username, "rein1013");
+        assert!(a.files.iter().all(|f| f.manifest.file_id != "fb"));
+        assert_eq!(b.username, "saiyaan1013");
+        assert!(b.files.iter().all(|f| f.manifest.file_id != "fa"));
+        // one credential each; the 0.1.x one kept its name
+        assert_eq!(
+            t.creds.targets(),
+            vec!["DiscVault/account/222".to_owned(), "DiscVault/session".to_owned()]
+        );
+        // every request went out with the token of the account it was for
+        for r in t.requests("GET", "/api/v2/files").await {
+            assert!(["Bearer token-a", "Bearer token-b"].contains(&token_of(&r).as_str()));
+        }
+        let rows = t.hub.rows();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].active && rows[0].signed_in && rows[0].tag.id == "111");
+        assert!(!rows[1].active && rows[1].signed_in && rows[1].tag.name == "saiyaan1013");
+
+        // Open as: a drive as the other account, without switching
+        t.hub
+            .ask(AccountAsk::OpenLink {
+                url: "discvault://open?account=saiyaan1013&drive=drv_s".into(),
+            })
+            .await;
+        t.until_event("the drive opened as saiyaan1013", |o| {
+            matches!(o, Out::Accounts(AccountsEvent::OpenDrive { account, drive })
+                if account.id == "222" && drive == "drv_s")
+        })
+        .await;
+        assert_eq!(t.hub.index().active.as_deref(), Some("111"));
+        // a drive that account can't see, and an account that isn't here
+        t.hub
+            .ask(AccountAsk::OpenAs {
+                account: "222".into(),
+                drive: "drv_a".into(),
+            })
+            .await;
+        t.hub
+            .ask(AccountAsk::OpenAs {
+                account: "nobody".into(),
+                drive: "drv_a".into(),
+            })
+            .await;
+        t.drain();
+        let problems: Vec<&str> = t
+            .seen
+            .iter()
+            .filter_map(|o| match o {
+                Out::Accounts(AccountsEvent::Problem(p)) => Some(p.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("saiyaan1013 isn't a member of that drive")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.starts_with("nobody isn't signed in")),
+            "{problems:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn switching_mid_transfer_keeps_the_transfer_on_its_account() {
+        let (mut t, _discord) = two(false).await;
+        t.hub.command(None, Cmd::Start).await;
+        t.hub.signed_in_as(Session::new(A.0.into()), who(A)).await;
+        t.hub.signed_in_as(Session::new(B.0.into()), who(B)).await;
+        assert_eq!(t.hub.index().active.as_deref(), Some("111"), "the first account added");
+        t.both_ready().await;
+
+        let dest = t.data.path().join("downloads").join("fa.txt");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let hub = t.hub.clone();
+        let to = dest.clone();
+        let download = tokio::spawn(async move {
+            hub.command(
+                None,
+                Cmd::Download {
+                    id: "fa".into(),
+                    dest: to,
+                },
+            )
+            .await
+        });
+        // under way: its link was asked for, its piece takes a moment
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while t.requests("GET", "/api/v2/files/fa/links").await.is_empty() {
+            assert!(Instant::now() < deadline, "the download never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        t.hub
+            .ask(AccountAsk::SwitchAccount {
+                account: "saiyaan1013".into(),
+            })
+            .await;
+        assert_eq!(t.hub.index().active.as_deref(), Some("222"));
+        // its buttons still reach the account that started it
+        let owner = t.hub.owner_of_row("down:fa").as_ref().map(|l| lock(&l.key).clone());
+        assert_eq!(owner.as_deref(), Some("111"));
+
+        download.await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), PIECE);
+        t.until_event("the download done for rein1013", |o| {
+            matches!(o, Out::Account { account, event: Event::TransferGone(row) }
+                if account == "111" && row == "down:fa")
+        })
+        .await;
+        for r in t.requests("GET", "/api/v2/files/fa/links").await {
+            assert_eq!(token_of(&r), "Bearer token-a", "asked as the account that started it");
+        }
+        for o in &t.seen {
+            if let Out::Account { account, event } = o {
+                let about_it = match event {
+                    Event::Transfer(row) => row.id == "down:fa",
+                    Event::TransferGone(id) => id == "down:fa",
+                    _ => false,
+                };
+                assert!(!about_it || account == "111", "{event:?} under {account}");
+            }
+        }
+        // the unfinished-downloads list was rein1013's own
+        assert!(!t
+            .data
+            .path()
+            .join("accounts")
+            .join("222")
+            .join("downloads.json")
+            .exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn signing_out_of_one_account_leaves_the_other_working() {
+        let (mut t, _discord) = two(false).await;
+        t.hub.command(None, Cmd::Start).await;
+        t.hub.signed_in_as(Session::new(A.0.into()), who(A)).await;
+        t.hub.signed_in_as(Session::new(B.0.into()), who(B)).await;
+        t.both_ready().await;
+        let b_dir = t.data.path().join("accounts").join("222");
+        assert!(b_dir.join("library-cache.json").exists());
+        t.hub.ask(AccountAsk::SwitchAccount { account: "222".into() }).await;
+
+        t.hub
+            .ask(AccountAsk::SignOutAccount {
+                account: "saiyaan1013".into(),
+            })
+            .await;
+        // only saiyaan1013's session ended on the server
+        let ended: Vec<String> = t
+            .requests("POST", "/api/auth/logout")
+            .await
+            .iter()
+            .map(token_of)
+            .collect();
+        assert_eq!(ended, vec!["Bearer token-b".to_owned()]);
+        assert_eq!(t.creds.targets(), vec!["DiscVault/account/111".to_owned()]);
+        assert!(!b_dir.exists(), "its files went with it");
+        let index = t.hub.index();
+        assert_eq!(index.accounts.len(), 1);
+        assert_eq!(index.active.as_deref(), Some("111"), "the one left is shown");
+        assert_eq!(t.hub.all().files.len(), 2, "rein1013's files only");
+        t.until_event(
+            "signed out",
+            |o| matches!(o, Out::Accounts(AccountsEvent::AccountSignedOut(id)) if id == "222"),
+        )
+        .await;
+
+        // rein1013 carries on
+        t.hub.command(None, Cmd::Members("drv_a".into())).await;
+        t.until_event("rein1013's members", |o| {
+            matches!(o, Out::Account { account, event: Event::Members { server, .. } }
+                if account == "111" && server == "drv_a")
+        })
+        .await;
+        let members = t.requests("GET", "/api/v2/servers/drv_a/members").await;
+        assert_eq!(members.len(), 1);
+        assert_eq!(token_of(&members[0]), "Bearer token-a");
+        // and the one signed out can't be asked for anything
+        t.hub.command(Some("222".into()), Cmd::Members("drv_b".into())).await;
+        t.until_event(
+            "a problem",
+            |o| matches!(o, Out::Accounts(AccountsEvent::Problem(p)) if p.starts_with("222 isn't signed in")),
+        )
+        .await;
+    }
+
+    #[test]
+    fn open_links_are_read_strictly() {
+        let open = |a: &str, d: &str| {
+            Some(Link::Open {
+                account: a.into(),
+                drive: d.into(),
+            })
+        };
+        assert_eq!(
+            parse_link("discvault://open?account=111&drive=drv_1"),
+            open("111", "drv_1")
+        );
+        assert_eq!(
+            parse_link(" DiscVault://open/?drive=drv_1&account=rein1013 "),
+            open("rein1013", "drv_1")
+        );
+        assert_eq!(
+            parse_link("discvault:open?account=a%2Eb&drive=d&x=1#top"),
+            open("a.b", "d")
+        );
+        for bad in [
+            "",
+            "discvault://open",
+            "discvault://open?account=111",
+            "discvault://join/abc?account=111&drive=d",
+            "https://open?account=111&drive=d",
+            "discvault://open?account=../x&drive=d",
+            "discvault://open?account=a%2Fb&drive=d",
+            "discvault://open?account=a&drive=%zz",
+        ] {
+            assert_eq!(parse_link(bad), None, "{bad}");
+        }
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            link_from_args(&args(&["DiscVault.exe", "discvault://open?account=222&drive=drv_s"])),
+            open("222", "drv_s")
+        );
+        assert_eq!(
+            link_from_args(&args(&[
+                "DiscVault.exe",
+                "--open-as",
+                "saiyaan1013",
+                "--drive",
+                "drv_s"
+            ])),
+            open("saiyaan1013", "drv_s")
+        );
+        assert_eq!(link_from_args(&args(&["DiscVault.exe", "--open-as", "x"])), None);
+        assert_eq!(link_from_args(&args(&["DiscVault.exe", "--hidden"])), None);
+    }
+
+    fn tile(id: &str, owner: bool, implicit: bool) -> ServerTile {
+        ServerTile {
+            implicit,
+            ..ServerTile::new(id, id, owner, false, 2)
+        }
+    }
+
+    fn tag(id: &str) -> AccountTag {
+        AccountTag {
+            id: id.into(),
+            name: format!("user{id}"),
+            avatar: None,
+        }
+    }
+
+    #[test]
+    fn all_accounts_lists_shared_things_once() {
+        let mine = |id: &str, drive: &str, edit: bool| {
+            let mut f = FileRow::new(id, id, 1, "1 Dec 2026");
+            f.server = drive.into();
+            f.can_edit = edit;
+            f.can_delete = edit;
+            f
+        };
+        let all = merge(vec![
+            Part {
+                account: tag("1"),
+                drives: vec![tile("s", false, false), tile("", true, true)],
+                files: vec![mine("x", "s", false), mine("old", "", true)],
+            },
+            Part {
+                account: tag("2"),
+                drives: vec![tile("s", true, false), tile("", true, true)],
+                files: vec![mine("x", "s", true), mine("old", "", true)],
+            },
+        ]);
+        // the shared drive and its file once, under the account that may do more
+        assert_eq!(all.drives.len(), 3);
+        assert_eq!(all.drives[0].drive.id, "s");
+        assert_eq!(all.drives[0].account.id, "2");
+        assert!(all.drives[0].drive.owner);
+        assert_eq!(all.drives[0].via_accounts, vec!["1", "2"]);
+        assert_eq!(all.files[0].file.id, "x");
+        assert_eq!(all.files[0].account.id, "2");
+        assert_eq!(all.files[0].via_accounts, vec!["1", "2"]);
+        // each account's own "Other files" stays its own, even with the same file id
+        assert_eq!(all.drives[1].account.id, "1");
+        assert_eq!(all.drives[2].account.id, "2");
+        assert_eq!(all.files.len(), 3);
+        assert_eq!(all.files[1].account.id, "1");
+        assert_eq!(all.files[2].account.id, "2");
+        // tagged for a webview
+        let v = serde_json::to_value(&all.files[0]).unwrap();
+        assert_eq!(v["id"], "x");
+        assert_eq!(v["account"]["name"], "user2");
+        assert_eq!(v["viaAccounts"], json!(["1", "2"]));
     }
 }
