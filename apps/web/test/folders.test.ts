@@ -116,9 +116,11 @@ describe("invite options", () => {
 });
 
 describe("the sign-in return path", () => {
-  it("only an invite page", () => {
+  // The full rule and its open-redirect tests: test/return-path-codes.test.tsx and join-signin.test.ts.
+  it("an invite page, or another page of this site; nowhere else", () => {
     expect(safeReturnPath("/join/AbCd-_123456")).toBe("/join/AbCd-_123456");
-    for (const bad of ["/", "/settings", "//evil.example/join/AbCd-_123456", "https://evil.example", "/join/short",
+    expect(safeReturnPath("/settings")).toBe("/settings");
+    for (const bad of ["//evil.example/join/AbCd-_123456", "https://evil.example", "/join/short",
       "/join/AbCd-_123456/x", "/join/AbCd-_123456?x=1", null, 5]) {
       expect(safeReturnPath(bad), String(bad)).toBeNull();
     }
