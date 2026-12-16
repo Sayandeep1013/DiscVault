@@ -141,13 +141,19 @@ a.dv-btn {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
   column-gap: 40px;
-  row-gap: 12px;
   align-items: start;
   padding: 26px 0 28px;
   border-top: 1px solid var(--dv-line);
 }
 .dv-site__sec > * {
   grid-column: 2;
+}
+/* No row gap: the heading spans the rows, and empty rows must not add space. */
+.dv-site__sec > * + :not(.dv-site__sechead) {
+  margin-top: 12px;
+}
+.dv-site__sec > .dv-site__sechead + * {
+  margin-top: 0;
 }
 .dv-site__sec > .dv-site__sechead {
   grid-column: 1;
