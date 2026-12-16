@@ -136,9 +136,30 @@ impl DownloadEngine {
         pause: &AtomicBool,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<PathBuf, DownloadError> {
+        let part = Self::part_path(dest);
+        self.fetch(m, links, &part, pause, progress).await?;
+        if tokio::fs::try_exists(dest).await.unwrap_or(false) {
+            tokio::fs::remove_file(dest).await.map_err(write_err)?;
+        }
+        tokio::fs::rename(&part, dest).await.map_err(write_err)?;
+        Ok(dest.to_owned())
+    }
+
+    /// Fetches the file into `part` and checks it whole, carrying on what
+    /// `part` already holds; the caller puts it where it goes. (Whole-folder
+    /// downloads use their own temp name, so they never take over a user's
+    /// `.part` file, and never replace a file that is there meanwhile.)
+    pub async fn fetch(
+        &self,
+        m: &Manifest,
+        links: Arc<dyn Links>,
+        part: &Path,
+        pause: &AtomicBool,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<(), DownloadError> {
         // library manifests come from the server; never index past what they hold
         m.check().map_err(|e| DownloadError::BadManifest(e.to_string()))?;
-        let part = Self::part_path(dest);
+        let part = part.to_owned();
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -252,11 +273,7 @@ impl DownloadEngine {
             let _ = tokio::fs::remove_file(&part).await;
             return Err(DownloadError::FileHashMismatch);
         }
-        if tokio::fs::try_exists(dest).await.unwrap_or(false) {
-            tokio::fs::remove_file(dest).await.map_err(write_err)?;
-        }
-        tokio::fs::rename(&part, dest).await.map_err(write_err)?;
-        Ok(dest.to_owned())
+        Ok(())
     }
 }
 

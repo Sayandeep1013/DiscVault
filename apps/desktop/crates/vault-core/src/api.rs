@@ -19,6 +19,11 @@ use crate::{
     webhook::WebhookUrl,
 };
 
+mod folders;
+pub use folders::{
+    BatchFile, BatchPlan, ExistingFile, Folder, PlannedFile, PlannedFolder, Trashed, BATCH_FILES_PER_REQUEST,
+};
+
 pub const SERVER: &str = "https://discvault.onrender.com";
 
 /// A device session. Printing it never shows the token.

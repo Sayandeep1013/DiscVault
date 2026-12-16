@@ -161,6 +161,16 @@ jobs:
           path: apps/desktop/target/release/examples/e2e.exe
           if-no-files-found: error
 
+      # The headless whole-folder live driver (T3): upload a tree, download it, compare; never shipped
+      - name: Build the folder live-test driver
+        run: cargo build --release --locked -p discvault-engine --example e2e_folders
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-folders-driver
+          path: apps/desktop/target/release/examples/e2e_folders.exe
+          if-no-files-found: error
+
       # The headless limits-test driver (sizes, names, many files, big file); never shipped
       - name: Build the limits-test driver
         run: cargo build --release --locked -p discvault-engine --example limits

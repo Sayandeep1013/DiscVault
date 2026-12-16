@@ -29,9 +29,10 @@ use vault_core::{
 };
 
 use crate::{
+    folders::{self, Folders},
     model::{
-        Account, AppUpdate, DialogKind, Direction, FileRow, Gate, InviteRow, JoinPreview, MemberRow, Secret,
-        ServerTile, Status, Step, TransferRow, TransferState,
+        Account, AppUpdate, DialogKind, Direction, FileRow, FolderEvent, Gate, InviteRow, JoinPreview, MemberRow,
+        Secret, ServerTile, Status, Step, TransferRow, TransferState,
     },
     platform, store,
 };
@@ -39,6 +40,8 @@ use crate::{
 /// Said while the list of servers couldn't be read: an upload would have to
 /// guess which server it goes into.
 pub const SERVERS_UNKNOWN: &str = "Couldn't read your servers. Try again in a moment.";
+/// At the end of a sign-in, folder batches get this long to stop.
+const FOLDER_SETTLE: Duration = Duration::from_secs(20);
 
 /// The server's 404 for a webhook that isn't this account's (any other 404
 /// there is a DiscVault server without that route yet).
@@ -176,10 +179,14 @@ pub enum Event {
     },
     /// The servers couldn't be read and none are known from before: uploads wait.
     ServersUnknown(bool),
+    /// A whole-folder upload or download (`Worker::folders`) moved on.
+    Folder(FolderEvent),
 }
 
 /// The window's end of the worker.
 pub struct Worker {
+    /// Whole-folder uploads and downloads on this worker's sign-in.
+    folders: Folders,
     commands: tokio::sync::mpsc::UnboundedSender<Cmd>,
     pub events: mpsc::Receiver<Event>,
     runtime: tokio::runtime::Runtime,
@@ -206,6 +213,7 @@ impl Worker {
         let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel();
         let (out, events) = mpsc::channel();
         let hands = Arc::new(Hands::new(wake, out, dir, pieces_at_once));
+        let folders = Folders::new(Arc::new(FolderHost(hands.clone())), runtime.handle().clone());
         runtime.spawn(async move {
             while let Some(cmd) = inbox.recv().await {
                 let hands = hands.clone();
@@ -213,6 +221,7 @@ impl Worker {
             }
         });
         Ok(Self {
+            folders,
             commands,
             events,
             runtime,
@@ -232,6 +241,12 @@ impl Worker {
     /// it instead of starting its own. It runs as long as this `Worker` lives.
     pub fn handle(&self) -> tokio::runtime::Handle {
         self.runtime.handle().clone()
+    }
+
+    /// Whole-folder uploads and downloads (T3). Their events come as
+    /// [`Event::Folder`]; signing out cancels them.
+    pub fn folders(&self) -> Folders {
+        self.folders.clone()
     }
 }
 
@@ -311,6 +326,8 @@ pub(crate) struct Hands {
     /// Where this account's sign-in is saved (Credential Manager); `None` in
     /// tests, which never touch it.
     slot: Option<platform::SessionSlot>,
+    /// Whole-folder uploads and downloads of this account's sign-in (`folders.rs`).
+    pub(crate) folder_batches: folders::Batches,
 }
 
 /// A new version on disk and the installer's handle to it.
@@ -411,6 +428,7 @@ impl Hands {
             halt_deletes: AtomicBool::new(false),
             discord_api,
             slot: None,
+            folder_batches: Default::default(),
         }
     }
 
@@ -1043,6 +1061,50 @@ impl Hands {
     /// stops and is thrown away, and nothing of this account stays on the PC,
     /// its delete list included. Returns how many deletes were dropped.
     async fn end_sign_in(self: &Arc<Self>) -> usize {
+        // the delete list goes with the account: a delete under way stops
+        // after its message in flight, and none starts from here on (what is
+        // listed below is only counted, never removed)
+        self.halt_deletes.store(true, Ordering::SeqCst);
+        // folder batches stop too and throw their half-sent files away; what
+        // they can't remove now stays on this account's list (below), so they
+        // get a moment to finish before the list goes. None starts meanwhile.
+        self.folder_batches.close();
+        if !self.folder_batches.settle(FOLDER_SETTLE).await {
+            tracing::warn!("folder batches were still stopping at the end of the sign-in");
+        }
+        self.folder_batches.cancel_all();
+        // half-sent folder files of stopped batches or earlier runs: their
+        // pieces join the delete list, which goes with the account. One whose
+        // save reached the drive (its answer didn't) is the drive's file now:
+        // its pieces stay.
+        let jobs_dir = self.dir.join(folders::JOBS_DIR);
+        let jobs = upload::saved_jobs(&jobs_dir).await;
+        let session = self.state().session.clone();
+        let in_drive: Option<HashSet<String>> = match (jobs.iter().any(|j| j.posted.is_some()), session) {
+            (false, _) => Some(HashSet::new()),
+            (true, Some(s)) => self
+                .api
+                .library(&s)
+                .await
+                .ok()
+                .map(|files| files.into_iter().map(|f| f.manifest.file_id).collect()),
+            (true, None) => None,
+        };
+        for job in jobs {
+            let saved = match (&job.posted, &in_drive) {
+                (None, _) => false,
+                (Some(_), Some(ids)) => ids.contains(&job.file_id),
+                // can't tell: its pieces stay in Discord rather than maybe break a file
+                (Some(_), None) => true,
+            };
+            if saved {
+                continue;
+            }
+            if let Some(pending) = folders::pending_delete(&job) {
+                self.queue_delete(pending).await;
+            }
+        }
+        let _ = tokio::fs::remove_dir_all(&jobs_dir).await;
         let (rows_running, uploads, downloads) = {
             let st = self.state();
             for c in st.running.values() {
@@ -1083,6 +1145,7 @@ impl Hands {
             self.gone(&row);
         }
         let dropped = self.drop_deletes().await;
+        self.folder_batches.open();
         self.send(Event::Account(None));
         self.send(Event::Servers(Vec::new()));
         self.send(Event::ServersUnknown(false));
@@ -1523,6 +1586,22 @@ impl Hands {
         let Some(queue) = q.as_mut() else { return false };
         match queue.add(item).await {
             Ok(()) => true,
+            Err(e) => {
+                self.problem(format!("{e}"));
+                false
+            }
+        }
+    }
+
+    /// These messages of a listed file are gone. True: nothing of it is left.
+    async fn settle_delete(&self, file_id: &str, gone: &[String]) -> bool {
+        let mut q = self.deletes.lock().await;
+        if q.is_none() {
+            *q = Some(DeleteQueue::load(&store::deletes_file(&self.dir)).await);
+        }
+        let Some(queue) = q.as_mut() else { return false };
+        match queue.settle(file_id, gone).await {
+            Ok(finished) => finished,
             Err(e) => {
                 self.problem(format!("{e}"));
                 false
@@ -2244,6 +2323,95 @@ impl Hands {
     }
 }
 
+// ------------------------------------------------------------ folders (T3)
+
+/// What folder batches (`folders.rs`) get from the worker: its sign-in, its
+/// webhook client, its event stream and its delete list.
+pub(crate) struct FolderHost(pub(crate) Arc<Hands>);
+
+impl folders::Host for FolderHost {
+    fn access(&self) -> Result<folders::Access, String> {
+        let hands = &self.0;
+        if hands.folder_batches.is_closed() {
+            return Err(folders::SIGNING_OUT.to_owned());
+        }
+        if hands.servers_unknown() {
+            return Err(SERVERS_UNKNOWN.to_owned());
+        }
+        let hooks = hands.hooks();
+        let st = hands.state();
+        let session = st.session.clone().ok_or("Sign in first.")?;
+        Ok(folders::Access {
+            api: hands.api.clone(),
+            session,
+            user_id: st.user_id.clone(),
+            vaults: st.vaults.clone(),
+            servers: st.servers.clone().unwrap_or_default(),
+            hooks,
+            jobs_dir: hands.dir.join(folders::JOBS_DIR),
+            pieces_at_once: st.pieces_at_once as usize,
+            piece_size: None,
+        })
+    }
+
+    fn emit(&self, event: FolderEvent) {
+        self.0.send(Event::Folder(event));
+    }
+
+    fn batches(&self) -> &folders::Batches {
+        &self.0.folder_batches
+    }
+
+    /// Into the delete list, which keeps them across restarts: the list of
+    /// the sign-in the batch ran on. Once that sign-in has ended its list is
+    /// gone (it goes with the account), and they never join the next
+    /// sign-in's.
+    fn list_deletes<'a>(
+        &'a self,
+        access: &'a folders::Access,
+        pending: PendingDelete,
+    ) -> folders::HostFuture<'a, bool> {
+        Box::pin(async move {
+            let hands = &self.0;
+            let same = hands.state().session.as_ref() == Some(&access.session);
+            if !same {
+                tracing::warn!(
+                    "{} pieces of {} stay in Discord: their sign-in ended",
+                    pending.message_ids.len(),
+                    pending.file_id
+                );
+                return false;
+            }
+            hands.queue_delete(pending).await
+        })
+    }
+
+    /// Off the list; what Discord kept is removed later (now, unless the
+    /// sign-in is ending: then it goes with the list).
+    fn deleted<'a>(
+        &'a self,
+        access: &'a folders::Access,
+        file_id: &'a str,
+        gone: Vec<String>,
+    ) -> folders::HostFuture<'a> {
+        Box::pin(async move {
+            let hands = self.0.clone();
+            if hands.state().session.as_ref() != Some(&access.session) {
+                return;
+            }
+            let finished = hands.settle_delete(file_id, &gone).await;
+            if !finished && !hands.folder_batches.is_closed() {
+                tokio::spawn(async move { hands.run_deletes().await });
+            }
+        })
+    }
+
+    fn changed(&self, _drive: &str) {
+        let hands = self.0.clone();
+        tokio::spawn(async move { hands.refresh_library().await });
+    }
+}
+
 /// The first line of an installer error, kept short for the status bar.
 fn short_error(e: &str) -> String {
     let line = e.lines().next().unwrap_or("unknown error").trim();
@@ -2609,6 +2777,140 @@ pub(crate) mod test_hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_hands(dir: &Path) -> Arc<Hands> {
+        let (out, _events) = mpsc::channel();
+        Arc::new(Hands::with(
+            Arc::new(|| {}),
+            out,
+            dir.to_owned(),
+            2,
+            ApiClient::with_base("http://127.0.0.1:9", Duration::from_secs(1)),
+            None,
+        ))
+    }
+
+    /// A folder file stopped half way: 2 pieces in Discord, no manifest yet.
+    fn half_sent(file_id: &str) -> UploadJob {
+        let piece = |n: u32| vault_core::upload::DonePiece {
+            message_id: format!("m{n}"),
+            attachment_id: format!("a{n}"),
+            sha256: "00".into(),
+        };
+        UploadJob {
+            file_id: file_id.into(),
+            path: PathBuf::from("C:/Up/Big.bin"),
+            title: "Big.bin".into(),
+            size: 30,
+            modified_secs: 1,
+            mime_type: "application/octet-stream".into(),
+            piece_size: 10,
+            total: 3,
+            webhook_id: "555".into(),
+            guild_id: "111".into(),
+            channel_id: "222".into(),
+            created_at: "2026-12-17T00:00:00Z".into(),
+            done: [(0, piece(0)), (1, piece(1))].into_iter().collect(),
+            posted: None,
+            owner: Some("u1".into()),
+            folder: "Up".into(),
+        }
+    }
+
+    fn thrown(file_id: &str) -> PendingDelete {
+        folders::pending_delete(&half_sent(file_id)).unwrap()
+    }
+
+    fn access_of(hands: &Arc<Hands>, token: &str) -> folders::Access {
+        folders::Access {
+            api: hands.api.clone(),
+            session: Session::new(token.into()),
+            user_id: Some("u1".into()),
+            vaults: Vec::new(),
+            servers: Vec::new(),
+            hooks: hands.hooks(),
+            jobs_dir: hands.dir.join(folders::JOBS_DIR),
+            pieces_at_once: 2,
+            piece_size: None,
+        }
+    }
+
+    async fn queued(dir: &Path) -> Vec<String> {
+        DeleteQueue::load(&store::deletes_file(dir))
+            .await
+            .items
+            .into_iter()
+            .map(|i| i.file_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn signing_out_counts_the_pieces_of_half_sent_folder_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let hands = test_hands(dir.path());
+        hands.state().session = Some(Session::new("first".into()));
+        let jobs = dir.path().join(folders::JOBS_DIR);
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            jobs.join("vv_half.json"),
+            serde_json::to_vec(&half_sent("vv_half")).unwrap(),
+        )
+        .unwrap();
+
+        // its pieces join the delete list that goes with the account, so the
+        // sign-out note counts them; nothing of it stays on this PC
+        assert_eq!(hands.end_sign_in().await, 1);
+        assert!(!jobs.exists());
+        assert!(queued(dir.path()).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_thrown_away_folder_file_joins_only_its_own_sign_ins_delete_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let hands = test_hands(dir.path());
+        // no delete runs in this test: only the list is looked at
+        hands.halt_deletes.store(true, Ordering::SeqCst);
+        let host = FolderHost(hands.clone());
+        let (first, second) = (access_of(&hands, "first"), access_of(&hands, "second"));
+
+        hands.state().session = Some(Session::new("first".into()));
+        assert!(folders::Host::list_deletes(&host, &first, thrown("vv_a")).await);
+        assert_eq!(queued(dir.path()).await, ["vv_a"]);
+
+        // the first sign-in ended and a second began: a batch of the first
+        // that is still stopping never puts its pieces on the second's list
+        hands.end_sign_in().await;
+        hands.halt_deletes.store(true, Ordering::SeqCst);
+        hands.state().session = Some(Session::new("second".into()));
+        assert!(!folders::Host::list_deletes(&host, &first, thrown("vv_b")).await);
+        assert!(queued(dir.path()).await.is_empty());
+        assert!(folders::Host::list_deletes(&host, &second, thrown("vv_c")).await);
+        assert_eq!(queued(dir.path()).await, ["vv_c"]);
+        // what went is told: it leaves the list
+        let ids = thrown("vv_c").message_ids;
+        folders::Host::deleted(&host, &second, "vv_c", ids).await;
+        assert!(queued(dir.path()).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_folder_batch_starts_while_signing_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let hands = test_hands(dir.path());
+        hands.state().session = Some(Session::new("first".into()));
+        let host = FolderHost(hands.clone());
+        hands.folder_batches.close();
+        assert_eq!(
+            folders::Host::access(&host).err().as_deref(),
+            Some(folders::SIGNING_OUT)
+        );
+        hands.end_sign_in().await;
+        // signed out now, and open for the next sign-in
+        assert!(!hands.folder_batches.is_closed());
+        assert_ne!(
+            folders::Host::access(&host).err().as_deref(),
+            Some(folders::SIGNING_OUT)
+        );
+    }
 
     #[test]
     fn days_read_like_explorer() {
@@ -3011,6 +3313,80 @@ mod tests {
             .into_iter()
             .filter(|r| r.method.as_str() == verb && r.url.path().starts_with(prefix))
             .collect()
+    }
+
+    /// A half-sent folder file's progress file, as the batch left it.
+    fn leave_job(dir: &Path, job: &UploadJob) {
+        let jobs = dir.join(folders::JOBS_DIR);
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            jobs.join(format!("{}.json", job.file_id)),
+            serde_json::to_vec(job).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn posted(mut job: UploadJob) -> UploadJob {
+        job.posted = Some(vault_core::upload::PostedManifest {
+            message_id: "m9".into(),
+            file_sha256: String::new(),
+        });
+        job
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn signing_out_keeps_the_pieces_of_a_file_the_drive_saved() {
+        let b = bench().await;
+        // its save went through, though the answer never came back
+        let saved = entry("vv_saved", "Big.bin", 30, PostedBy::ThisVault, true, "2026-12-17");
+        Mock::given(method("GET"))
+            .and(path("/api/v2/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "files": [saved] })))
+            .mount(&b.server)
+            .await;
+        leave_job(&b.dir, &posted(half_sent("vv_saved")));
+        leave_job(&b.dir, &posted(half_sent("vv_lost")));
+        leave_job(&b.dir, &half_sent("vv_half"));
+
+        // the other two are counted: their pieces are nobody's file
+        assert_eq!(b.hands.end_sign_in().await, 2);
+        assert!(!b.dir.join(folders::JOBS_DIR).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delete_under_way_never_takes_what_signing_out_lists() {
+        let b = bench().await;
+        b.hands.state().vaults = vec![hooked("111", "555", "sp_1")];
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"^/webhooks/555/tok555/messages/.+$"))
+            .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(300)))
+            .mount(&b.discord)
+            .await;
+        // a file of the delete list is being removed, and another round was asked for
+        // (Discord message ids are digits)
+        let mut listed = thrown("vv_a");
+        listed.message_ids = vec!["101".into(), "102".into(), "103".into()];
+        listed.total = 3;
+        assert!(b.hands.queue_delete(listed).await);
+        let hands = b.hands.clone();
+        let running = tokio::spawn(async move { hands.run_deletes().await });
+        until_asked(&b.discord, "DELETE", "/webhooks/555/", 1).await;
+        b.hands.state().deletes_again = true;
+        let mut half = half_sent("vv_b");
+        for (n, piece) in half.done.values_mut().enumerate() {
+            piece.message_id = format!("20{n}");
+        }
+        leave_job(&b.dir, &half);
+
+        // the half-sent file is counted with the list, never removed
+        assert_eq!(b.hands.end_sign_in().await, 2);
+        running.await.unwrap();
+        let gone: Vec<String> = asked(&b.discord, "DELETE", "/webhooks/555/")
+            .await
+            .iter()
+            .map(|r| r.url.path().rsplit('/').next().unwrap_or("").to_owned())
+            .collect();
+        assert!(!gone.iter().any(|m| m.starts_with("20")), "{gone:?}");
     }
 
     async fn until_asked(server: &MockServer, verb: &str, prefix: &str, n: usize) {

@@ -55,13 +55,14 @@ use vault_core::{
 };
 
 use crate::{
+    folders::Folders,
     model::{
         AccountAsk, AccountRow, AccountTag, AccountsEvent, AllDrive, AllFile, AllListing, FileRow, Gate, ServerTile,
         Step,
     },
     platform::{self, CredentialStore, SessionSlot},
     store,
-    worker::{open_in_browser, Cmd, Event, Hands, Sink, Waker},
+    worker::{open_in_browser, Cmd, Event, FolderHost, Hands, Sink, Waker},
 };
 
 /// The id the 0.1.x account goes by until the server says who it is. Never a
@@ -973,6 +974,9 @@ struct Seen {
 #[derive(Clone)]
 struct Live {
     hands: Arc<Hands>,
+    /// Its whole-folder uploads and downloads: on its own sign-in, delete
+    /// list and data folder; its sign-out cancels them.
+    folders: Folders,
     /// The id its events go out under: the 0.1.x account's changes once, and
     /// `""` silences a worker that is being let go.
     key: Arc<Mutex<String>>,
@@ -1197,6 +1201,7 @@ impl Hub {
             rec.id.clone(),
             Live {
                 hands: hands.clone(),
+                folders: Folders::new(Arc::new(FolderHost(hands.clone())), tokio::runtime::Handle::current()),
                 key,
                 seen,
             },
@@ -1633,6 +1638,12 @@ impl Engine {
     pub fn ask(&self, ask: AccountAsk) {
         let hub = self.hub.clone();
         self.runtime.spawn(async move { hub.ask(ask).await });
+    }
+
+    /// Whole-folder uploads and downloads of one running account (by id or
+    /// name; `None`: the active one). Their events come tagged with it.
+    pub fn folders(&self, account: Option<&str>) -> Option<Folders> {
+        self.hub.target(account).map(|live| live.folders)
     }
 
     /// The switcher's list now.
@@ -2706,6 +2717,31 @@ mod engine_tests {
             |o| matches!(o, Out::Accounts(AccountsEvent::Problem(p)) if p.starts_with("More than one account")),
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_account_has_its_own_folder_batches() {
+        use crate::folders::{Host, SIGNING_OUT};
+        let (t, _discord) = two(false).await;
+        t.hub.command(None, Cmd::Start).await;
+        t.hub.signed_in_as(Session::new(A.0.into()), who(A)).await;
+        t.hub.signed_in_as(Session::new(B.0.into()), who(B)).await;
+        t.both_ready().await;
+        let (a, b) = {
+            let live = lock(&t.hub.live);
+            (live["111"].clone(), live["222"].clone())
+        };
+        // each runs on its own sign-in, with its own progress files and delete list
+        let (host_a, host_b) = (FolderHost(a.hands.clone()), FolderHost(b.hands.clone()));
+        let (in_a, in_b) = (host_a.access().unwrap(), host_b.access().unwrap());
+        assert!(in_a.session == Session::new(A.0.into()));
+        assert!(in_b.session == Session::new(B.0.into()));
+        assert_ne!(in_a.jobs_dir, in_b.jobs_dir);
+        // one account signing out stops only its own batches
+        a.hands.folder_batches.close();
+        assert_eq!(host_a.access().err().as_deref(), Some(SIGNING_OUT));
+        assert!(host_b.access().is_ok());
+        assert!(!b.hands.folder_batches.is_closed());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
