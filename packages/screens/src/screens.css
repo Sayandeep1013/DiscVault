@@ -23,26 +23,33 @@
 }
 
 /* ------------------------------------------------------------------- rail */
+/* The shelf: one quiet step off the page, divided from it by a hairline. */
 
 .dv-app__rail {
   display: flex;
   flex-direction: column;
   flex: none;
-  width: 244px;
+  width: 232px;
   min-height: 0;
   padding: 0 10px 12px;
+  border-right: 1px solid var(--dv-line);
 }
 .dv-app__brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   height: 56px;
   flex: none;
-  padding: 0 6px;
-  font: 400 19px/1 var(--dv-font-display-condensed);
-  font-stretch: semi-condensed;
-  letter-spacing: 0.01em;
+  padding: 0 8px;
+  color: var(--dv-text);
+  font: 500 14.5px/1 var(--dv-font);
+  letter-spacing: -0.03em;
 }
+.dv-app__brand .dv-mark {
+  width: 20px;
+  height: 20px;
+}
+/* The drive switcher reads like the label on an archive box. */
 .dv-app__drive {
   display: flex;
   align-items: center;
@@ -52,17 +59,18 @@
   padding: 8px;
   border: 0;
   border-radius: var(--dv-r-l);
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line-2);
+  color: var(--dv-text);
   text-align: left;
   cursor: pointer;
-  transition: background var(--dv-dur) var(--dv-ease);
+  transition: background-color var(--dv-dur) var(--dv-ease);
 }
 .dv-app__drive:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--dv-hover);
 }
 .dv-app__drive:active {
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--dv-press);
 }
 .dv-app__drive:focus-visible {
   outline: 2px solid var(--dv-focus);
@@ -71,20 +79,28 @@
 .dv-app__drive.is-loading {
   cursor: default;
 }
+.dv-app__drive.is-loading:hover {
+  background: transparent;
+}
+/* A box label: the drive's initials in mono, outlined; drives you own get the filled label. */
 .dv-app__glyph {
   display: grid;
   place-items: center;
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
-  font: 700 13px/1 var(--dv-font-display);
+  min-width: 26px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: var(--dv-r-s);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line-3);
+  color: var(--dv-text-2);
+  font: 500 10.5px/1 var(--dv-font-mono);
+  letter-spacing: 0.02em;
 }
 .dv-app__glyph.is-own {
-  background: var(--dv-marigold);
-  color: var(--dv-ink);
+  background: var(--dv-accent);
+  box-shadow: none;
+  color: var(--dv-on-accent);
 }
 .dv-app__drive-t {
   flex: 1;
@@ -95,23 +111,27 @@
 }
 .dv-app__drive-t b {
   overflow: hidden;
-  font: 600 14px/1.25 var(--dv-font-display);
+  font: 500 13.5px/1.25 var(--dv-font);
+  letter-spacing: -0.015em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .dv-app__drive-t span {
   overflow: hidden;
   font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--dv-text-3);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.dv-app__drive > .dv-icon {
+  color: var(--dv-text-3);
 }
 .dv-app__scroll {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  margin: 10px -4px 0;
+  margin: 14px -4px 0;
   padding: 0 4px;
   overflow: auto;
 }
@@ -123,24 +143,29 @@
 .dv-nav-item {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   width: 100%;
-  height: 32px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--dv-r-m);
   background: transparent;
-  color: #fff;
+  color: var(--dv-text-2);
+  font-weight: 400;
   text-align: left;
   text-decoration: none;
   cursor: pointer;
-  transition: background var(--dv-dur-fast) var(--dv-ease);
+  transition:
+    background-color var(--dv-dur-fast) var(--dv-ease),
+    color var(--dv-dur-fast) var(--dv-ease);
 }
 .dv-nav-item .dv-icon {
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--dv-text-3);
+  transition: color var(--dv-dur-fast) var(--dv-ease);
 }
 .dv-nav-item:hover {
   background: var(--dv-hover);
+  color: var(--dv-text);
 }
 .dv-nav-item:active {
   background: var(--dv-press);
@@ -150,19 +175,20 @@
   outline-offset: -2px;
 }
 .dv-nav-item.is-current {
-  background: var(--dv-sel);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--dv-marigold);
+  background: var(--dv-current);
+  box-shadow: inset 0 0 0 1px var(--dv-line);
+  color: var(--dv-text);
+  font-weight: 500;
 }
 .dv-nav-item.is-current .dv-icon {
-  color: #fff;
+  color: var(--dv-text);
 }
 .dv-nav-item > span:first-of-type {
   flex: 1;
 }
 .dv-nav-item__count {
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.6);
+  font: 400 11px/1 var(--dv-font-mono);
+  color: var(--dv-text-3);
 }
 .dv-app__tree {
   margin: 2px 0 0;
@@ -173,7 +199,6 @@
   flex-direction: column;
   gap: 14px;
   padding: 12px 10px 4px 30px;
-  opacity: 0.5;
 }
 .dv-app__tree-err {
   display: flex;
@@ -184,50 +209,52 @@
   border: 0;
   border-radius: var(--dv-r-m);
   background: transparent;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--dv-text-2);
   font: inherit;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--dv-dur-fast) var(--dv-ease);
 }
 .dv-app__tree-err:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+  background: var(--dv-hover);
+  color: var(--dv-text);
 }
 .dv-app__drive.is-error .dv-app__glyph {
-  background: var(--dv-marigold);
-  color: var(--dv-ink);
+  box-shadow: inset 0 0 0 1px var(--dv-warm);
+  color: var(--dv-warm);
 }
 .dv-app__loadfail .dv-empty__text {
   max-width: 46ch;
 }
 .dv-app__up {
   display: inline-grid;
-  color: var(--dv-marigold);
+  color: var(--dv-text-2);
 }
 .dv-app__sep {
   height: 1px;
   flex: none;
-  margin: 10px 6px;
-  background: rgba(255, 255, 255, 0.16);
+  margin: 10px 8px;
+  background: var(--dv-line);
 }
 .dv-app__tr {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   flex: none;
   margin-top: 10px;
-  padding: 10px 12px;
+  padding: 11px 12px 12px;
   border: 0;
   border-radius: var(--dv-r-l);
-  background: var(--dv-rail-deep);
-  color: #fff;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line-2);
+  color: var(--dv-text);
   text-align: left;
   cursor: pointer;
-  transition: background var(--dv-dur) var(--dv-ease);
+  transition: background-color var(--dv-dur) var(--dv-ease);
 }
 .dv-app__tr:hover {
-  background: #18187f;
+  background: var(--dv-hover);
 }
 .dv-app__tr:focus-visible {
   outline: 2px solid var(--dv-focus);
@@ -238,12 +265,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font: 600 13px/1 var(--dv-font-display);
+  font: 500 12.5px/1 var(--dv-font);
 }
 .dv-app__tr-name {
   overflow: hidden;
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  color: var(--dv-text-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -409,14 +436,14 @@
 .dv-app__nums b {
   margin-right: 3px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text);
 }
 .dv-app__uploading {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-piece-ink);
 }
 .dv-app__band {
@@ -470,16 +497,17 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 2px dashed var(--dv-accent);
+  border: 1px dashed var(--dv-line-3);
   border-radius: var(--dv-r-xl);
-  background: color-mix(in srgb, var(--dv-accent-soft) 85%, transparent);
-  color: var(--dv-accent-ink);
+  background: color-mix(in srgb, var(--dv-bg) 92%, transparent);
+  color: var(--dv-text);
   text-align: center;
   pointer-events: none;
   animation: dv-fade 120ms var(--dv-ease) both;
 }
 .dv-app__drop b {
-  font: 600 18px/1.2 var(--dv-font-display);
+  font: 500 18px/1.2 var(--dv-font);
+  letter-spacing: var(--dv-ls-head);
 }
 .dv-app__drop span {
   max-width: 380px;
@@ -523,11 +551,12 @@
 .dv-panel__preview {
   display: grid;
   place-items: center;
-  height: 132px;
+  height: 88px;
   margin-bottom: 12px;
-  border-radius: var(--dv-r-xl);
-  background: var(--dv-accent-soft);
-  color: var(--dv-accent-ink);
+  border-radius: var(--dv-r-l);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line);
+  color: var(--dv-text-3);
 }
 .dv-panel__preview.is-folder {
   color: var(--dv-folder);
@@ -548,7 +577,7 @@
 .dv-panel__h {
   margin: 18px 0 6px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 .dv-panel__p {
@@ -583,29 +612,26 @@
   font-size: 12.5px;
   overflow-wrap: anywhere;
 }
+/* The pieces as a contact sheet: an outlined card, not a black block. */
 .dv-ink {
-  margin: 16px 0 4px;
-  padding: 14px;
-  border-radius: 12px;
-  background: var(--dv-ink);
-  color: #fff;
-  --dv-track: rgba(255, 255, 255, 0.14);
-}
-[data-theme="dark"] .dv-ink {
-  background: #0a0920;
-  box-shadow: inset 0 0 0 1px var(--dv-line);
+  margin: 16px 0 8px;
+  padding: 14px 14px 12px;
+  border-radius: var(--dv-r-l);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--dv-line-2);
+  color: var(--dv-text);
 }
 .dv-ink h4 {
-  margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.75);
+  margin: 0 0 12px;
+  font: 500 13px/1 var(--dv-font);
+  letter-spacing: var(--dv-ls-name);
+  color: var(--dv-text);
 }
 .dv-ink p {
-  margin: 10px 0 0;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.65);
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dv-text-2);
 }
 
 /* transfers */
@@ -617,7 +643,7 @@
   align-items: center;
   gap: 8px;
   margin: 0 0 6px;
-  font: 600 13px/1.3 var(--dv-font-display);
+  font: 500 13px/1.3 var(--dv-font-display);
 }
 .dv-txgroup__h > span:first-child {
   flex: 1;
@@ -699,8 +725,8 @@
     border-color var(--dv-dur) var(--dv-ease);
 }
 .dv-drivecard:hover {
-  border-color: var(--dv-line-2);
-  box-shadow: 0 6px 20px -12px rgba(20, 18, 59, 0.35);
+  border-color: var(--dv-line-3);
+  background: var(--dv-hover);
 }
 .dv-drivecard__main {
   display: flex;
@@ -731,7 +757,7 @@
   min-width: 0;
 }
 .dv-drivecard__t b {
-  font: 600 16px/1.2 var(--dv-font-display);
+  font: 500 16px/1.2 var(--dv-font-display);
 }
 .dv-drivecard__t span {
   font-size: 12px;
@@ -819,20 +845,20 @@
   height: 26px;
   border-radius: 50%;
   border: 1px solid var(--dv-line-2);
-  font: 600 12.5px/1 var(--dv-font-display);
+  font: 500 12.5px/1 var(--dv-font-display);
 }
 .dv-step.is-current {
   color: var(--dv-text);
 }
 .dv-step.is-current .dv-step__n {
-  border-color: var(--dv-marigold);
-  background: var(--dv-marigold);
-  color: var(--dv-ink);
+  border-color: var(--dv-accent);
+  background: var(--dv-accent);
+  color: var(--dv-on-accent);
 }
 .dv-step.is-done .dv-step__n {
-  border-color: var(--dv-ok);
-  background: var(--dv-ok);
-  color: #fff;
+  border-color: var(--dv-line-3);
+  background: transparent;
+  color: var(--dv-text-2);
 }
 .dv-step__body {
   flex: 1;
@@ -841,10 +867,10 @@
 .dv-step__body > b {
   display: block;
   margin-top: 3px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-step__body p b {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text);
 }
 .dv-step__body p {
@@ -948,7 +974,7 @@
   min-width: 0;
 }
 .dv-people__t b {
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-people__t span {
   font-size: 12px;
@@ -991,7 +1017,7 @@
 .dv-invite__h {
   margin: 20px 0 6px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 .dv-invite__list {
@@ -1047,7 +1073,7 @@
 }
 .dv-up__stats b {
   font-size: 18px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-up__stats span {
   font-size: 12px;
@@ -1075,7 +1101,7 @@
 }
 .dv-up__rootsize {
   margin-left: auto;
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-up__t {
   padding-left: 12px;
@@ -1098,7 +1124,7 @@
 .dv-up__h {
   margin: 0 0 8px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 .dv-up__h + * + .dv-up__h,
@@ -1151,7 +1177,7 @@
   min-width: 0;
 }
 .dv-up__drive b {
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-up__drive span span {
   font-size: 12px;
@@ -1179,9 +1205,7 @@
   max-height: min(560px, 78vh);
   border-radius: var(--dv-r-2xl);
   background: var(--dv-raised);
-  box-shadow:
-    0 0 0 1px var(--dv-line),
-    0 28px 70px -16px rgba(10, 9, 32, 0.45);
+  box-shadow: var(--dv-sh-palette);
   overflow: hidden;
   animation: dv-dialog-in var(--dv-dur-dialog) var(--dv-ease) both;
 }
@@ -1214,7 +1238,7 @@
 .dv-palette__h {
   padding: 10px 10px 6px;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 .dv-palette__opt {
@@ -1227,8 +1251,7 @@
   cursor: pointer;
 }
 .dv-palette__opt.is-active {
-  background: var(--dv-sel);
-  box-shadow: inset 3px 0 0 var(--dv-accent);
+  background: var(--dv-hover);
 }
 .dv-palette__ic {
   display: grid;
@@ -1240,8 +1263,7 @@
   color: var(--dv-text-2);
 }
 .dv-palette__opt.is-active .dv-palette__ic {
-  background: var(--dv-accent-soft);
-  color: var(--dv-accent-ink);
+  color: var(--dv-text);
 }
 .dv-palette__opt.is-more .dv-palette__ic {
   background: transparent;
@@ -1260,9 +1282,12 @@
   white-space: nowrap;
 }
 .dv-palette__l mark {
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--dv-marigold) 45%, transparent);
-  color: inherit;
+  background: transparent;
+  color: var(--dv-text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
 }
 .dv-palette__s {
   overflow: hidden;
@@ -1295,7 +1320,9 @@
     right: 0;
     bottom: 0;
     z-index: 4;
-    box-shadow: -18px 0 40px -24px rgba(10, 9, 32, 0.45);
+    box-shadow:
+      -1px 0 0 var(--dv-line),
+      -24px 0 48px -32px rgba(0, 0, 0, 0.5);
   }
   .dv-app__search {
     width: auto;
@@ -1317,7 +1344,7 @@
   }
   .dv-app__rail.is-open {
     transform: none;
-    box-shadow: 18px 0 40px -18px rgba(10, 9, 32, 0.5);
+    box-shadow: 24px 0 48px -32px rgba(0, 0, 0, 0.5);
   }
   .dv-app__veil {
     position: absolute;

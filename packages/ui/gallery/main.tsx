@@ -99,8 +99,8 @@ const withMeta = (nodes: TreeNode[]): TreeNode[] =>
 function Brand() {
   const [k, setK] = useState(0);
   return (
-    <Section id="brand" title="Brand: the disc mark" note="A disc cut into eight pieces, one lifted out. Sizes of 20 px and under use the small-size geometry (wider cuts, bigger lift).">
-      <Row label="Colour">
+    <Section id="brand" title="Brand: the disc mark" note="A disc cut into eight pieces, one lifted out, in ink (off-white in dark); the lifted piece is the same ink, lighter. Sizes of 20 px and under use the small-size geometry (wider cuts, bigger lift).">
+      <Row label="Ink">
         {[16, 20, 28, 48, 96].map((s) => (
           <span key={s} className="g-mark">
             <DiscMark size={s} />
@@ -108,10 +108,7 @@ function Brand() {
           </span>
         ))}
       </Row>
-      <Row label="Reverse, mono, faint">
-        <span className="g-tile-ultra">
-          <DiscMark size={48} variant="reverse" />
-        </span>
+      <Row label="App icon, mono, faint">
         <span className="g-tile-ink">
           <DiscMark size={48} variant="reverse" />
         </span>
@@ -125,8 +122,8 @@ function Brand() {
           <DiscMark size={28} variant="reverse" />
           <span>DiscVault</span>
         </span>
-        <span className="g-tile-ultra g-tile-ultra--big">
-          <DiscMark key={k} size={120} variant="reverse" assemble />
+        <span className="g-tile-big">
+          <DiscMark key={k} size={120} assemble />
         </span>
         <Button size="s" icon="refresh" onClick={() => setK((x) => x + 1)}>
           Replay
@@ -137,31 +134,28 @@ function Brand() {
 }
 
 const SWATCHES: Array<[string, string]> = [
-  ["bg", "Paper / background"],
-  ["surface", "Surface"],
+  ["bg", "Page: paper / vault black"],
+  ["rail", "Shelf (rail)"],
+  ["surface", "Panel"],
   ["raised", "Raised (menus, dialogs)"],
   ["hover", "Hover"],
   ["press", "Pressed"],
   ["line", "Hairline"],
   ["line-2", "Line 2"],
-  ["text", "Text"],
-  ["text-2", "Secondary text"],
-  ["text-3", "Tertiary text"],
-  ["accent", "Accent"],
-  ["accent-soft", "Accent soft"],
+  ["line-3", "Line 3"],
+  ["text", "Text: ink / off-white"],
+  ["text-2", "Text 2"],
+  ["text-3", "Text 3"],
+  ["accent", "Fill (primary button)"],
   ["sel", "Selection"],
-  ["piece", "Pieces (marigold)"],
-  ["ok", "OK"],
-  ["warn", "Warning"],
-  ["danger", "Danger"],
-  ["rail", "Rail"],
-  ["ink", "Ink"],
-  ["ultramarine", "Ultramarine"],
+  ["frame", "Frame at rest"],
+  ["frame-on", "Frame inked"],
+  ["warm", "Warm: Delete, offline, warnings"],
 ];
 
 function Tokens() {
   return (
-    <Section id="tokens" title="Tokens" note="CSS variables (--dv-*) set for light and dark. Spacing 4/8/12/16/24/32/48; motion collapses to 1 ms with reduced motion.">
+    <Section id="tokens" title="Tokens" note="CSS variables (--dv-*) for light and dark; light is the inverse of dark. Spacing on a 4 px base; motion drops to 1 ms (fades to 100 ms) with reduced motion.">
       <div className="g-swatches">
         {SWATCHES.map(([n, l]) => (
           <div key={n} className="g-swatch">
@@ -174,53 +168,49 @@ function Tokens() {
         ))}
       </div>
       <div className="g-type">
+        <div className="dv-title" style={{ fontSize: "var(--dv-fs-display)", letterSpacing: "var(--dv-ls-display)" }}>
+          Sign in
+        </div>
+        <small>Sign in, Settings: Geist 500, 44, -0.05em</small>
         <div className="dv-title" style={{ fontSize: "var(--dv-fs-hero)" }}>
           Session 1
         </div>
-        <small>Folder title · Bahnschrift SemiCondensed 38</small>
-        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h1)" }}>
-          Transfers
+        <small>Folder title: Geist 500, 30, -0.045em</small>
+        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h2)", letterSpacing: "-0.035em" }}>
+          Upload your first file
         </div>
-        <small>Page title · 36</small>
-        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h3)" }}>
+        <small>Empty state: 22</small>
+        <div className="dv-title" style={{ fontSize: "var(--dv-fs-h3)", letterSpacing: "var(--dv-ls-head)" }}>
           Upload 192 files to The Series?
         </div>
-        <small>Dialog title · 22</small>
+        <small>Dialog title: 18</small>
         <div style={{ fontSize: "var(--dv-fs)" }}>Every file is cut into 9 MB pieces and kept in your own Discord server.</div>
-        <small>Body · Segoe UI Variable Text 13</small>
+        <small>Body: Geist 400, 13.5</small>
         <div className="g-nums">
-          <span>
-            <b className="dv-num">8</b> files
-          </span>
-          <span>
-            <b className="dv-num">4.24</b> GB
-          </span>
-          <span>
-            <b className="dv-num">488</b> pieces on Discord
-          </span>
+          <b className="dv-num">8</b> files, <b className="dv-num">4.24</b> GB, <b className="dv-num">488</b> pieces on Discord
         </div>
-        <small>Numbers · Bahnschrift, tabular</small>
+        <small>Measurements: Geist Mono for the numbers, Geist for the words</small>
       </div>
       <Row label="Spacing">
         {[1, 2, 3, 4, 5, 6, 7].map((s) => (
           <span key={s} className="g-space" style={{ width: `var(--dv-s${s})` }} title={`--dv-s${s}`} />
         ))}
       </Row>
-      <Row label="Radii and shadows">
+      <Row label="Radii and depth">
         {["r-s", "r-m", "r-l", "r-xl", "r-2xl"].map((r) => (
           <span key={r} className="g-radius" style={{ borderRadius: `var(--dv-${r})` }}>
             {r}
           </span>
         ))}
-        {["sh-1", "sh-2", "sh-3"].map((s) => (
+        {["sh-2", "sh-3", "sh-palette"].map((s) => (
           <span key={s} className="g-radius g-shadow" style={{ boxShadow: `var(--dv-${s})` }}>
             {s}
           </span>
         ))}
       </Row>
       <Row label="Motion">
-        <span className="g-motion">Hover me: 150 ms, out-quint</span>
-        <small className="dv-dim">menus 140 · dialogs 200 · toasts 220 · tree 220 · progress 500 linear</small>
+        <span className="g-motion">Hover me: 160 ms</span>
+        <small className="dv-dim">menus 160 in, 120 out; dialogs 200 in, 140 out; panel 200; toasts 220 in, 160 out; selection 0</small>
       </Row>
     </Section>
   );

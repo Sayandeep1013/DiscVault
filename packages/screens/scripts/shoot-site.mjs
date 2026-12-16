@@ -72,22 +72,26 @@ try {
   await waitForServer();
   browser = await chromium.launch();
   for (const p of PAGES) {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    page.on("pageerror", (e) => errors.push(`${p.name}: ${e}`));
-    const answers = mocks(p.signedIn);
-    await page.route("**/api/**", (route) => {
-      const url = new URL(route.request().url());
-      const body = answers[url.pathname];
-      if (body === undefined) return route.fulfill({ status: 404, json: { error: "Not mocked" } });
-      const status = body && typeof body === "object" && "error" in body ? 401 : 200;
-      return route.fulfill({ status, json: body });
-    });
-    const res = await page.goto(`${BASE}${p.path}`, { waitUntil: "networkidle" });
-    if (!res || res.status() >= 400) errors.push(`${p.name}: HTTP ${res?.status()}`);
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: join(out, `${p.name}.png`) });
-    await page.close();
+    for (const theme of ["light", "dark"]) {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      page.on("pageerror", (e) => errors.push(`${p.name} (${theme}): ${e}`));
+      // The pages read the theme the drive saved.
+      await page.addInitScript((t) => window.localStorage.setItem("dv-theme", t), theme);
+      const answers = mocks(p.signedIn);
+      await page.route("**/api/**", (route) => {
+        const url = new URL(route.request().url());
+        const body = answers[url.pathname];
+        if (body === undefined) return route.fulfill({ status: 404, json: { error: "Not mocked" } });
+        const status = body && typeof body === "object" && "error" in body ? 401 : 200;
+        return route.fulfill({ status, json: body });
+      });
+      const res = await page.goto(`${BASE}${p.path}`, { waitUntil: "networkidle" });
+      if (!res || res.status() >= 400) errors.push(`${p.name}: HTTP ${res?.status()}`);
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForTimeout(700);
+      await page.screenshot({ path: join(out, `${p.name}-${theme}.png`) });
+      await page.close();
+    }
   }
 } finally {
   await browser?.close();

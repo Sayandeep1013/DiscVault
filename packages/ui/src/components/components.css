@@ -54,25 +54,24 @@
   flex: none;
   overflow: visible;
 }
-.dv-mark--colour .dv-mark__pc {
-  fill: var(--dv-ultramarine);
-}
+.dv-mark--colour .dv-mark__pc,
 .dv-mark--reverse .dv-mark__pc {
-  fill: #fff;
+  fill: var(--dv-text);
 }
 .dv-mark--mono .dv-mark__pc,
 .dv-mark--mono .dv-mark__lift {
   fill: currentColor;
 }
 .dv-mark--faint {
-  color: var(--dv-accent);
+  color: var(--dv-text);
 }
 .dv-mark--faint .dv-mark__pc {
   fill: currentColor;
   opacity: 0.22;
 }
 .dv-mark__lift {
-  fill: var(--dv-marigold);
+  fill: var(--dv-text);
+  opacity: 0.38;
 }
 .dv-mark--assemble .dv-mark__pc {
   transform-origin: 16px 16px;
@@ -169,10 +168,7 @@
 .dv-btn--danger {
   background: var(--dv-danger);
   border-color: transparent;
-  color: #fff;
-}
-[data-theme="dark"] .dv-btn--danger {
-  color: var(--dv-ink);
+  color: var(--dv-on-danger);
 }
 .dv-btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--dv-danger-hover);
@@ -214,8 +210,8 @@
 }
 .dv-btn--primary .dv-kbd,
 .dv-btn--danger .dv-kbd {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.3);
+  background: transparent;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
   color: inherit;
 }
 .dv-btn__spin {
@@ -272,9 +268,9 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 8px;
-  background: var(--dv-marigold);
-  color: var(--dv-ink);
-  font: 600 10px/1 var(--dv-font);
+  background: var(--dv-text);
+  color: var(--dv-bg);
+  font: 500 10px/1 var(--dv-font-mono);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -287,25 +283,16 @@
   max-width: 280px;
   padding: 6px 8px 6px 10px;
   border-radius: var(--dv-r-s);
-  background: var(--dv-ink);
-  color: #fff;
-  font: 500 12px/1.3 var(--dv-font);
-  box-shadow: var(--dv-sh-2);
+  background: var(--dv-text);
+  color: var(--dv-bg);
+  font: 400 12px/1.3 var(--dv-font);
+  box-shadow: none;
   pointer-events: none;
 }
-[data-theme="dark"] .dv-tooltip {
-  background: #eeedff;
-  color: var(--dv-ink);
-}
 .dv-tooltip .dv-kbd {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.28);
-  color: #fff;
-}
-[data-theme="dark"] .dv-tooltip .dv-kbd {
-  background: rgba(20, 18, 59, 0.06);
-  border-color: rgba(20, 18, 59, 0.25);
-  color: var(--dv-ink);
+  background: transparent;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+  color: inherit;
 }
 .dv-tooltip--floating {
   position: fixed;
@@ -408,7 +395,7 @@
 .dv-menu__head {
   padding: 6px 10px 4px;
   font-size: var(--dv-fs-s);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 
@@ -526,18 +513,12 @@
   opacity: 0.85;
 }
 .dv-toast--ok .dv-toast__icon {
-  color: #43d19b;
+  color: var(--dv-text);
   opacity: 1;
-}
-[data-theme="dark"] .dv-toast--ok .dv-toast__icon {
-  color: var(--dv-ink);
 }
 .dv-toast--warn .dv-toast__icon {
-  color: var(--dv-marigold);
+  color: var(--dv-warm);
   opacity: 1;
-}
-[data-theme="dark"] .dv-toast--warn .dv-toast__icon {
-  color: #b00020;
 }
 .dv-toast__msg {
   flex: 1;
@@ -550,7 +531,7 @@
   border-radius: var(--dv-r-s);
   background: transparent;
   color: var(--dv-toast-link);
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   text-decoration: underline;
@@ -566,12 +547,9 @@
   opacity: 0.7;
 }
 .dv-toast .dv-iconbtn:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--dv-hover);
   color: inherit;
   opacity: 1;
-}
-[data-theme="dark"] .dv-toast .dv-iconbtn:hover {
-  background: rgba(20, 18, 59, 0.1);
 }
 
 /* ------------------------------------------------------------ switch */
@@ -608,14 +586,15 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  background: #ffffff;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12);
   transition:
     transform var(--dv-dur) var(--dv-ease),
     width var(--dv-dur-fast) var(--dv-ease);
 }
 .dv-switch.is-on .dv-switch__thumb {
   transform: translateX(18px);
+  background: var(--dv-on-accent);
 }
 .dv-switch:active:not(:disabled) .dv-switch__thumb {
   width: 19px;
@@ -817,7 +796,7 @@
   display: block;
   margin: 0 0 var(--dv-s2);
   font-size: var(--dv-fs-s);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 .dv-input {
@@ -1023,7 +1002,7 @@ button.dv-crumb:active {
 }
 .dv-crumb.is-current {
   color: var(--dv-text);
-  font-weight: 600;
+  font-weight: 500;
   max-width: none;
 }
 .dv-crumb--more {
@@ -1098,14 +1077,9 @@ button.dv-crumb:active {
   background: var(--dv-press);
 }
 .dv-tree__row.is-selected {
-  background: var(--dv-sel);
-  color: var(--dv-accent-ink);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--dv-accent);
-}
-[data-surface="rail"] .dv-tree__row.is-selected {
-  box-shadow: inset 3px 0 0 var(--dv-marigold);
-  color: #fff;
+  background: var(--dv-sel-hover);
+  color: var(--dv-text);
+  font-weight: 500;
 }
 .dv-tree__item:focus-visible > .dv-tree__row {
   outline: 2px solid var(--dv-focus);
@@ -1153,9 +1127,6 @@ button.dv-crumb:active {
   color: var(--dv-text-3);
   font-size: 11.5px;
 }
-[data-surface="rail"] .dv-tree__meta {
-  color: var(--dv-marigold);
-}
 .dv-tree__group.is-opening {
   animation: dv-tree-open var(--dv-dur-tree) var(--dv-ease) both;
   transform-origin: top;
@@ -1174,7 +1145,7 @@ button.dv-crumb:active {
   border: 0;
   background: transparent;
   color: var(--dv-accent-ink);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -1226,7 +1197,7 @@ button.dv-crumb:active {
   background: var(--dv-track);
 }
 .dv-strip--map.is-quiet > i {
-  background: var(--dv-marigold);
+  background: var(--dv-frame);
 }
 /* live: coloured by state */
 .dv-strip.is-live > i[data-s="done"] {
@@ -1421,8 +1392,8 @@ button.dv-crumb:active {
   overflow: hidden;
   border-radius: 50%;
   background: var(--dv-av, var(--dv-accent));
-  color: #fff;
-  font: 600 calc(var(--dv-av-size) * 0.42) / 1 var(--dv-font);
+  color: #ffffff;
+  font: 500 calc(var(--dv-av-size) * 0.42) / 1 var(--dv-font);
   user-select: none;
 }
 .dv-avatar__img {
@@ -1460,7 +1431,7 @@ button.dv-crumb:active {
   padding: 0 5px;
   border-radius: 9px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-badge--chip {
   height: 20px;
@@ -1473,7 +1444,7 @@ button.dv-crumb:active {
   padding: 0 6px;
   border-radius: var(--dv-r-xs);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .dv-badge.is-neutral {
   background: var(--dv-hover);
@@ -1489,8 +1460,8 @@ button.dv-crumb:active {
   color: var(--dv-accent-ink);
 }
 .dv-badge.is-marigold {
-  background: var(--dv-marigold);
-  color: var(--dv-ink);
+  background: var(--dv-warm-soft);
+  color: var(--dv-warm);
 }
 .dv-badge.is-ok {
   background: var(--dv-ok-soft);
@@ -1518,7 +1489,7 @@ button.dv-crumb:active {
   --dv-surface: transparent;
   --dv-line-2: color-mix(in srgb, var(--dv-selbar-text) 25%, transparent);
   --dv-line-3: color-mix(in srgb, var(--dv-selbar-text) 40%, transparent);
-  --dv-focus: var(--dv-marigold);
+  --dv-focus: var(--dv-selbar-text);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1528,9 +1499,6 @@ button.dv-crumb:active {
   background: var(--dv-selbar-bg);
   color: var(--dv-selbar-text);
   animation: dv-pop-in 180ms var(--dv-ease) both;
-}
-[data-theme="dark"] .dv-selbar {
-  --dv-focus: var(--dv-ink);
 }
 .dv-selbar .dv-iconbtn {
   color: var(--dv-text-2);
@@ -1542,7 +1510,7 @@ button.dv-crumb:active {
   margin-right: auto;
 }
 .dv-selbar__count b {
-  font: 600 14px/1 var(--dv-font-display);
+  font: 500 14px/1 var(--dv-font-display);
 }
 .dv-selbar__size {
   font: 400 12.5px/1 var(--dv-font-display);
@@ -1923,7 +1891,7 @@ button.dv-crumb:active {
 .dv-filegrid__h {
   margin: 16px 0 10px;
   font-size: var(--dv-fs-sm);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dv-text-2);
 }
 .dv-filegrid__box > :first-child .dv-filegrid__h {
@@ -2099,9 +2067,10 @@ button.dv-crumb:active {
   background: linear-gradient(160deg, var(--dv-thumb-video-from), var(--dv-thumb-video-to));
 }
 .dv-thumb--image {
+  /* a picture without a thumbnail yet: a quiet grey plate, no colour */
   background:
-    radial-gradient(circle at 30% 32%, hsl(calc(var(--dv-h, 200) + 40) 80% 88% / 0.9) 0 9%, transparent 10%),
-    linear-gradient(160deg, hsl(var(--dv-h, 200) 55% 72%), hsl(calc(var(--dv-h, 200) + 30) 45% 48%));
+    radial-gradient(circle at 30% 32%, var(--dv-raised) 0 9%, transparent 10%),
+    linear-gradient(160deg, var(--dv-hover), var(--dv-track));
 }
 .dv-thumb__play {
   display: grid;
@@ -2109,8 +2078,8 @@ button.dv-crumb:active {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: var(--dv-marigold);
-  color: var(--dv-ink);
+  background: #f2f2ee;
+  color: #0a0a0a;
 }
 .dv-thumb__play .dv-icon {
   fill: currentColor;
