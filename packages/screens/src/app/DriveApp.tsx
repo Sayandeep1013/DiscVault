@@ -472,7 +472,7 @@ function Screen({
         : []),
       { id: "set-theme-dark", label: "Dark theme", icon: "moon", words: "dark mode appearance night colours", hint: theme === "dark" ? "On" : "Appearance", run: () => setTheme("dark") },
       { id: "set-theme-light", label: "Light theme", icon: "sun", words: "light mode appearance day colours", hint: theme === "light" ? "On" : "Appearance", run: () => setTheme("light") },
-      { id: "set-theme-system", label: "Theme: same as Windows", icon: "monitor", words: "system appearance auto", hint: theme === "system" ? "On" : "Appearance", run: () => setTheme("system") },
+      { id: "set-theme-system", label: "Theme: match the system", icon: "monitor", words: "system windows mac appearance auto", hint: theme === "system" ? "On" : "Appearance", run: () => setTheme("system") },
       { id: "set-view-list", label: "Show as a list", icon: "list", words: "view rows details layout", hint: view === "list" ? "On" : "View", run: () => setView("list") },
       { id: "set-view-grid", label: "Show as a grid", icon: "grid", words: "view tiles thumbnails layout", hint: view === "grid" ? "On" : "View", run: () => setView("grid") },
       { id: "set-details", label: panel === "details" ? "Hide details" : "Show details", icon: "details", keys: keys.details, words: "info panel pieces", run: () => setPanel(panel === "details" ? null : "details") },
