@@ -267,6 +267,7 @@ async function db(): Promise<Pool> {
       );
       CREATE INDEX IF NOT EXISTS recents_user_idx ON recents (user_id, opened_at DESC);
     `));
+    await setUpSearch();
     // Backfill: a server for every guild that has a vault, owned by the user who
     // connected first, and an active member row for everyone with a vault there.
     // Idempotent; existing rows (a removed member, a renamed server) are kept.
@@ -277,6 +278,42 @@ async function db(): Promise<Pool> {
     await runBackfill();
   }
   return resilientPool(pool());
+}
+
+/**
+ * Search (F5) uses pg_trgm when the database has it or lets us add it (Neon
+ * does): trigram indexes make substring matches fast and catch typos. Where
+ * CREATE EXTENSION is refused, search falls back to plain ILIKE, with the
+ * same matches for exact text and no typo matching.
+ */
+let _searchMode: "trgm" | "ilike" = "ilike";
+
+async function setUpSearch(): Promise<void> {
+  try {
+    await pool().query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`);
+  } catch (err) {
+    console.warn("[db] pg_trgm can't be added here; search uses ILIKE:", err instanceof Error ? err.message : String(err));
+  }
+  try {
+    const { rows } = await pool().query(`SELECT 1 AS ok FROM pg_extension WHERE extname = 'pg_trgm'`);
+    _searchMode = rows.length > 0 ? "trgm" : "ilike";
+    if (_searchMode === "trgm") {
+      await pool().query(`
+        CREATE INDEX IF NOT EXISTS files_title_trgm_idx ON files USING gin (lower(title) gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS files_folder_trgm_idx ON files USING gin (lower(folder) gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS folders_name_trgm_idx ON folders USING gin (lower(name) gin_trgm_ops);
+      `);
+    }
+  } catch (err) {
+    _searchMode = "ilike";
+    console.error("[db] search indexes failed; search uses ILIKE:", err);
+  }
+}
+
+/** How search matches text on this database: "trgm" (pg_trgm) or "ilike". Read after the first query. */
+export async function searchMode(): Promise<"trgm" | "ilike"> {
+  await db();
+  return _searchMode;
 }
 
 /** Closes the pool (tests, shutdown). The next call opens a new one and checks the schema again. */

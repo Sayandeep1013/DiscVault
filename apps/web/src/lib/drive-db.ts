@@ -7,10 +7,11 @@
 import type { PoolClient } from "pg";
 import type { Manifest } from "@discvault/core";
 import {
-  activeMemberOfGuild, dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, withTx, type Queryable,
-  type VaultFileEntry,
+  activeMemberOfGuild, dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, searchMode, withTx,
+  type Queryable, type VaultFileEntry,
 } from "./db";
 import { MAX_FOLDER_PATH, parentPath, pathLength, pathPrefixes } from "./folders";
+import { containsPattern, fileTypeCondition, foldersCanMatch, type SearchQuery } from "./search";
 
 /** A folder as the API returns it. */
 export interface Folder {
@@ -774,4 +775,102 @@ export async function listRecent(userId: string, limit = 50): Promise<Array<Vaul
     [userId, Math.max(1, Math.min(MAX_RECENTS, Math.floor(limit)))]
   );
   return rows.map((r) => ({ ...toEntry(r), openedAt: r.opened_at }));
+}
+
+// ── Search (F5) ──────────────────────────────────────────────────────────────
+
+export type SearchHit =
+  | { kind: "file"; score: number; file: VaultFileEntry }
+  | { kind: "folder"; score: number; folder: Folder };
+
+/**
+ * Files and folders the user can see, across their servers, matching the
+ * text (in a file's name or folder path, or a folder's name) and the filters.
+ * Best matches first: the name containing the text, then starting with it,
+ * then the path; with pg_trgm also how close a word of the name is to the
+ * text, so a typo still finds it. Then newest first.
+ */
+export async function searchDrive(userId: string, q: SearchQuery): Promise<{ mode: "trgm" | "ilike"; hits: SearchHit[] }> {
+  const mode = await searchMode();
+
+  // files
+  const fp: unknown[] = [userId];
+  const fv = (v: unknown) => `$${fp.push(v)}`;
+  const fWhere = [liveVisibleFile()];
+  let fScore = "0";
+  if (q.q) {
+    const pat = fv(containsPattern(q.q));
+    const text = fv(q.q);
+    const inName = `lower(f.title) LIKE lower(${pat}::text)`;
+    const inPath = `lower(f.folder) LIKE lower(${pat}::text)`;
+    const starts = `left(lower(f.title), length(${text}::text)) = lower(${text}::text)`;
+    if (mode === "trgm") {
+      fWhere.push(`(${inName} OR ${inPath} OR lower(${text}::text) <% lower(f.title))`);
+      fScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END)
+        + (CASE WHEN ${inPath} THEN 1 ELSE 0 END) + word_similarity(lower(${text}::text), lower(f.title)))`;
+    } else {
+      fWhere.push(`(${inName} OR ${inPath})`);
+      fScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END)
+        + (CASE WHEN ${inPath} THEN 1 ELSE 0 END))`;
+    }
+  }
+  const typeCond = fileTypeCondition(q.type);
+  if (typeCond) fWhere.push(typeCond);
+  if (q.serverId) fWhere.push(`sp.id = ${fv(q.serverId)}::text`);
+  if (q.uploader) fWhere.push(`f.owner_id = ${fv(q.uploader)}::text`);
+  if (q.after) fWhere.push(`f.created_at >= ${fv(q.after)}::text`);
+  if (q.before) fWhere.push(`f.created_at < ${fv(q.before)}::text`);
+  if (q.minSize !== null) fWhere.push(`f.size >= ${fv(q.minSize)}::bigint`);
+  if (q.maxSize !== null) fWhere.push(`f.size <= ${fv(q.maxSize)}::bigint`);
+  const files = await dbQuery<RawEntry & { score: number | string }>(
+    `SELECT ${ENTRY_COLS}, ${fScore} AS score FROM ${ENTRY_FROM}
+     WHERE ${fWhere.join(" AND ")}
+     ORDER BY score DESC, f.created_at DESC, f.id
+     LIMIT ${fv(q.limit)}::int`,
+    fp
+  );
+
+  // folders
+  let folders: Array<RawFolder & { score: number | string; starred: boolean }> = [];
+  if (foldersCanMatch(q)) {
+    const dp: unknown[] = [userId];
+    const dv = (v: unknown) => `$${dp.push(v)}`;
+    const dWhere = [LIVE_VISIBLE_FOLDER];
+    let dScore = "0";
+    if (q.q) {
+      const pat = dv(containsPattern(q.q));
+      const text = dv(q.q);
+      const inName = `lower(fo.name) LIKE lower(${pat}::text)`;
+      const starts = `left(lower(fo.name), length(${text}::text)) = lower(${text}::text)`;
+      if (mode === "trgm") {
+        dWhere.push(`(${inName} OR lower(${text}::text) <% lower(fo.name))`);
+        dScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END)
+          + word_similarity(lower(${text}::text), lower(fo.name)))`;
+      } else {
+        dWhere.push(inName);
+        dScore = `((CASE WHEN ${inName} THEN 3 ELSE 0 END) + (CASE WHEN ${starts} THEN 1 ELSE 0 END))`;
+      }
+    }
+    if (q.serverId) dWhere.push(`fo.space_id = ${dv(q.serverId)}::text`);
+    if (q.uploader) dWhere.push(`fo.created_by = ${dv(q.uploader)}::text`);
+    if (q.after) dWhere.push(`fo.created_at >= ${dv(q.after)}::text`);
+    if (q.before) dWhere.push(`fo.created_at < ${dv(q.before)}::text`);
+    folders = await dbQuery<RawFolder & { score: number | string; starred: boolean }>(
+      `SELECT ${FOLDER_COLS}, ${dScore} AS score,
+              EXISTS (SELECT 1 FROM stars st WHERE st.user_id = $1 AND st.item_kind = 'folder' AND st.item_id = fo.id) AS starred
+       FROM ${FOLDER_FROM}
+       WHERE ${dWhere.join(" AND ")}
+       ORDER BY score DESC, lower(fo.path), fo.id
+       LIMIT ${dv(q.limit)}::int`,
+      dp
+    );
+  }
+
+  const hits: SearchHit[] = [
+    ...folders.map((r): SearchHit => ({ kind: "folder", score: Number(r.score), folder: { ...toFolder(r, false), starred: r.starred === true } })),
+    ...files.map((r): SearchHit => ({ kind: "file", score: Number(r.score), file: toEntry(r) })),
+  ];
+  // stable: at the same score, folders before files, each in its own order
+  hits.sort((a, b) => b.score - a.score);
+  return { mode, hits: hits.slice(0, q.limit) };
 }
