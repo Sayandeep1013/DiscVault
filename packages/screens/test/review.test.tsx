@@ -173,7 +173,7 @@ describe("Trash", () => {
     const rail = screen.getByRole("complementary", { name: "Drives and folders" });
     const allFiles = await within(rail).findByRole("button", { name: "All files" });
     expect(allFiles).not.toHaveAttribute("aria-current");
-    expect(within(rail).getByRole("button", { name: "Trash" })).toHaveAttribute("aria-current", "page");
+    expect(within(rail).getByRole("button", { name: /^Trash/ })).toHaveAttribute("aria-current", "page");
     expect(await within(rail).findByRole("tree")).toBeInTheDocument();
     expect(rail.querySelector(".is-loading")).toBeNull();
   });
