@@ -12,7 +12,7 @@ import type {
   Place,
   Transfer,
 } from "@discvault/drive";
-import type { Theme } from "@discvault/ui";
+import type { SortState, Theme } from "@discvault/ui";
 import { createContext, useContext } from "react";
 import type { Pickers, UploadEntry } from "../lib/pick";
 import type { DriveNav } from "./routes";
@@ -70,6 +70,9 @@ export interface DriveContextValue {
   setTheme: (t: Theme) => void;
   view: ViewMode;
   setView: (v: ViewMode) => void;
+  /** The sort each kind of view keeps ("folder", "recent", "trash"…), remembered between visits. */
+  sorts: Readonly<Record<string, SortState>>;
+  setSort: (kind: string, s: SortState) => void;
   panel: Panel;
   setPanel: (p: Panel) => void;
   dialog: DialogState | null;

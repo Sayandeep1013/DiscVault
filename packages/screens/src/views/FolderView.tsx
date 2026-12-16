@@ -1,6 +1,6 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
-import { Breadcrumbs, Button, type Crumb, cx, EmptyState, formatSize, Icon, IconButton, MenuButton, piecesOf, SegmentedControl, Skeleton, useToast, plural } from "@discvault/ui";
+import { Breadcrumbs, Button, type Crumb, cx, EmptyState, formatSize, Icon, MenuButton, piecesOf, Skeleton, useToast, plural } from "@discvault/ui";
 import { type DragEvent, useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
@@ -8,7 +8,9 @@ import type { Loc } from "../app/location";
 import type { Route } from "../app/routes";
 import { totals, uploadRow } from "../lib/items";
 import { entriesFromDrop } from "../lib/pick";
-import { ItemsView } from "../parts/ItemsView";
+import { ItemsView, ViewControls } from "../parts/ItemsView";
+
+export { ViewControls };
 import { LoadFailed } from "../parts/LoadFailed";
 
 /** "4.24 GB" as the mockup sets it: the number in Bahnschrift, the unit quiet. */
@@ -18,25 +20,6 @@ export function SizeNum({ bytes }: { bytes: number }) {
     <span>
       <b className="dv-num">{n}</b> {unit}
     </span>
-  );
-}
-
-/** The right end of every command bar: list or grid, and Details. */
-export function ViewControls() {
-  const { view, setView, panel, setPanel } = useDrive();
-  return (
-    <>
-      <SegmentedControl
-        label="View"
-        value={view}
-        onChange={setView}
-        options={[
-          { value: "list", label: "List", icon: "list", iconOnly: true },
-          { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
-        ]}
-      />
-      <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
-    </>
   );
 }
 

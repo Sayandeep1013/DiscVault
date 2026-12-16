@@ -17,7 +17,7 @@ import {
   plural,
   ProgressBar,
 } from "@discvault/ui";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
 import type { Loc } from "../app/location";
@@ -36,17 +36,24 @@ function Props({ rows }: { rows: Array<[string, ReactNode] | null | false> }) {
   );
 }
 
+/** One line about the pieces; the map of every piece only when asked for. */
 function PiecesMap({ pieces }: { pieces: number }) {
+  const [open, setOpen] = useState(false);
   return (
     <div className="dv-ink">
       <h4>Pieces on Discord</h4>
-      <PiecesStrip variant="map" total={pieces} max={600} label={`${formatCount(pieces)} pieces`} />
       <p>
         {plural(pieces, "piece")} of up to 9 MB. A download fetches them in parallel and checks each one before joining them back.
       </p>
+      <Button size="s" variant="quiet" icon={open ? "chevDown" : "chevRight"} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Hide map" : "Show map"}
+      </Button>
+      {open ? <PiecesStrip variant="map" total={pieces} max={600} label={plural(pieces, "piece")} /> : null}
     </div>
   );
 }
+
+const NOT_YOURS = "Only the uploader or the drive's owner can change this";
 
 const TYPE: Record<string, string> = {
   video: "Video",
@@ -168,7 +175,14 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
       </div>
       <div className="dv-panel__row">
         {item.trashedAt ? (
-          <Button variant="primary" icon="restore" className="dv-panel__grow" disabled={!item.canEdit} onClick={() => void actions.restore([item])}>
+          <Button
+            variant="primary"
+            icon="restore"
+            className="dv-panel__grow"
+            disabled={!item.canEdit}
+            disabledReason={item.canEdit ? undefined : NOT_YOURS}
+            onClick={() => void actions.restore([item])}
+          >
             Restore
           </Button>
         ) : (
@@ -197,17 +211,27 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
               iconOnly
               label="More actions"
               items={[
-                { id: "rename", label: "Rename…", icon: "rename", keys: "F2", disabled: !item.canEdit, onSelect: () => openDialog({ kind: "rename", item }) },
+                { id: "rename", label: "Rename…", icon: "rename", keys: "F2", disabled: !item.canEdit, why: item.canEdit ? undefined : NOT_YOURS, onSelect: () => openDialog({ kind: "rename", item }) },
                 {
                   id: "move",
                   label: "Move…",
                   icon: "move",
                   disabled: !item.canEdit,
+                  why: item.canEdit ? undefined : NOT_YOURS,
                   onSelect: () =>
                     openDialog({ kind: "move", items: [item], from: { driveId: item.driveId, folderId: isFolder ? item.parentId : item.folderId } }),
                 },
                 { type: "separator" },
-                { id: "trash", label: "Move to Trash", icon: "trash", danger: true, keys: "Del", disabled: !item.canEdit, onSelect: () => void actions.trash([item]) },
+                {
+                  id: "trash",
+                  label: "Move to Trash",
+                  icon: "trash",
+                  danger: true,
+                  keys: "Del",
+                  disabled: !item.canEdit,
+                  why: item.canEdit ? undefined : NOT_YOURS,
+                  onSelect: () => void actions.trash([item]),
+                },
               ]}
               placement="bottom-end"
             />
@@ -223,7 +247,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
           [isFolder ? "Made" : "Added", formatDate(isFolder ? item.createdAt : item.addedAt)],
           !isFolder && item.openedAt ? ["Opened", formatDate(item.openedAt)] : null,
           item.trashedAt ? ["Deleted", formatDate(item.trashedAt)] : null,
-          !isFolder && item.uploader ? ["Uploaded by", item.uploader.name] : null,
+          !isFolder && item.uploader ? ["Added by", item.uploader.name] : null,
           isFolder && item.createdBy ? ["Made by", item.createdBy.name] : null,
           where ? ["Folder", where] : null,
           d ? ["Stored in", storedIn(d)] : null,

@@ -1,6 +1,6 @@
 "use client";
 import type { Account, ConnectionState, Drive, DriveBackend, DriveItem, Transfer } from "@discvault/drive";
-import { Button, cx, DvRoot, EmptyState, formatSize, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
+import { Button, cx, DvRoot, EmptyState, formatSize, type SortState, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
 import { MoveDialog } from "../dialogs/MoveDialog";
@@ -56,7 +56,17 @@ export interface DriveAppProps {
 
 const realNow = () => new Date();
 
-const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel" };
+const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel", sort: "dv-sort" };
+
+function readSorts(storage: StorageLike | null): Record<string, SortState> {
+  try {
+    const raw = JSON.parse(storage?.getItem(STORE_KEYS.sort) ?? "{}") as Record<string, SortState>;
+    const ok = (s: SortState) => ["name", "pieces", "size", "modified"].includes(s?.key) && (s.dir === "asc" || s.dir === "desc");
+    return Object.fromEntries(Object.entries(raw).filter(([, s]) => ok(s)));
+  } catch {
+    return {};
+  }
+}
 
 function readPref<T extends string>(storage: StorageLike | null, key: string, ok: readonly T[], fallback: T): T {
   try {
@@ -117,6 +127,20 @@ function Shell({
   const [connection, setConnection] = useState<ConnectionState>(() => backend.connection());
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [view, setViewState] = useState<ViewMode>(() => scene?.view ?? readPref(storage, STORE_KEYS.view, ["list", "grid"], "list"));
+  const [sorts, setSorts] = useState<Record<string, SortState>>(() => readSorts(storage));
+  const setSort = useCallback(
+    (kind: string, s: SortState) =>
+      setSorts((all) => {
+        const next = { ...all, [kind]: s };
+        try {
+          storage?.setItem(STORE_KEYS.sort, JSON.stringify(next));
+        } catch {
+          /* ignore */
+        }
+        return next;
+      }),
+    [storage]
+  );
   const [panel, setPanel] = useState<Panel>(() => scene?.panel ?? null);
   const [dialog, setDialog] = useState<DialogState | null>(() => scene?.dialog ?? null);
   const [drawer, setDrawer] = useState(false);
@@ -220,6 +244,8 @@ function Shell({
     setTheme,
     view,
     setView,
+    sorts,
+    setSort,
     panel,
     setPanel,
     dialog,
@@ -567,6 +593,20 @@ function Screen({
 
   return (
     <div className={cx("dv-app", panel && "has-panel")} data-status={status ?? undefined}>
+      {/* The first stop for the keyboard: straight to the files, past the rail and the top bar. */}
+      <a
+        href="#dv-files"
+        className="dv-skip"
+        onClick={(e) => {
+          e.preventDefault();
+          const main = e.currentTarget.parentElement?.querySelector<HTMLElement>(".dv-app__main");
+          const list = main?.querySelector<HTMLElement>('.dv-app__list [tabindex="0"]') ?? main?.querySelector<HTMLElement>("h1");
+          if (list && !list.hasAttribute("tabindex")) list.tabIndex = -1;
+          list?.focus();
+        }}
+      >
+        Skip to files
+      </a>
       <Rail drive={railDrive} folder={loc.folder} route={route} trashCount={trashCount} open={drawer} onNavigate={closeDrawer} onClose={closeDrawer} />
       {drawer ? <div className="dv-app__veil" aria-hidden="true" onClick={closeDrawer} /> : null}
       {/* While the phone drawer is open, the page behind it can't be reached (it's modal). */}

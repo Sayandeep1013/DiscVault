@@ -1,6 +1,7 @@
 "use client";
 import {
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -15,7 +16,7 @@ import {
 import { useSelectionModel } from "../hooks/useSelectionModel";
 import { cx } from "../lib/cx";
 import { type FileItem, kindIcon, piecesFor, type SortKey, type SortState, sortItems } from "../lib/files";
-import { formatCount, formatDate, formatSize } from "../lib/format";
+import { formatCount, formatDate, formatSize, plural } from "../lib/format";
 import { Checkbox } from "./Controls";
 import { SkeletonRows } from "./Feedback";
 import type { IconName } from "../icons";
@@ -31,17 +32,20 @@ const COL_LABEL: Record<FileColumn, string> = {
   pieces: "Pieces",
   size: "Size",
   modified: "Added",
-  uploader: "Uploaded by",
+  uploader: "Added by",
   more: "Actions",
 };
+// The name gets the room: pieces stay narrow, and go first when the list is narrow (Details has them).
 const COL_WIDTH: Record<FileColumn, string> = {
-  name: "minmax(180px, 1fr)",
-  pieces: "minmax(120px, 230px)",
+  name: "minmax(220px, 1fr)",
+  pieces: "minmax(90px, 150px)",
   size: "78px",
   modified: "120px",
-  uploader: "30px",
+  uploader: "minmax(96px, 140px)",
   more: "32px",
 };
+/** Narrower lists than these drop the column (0: never). */
+const COL_HIDE_BELOW: Partial<Record<FileColumn, number>> = { pieces: 780, uploader: 920 };
 const SORTABLE: Partial<Record<FileColumn, SortKey>> = { name: "name", pieces: "pieces", size: "size", modified: "modified" };
 
 /** Shared by FileList and FileGrid. */
@@ -78,6 +82,13 @@ export interface FileCollectionProps {
    * in plain sight: Restore, in Trash. Clicking it calls onMenuAction(id, [item]).
    */
   rowAction?: RowAction;
+  /**
+   * Drag-to-move: rows and tiles can be dragged onto a folder in the same list. Called with the
+   * folder and what was dragged (the selection, or the one row). Move… stays the non-drag way.
+   */
+  onMoveInto?: (folder: FileItem, items: FileItem[]) => void;
+  /** Whether these may go into that folder (same drive, yours to move). Default: yes. */
+  canMoveInto?: (folder: FileItem, items: FileItem[]) => boolean;
 }
 
 export interface RowAction {
@@ -154,10 +165,14 @@ export function useFileCollection(p: FileCollectionProps) {
     press.current.timer = null;
   };
   useEffect(() => stopPress, []);
+  // The item a tap opened. Hosts may select what they open (to show its details); that one alone
+  // selected is not "picking", so the next tap opens again instead of adding to it.
+  const opened = useRef<string | null>(null);
   const longPress = (item: FileItem) => {
     stopPress();
     if (press.current.long) return;
     press.current.long = true;
+    opened.current = null;
     if (!sel.selected.has(item.id)) sel.dispatch({ type: "toggle", id: item.id });
   };
 
@@ -167,15 +182,78 @@ export function useFileCollection(p: FileCollectionProps) {
         press.current.long = false;
         return;
       }
-      if (sel.selected.size) sel.dispatch({ type: "toggle", id: item.id });
-      else p.onOpen?.(item);
+      const picking = sel.selected.size > 0 && !(sel.selected.size === 1 && opened.current && sel.selected.has(opened.current));
+      if (picking) sel.dispatch({ type: "toggle", id: item.id });
+      else {
+        opened.current = item.id;
+        p.onOpen?.(item);
+      }
       return;
     }
     sel.dispatch({ type: "click", id: item.id, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
   };
 
+  // Drag-to-move onto a folder row or tile.
+  const dragging = useRef<FileItem[] | null>(null);
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const takes = (folder: FileItem) => {
+    const d = dragging.current;
+    if (!d || folder.kind !== "folder" || d.some((x) => x.id === folder.id)) return null;
+    return !p.canMoveInto || p.canMoveInto(folder, d) ? d : null;
+  };
+  const dragProps = (item: FileItem) =>
+    p.onMoveInto
+      ? {
+          draggable: true,
+          onDragStart: (e: ReactDragEvent) => {
+            // Touch selects with a long-press instead.
+            if (press.current.type === "touch") {
+              e.preventDefault();
+              return;
+            }
+            stopPress();
+            const picked = sel.selected.has(item.id) ? selectedItems() : [item];
+            if (!sel.selected.has(item.id)) sel.dispatch({ type: "click", id: item.id });
+            dragging.current = picked;
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", picked.map((x) => x.name).join("\n"));
+          },
+          onDragEnd: () => {
+            dragging.current = null;
+            setDropOn(null);
+          },
+          onDragOver: (e: ReactDragEvent) => {
+            if (!takes(item)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = "move";
+            if (dropOn !== item.id) setDropOn(item.id);
+          },
+          onDragLeave: (e: ReactDragEvent) => {
+            if (dropOn === item.id && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOn(null);
+          },
+          onDrop: (e: ReactDragEvent) => {
+            const d = takes(item);
+            if (!d) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dragging.current = null;
+            setDropOn(null);
+            p.onMoveInto?.(item, d);
+          },
+        }
+      : {};
+
+  /** A click on the empty space around the items clears the selection, as in Explorer and Drive. */
+  const onBackgroundClick = (e: ReactMouseEvent<HTMLElement>) => {
+    const t = e.target as HTMLElement;
+    const blank = t === e.currentTarget || t.matches(".dv-filelist__body, .dv-filegrid__grid, .dv-filegrid__h, [role=group]");
+    if (blank && sel.selected.size) sel.dispatch({ type: "clear" });
+  };
+
   /** Pointer handlers for a row or a tile: click, double-click, touch, long-press and right-click. */
   const itemProps = (item: FileItem) => ({
+    ...dragProps(item),
     onPointerDown: (e: ReactPointerEvent) => {
       press.current.type = e.pointerType || "mouse";
       press.current.long = false;
@@ -261,7 +339,7 @@ export function useFileCollection(p: FileCollectionProps) {
     />
   );
 
-  return { rows, order, byId, sort, setSort, sel, active, onClickItem, itemProps, onKey, openMenuFor, menuPopup };
+  return { rows, order, byId, sort, setSort, sel, active, onClickItem, itemProps, onKey, openMenuFor, menuPopup, onBackgroundClick, dropOn };
 }
 
 /**
@@ -294,7 +372,9 @@ export function FileList(props: FileListProps) {
   const [width, setWidth] = useState(0);
   // A phone-width list: one line per item, the name over "size · date", and "…". No sideways scroll.
   const stacked = width > 0 && width < STACK_BELOW;
-  const columns = stacked ? wanted.filter((c) => c === "name" || c === "more") : wanted;
+  const columns = stacked
+    ? wanted.filter((c) => c === "name" || c === "more")
+    : wanted.filter((c) => !(width > 0 && width < (COL_HIDE_BELOW[c] ?? 0)));
   const rowHeight = stacked ? Math.max(tableRowHeight, 56) : tableRowHeight;
 
   useLayoutEffect(() => {
@@ -376,15 +456,17 @@ export function FileList(props: FileListProps) {
             className={cx("dv-filelist__hcell", end && "is-end", `is-${col}`)}
           >
             {key ? (
+              // Not a tab stop after the list: the keyboard sorts with the Sort menu before it.
               <button
                 type="button"
+                tabIndex={-1}
                 className={cx("dv-filelist__sort", sorted && "is-sorted")}
                 onClick={() => c.setSort({ key, dir: sorted && c.sort.dir === "asc" ? "desc" : "asc" })}
               >
                 {labelOf(col)}
                 {sorted ? <Icon name="arrowUp" size={13} className={cx("dv-filelist__arrow", c.sort.dir === "desc" && "is-desc")} /> : null}
               </button>
-            ) : col === "uploader" || col === "more" ? (
+            ) : col === "more" ? (
               <span className="dv-visually-hidden">{labelOf(col)}</span>
             ) : (
               labelOf(col)
@@ -402,7 +484,7 @@ export function FileList(props: FileListProps) {
           <span />
           {columns.map((col) => (
             <span key={col} className={cx("dv-filelist__hcell", (col === "size" || col === "pieces") && "is-end")}>
-              {col === "uploader" || col === "more" ? "" : labelOf(col)}
+              {col === "more" ? "" : labelOf(col)}
             </span>
           ))}
         </div>
@@ -425,6 +507,7 @@ export function FileList(props: FileListProps) {
         aria-activedescendant={c.active && activeIndex >= first && activeIndex < last ? rowId(c.active) : undefined}
         tabIndex={0}
         className="dv-filelist__scroller"
+        onClick={c.onBackgroundClick}
         onScroll={(e) => {
           const top = e.currentTarget.scrollTop;
           setView((v) => (v.top === top ? v : { ...v, top }));
@@ -453,7 +536,7 @@ export function FileList(props: FileListProps) {
                   role="row"
                   aria-rowindex={i + 2}
                   aria-selected={isSel}
-                  className={cx("dv-row", isSel && "is-selected", c.active === item.id && "is-active")}
+                  className={cx("dv-row", isSel && "is-selected", c.active === item.id && "is-active", c.dropOn === item.id && "is-drop")}
                   style={{ gridTemplateColumns: template, height: rowHeight, transform: `translateY(${i * rowHeight}px)` }}
                   {...c.itemProps(item)}
                 >
@@ -501,6 +584,56 @@ export function FileList(props: FileListProps) {
   );
 }
 
+/**
+ * The end of a name worth keeping when the middle has to go: "S01E05.mkv" in a long episode name,
+ * otherwise the last few characters with the extension. Null when there's nothing to keep.
+ */
+export function nameTail(name: string): string | null {
+  if (name.length < 16) return null;
+  const ep = /[Ss]\d{1,2}[ ._-]?[Ee]\d{1,3}/g;
+  let m: RegExpExecArray | null = null;
+  for (let x = ep.exec(name); x; x = ep.exec(name)) m = x;
+  if (m && name.length - m.index <= 28 && m.index > 0) return name.slice(m.index);
+  const digits = name.search(/\d+(?!.*\d)/);
+  if (digits > 0 && name.length - digits <= 14) return name.slice(digits);
+  return name.slice(-10);
+}
+
+/**
+ * A name that, when it doesn't fit, loses its middle instead of its end, so the episode and the
+ * extension stay in sight: "The Long Series Name – Sea… S01E05.mkv". The text is whole for screen
+ * readers, copy and search; the tail is drawn after the cut, and the full name is the tooltip.
+ */
+function NameText({ name }: { name: string }) {
+  const el = useRef<HTMLSpanElement | null>(null);
+  const tail = nameTail(name);
+  useLayoutEffect(() => {
+    const node = el.current;
+    if (!node || !tail) return;
+    const check = () => {
+      node.classList.remove("is-clipped");
+      if (node.scrollWidth > node.clientWidth + 1) node.classList.add("is-clipped");
+    };
+    check();
+    if (typeof ResizeObserver === "undefined") return;
+    // The border box: the padding the cut adds doesn't change it, so this can't loop.
+    const ro = new ResizeObserver(check);
+    ro.observe(node, { box: "border-box" });
+    return () => ro.disconnect();
+  }, [tail]);
+  return (
+    <span
+      ref={el}
+      className="dv-row__nm"
+      title={name}
+      data-tail={tail ?? undefined}
+      style={tail ? ({ "--dv-tail": tail.length } as CSSProperties) : undefined}
+    >
+      {name}
+    </span>
+  );
+}
+
 interface CellOpts {
   stripMax: number | undefined;
   now: Date | undefined;
@@ -528,15 +661,11 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
           </span>
           {stacked ? (
             <span className="dv-row__two">
-              <span className="dv-row__nm" title={item.name}>
-                {item.name}
-              </span>
+              <NameText name={item.name} />
               <span className="dv-row__sub">{subLine(item, now)}</span>
             </span>
           ) : (
-            <span className="dv-row__nm" title={item.name}>
-              {item.name}
-            </span>
+            <NameText name={item.name} />
           )}
           {item.starred ? (
             <span className="dv-row__star" role="img" aria-label="Starred">
@@ -560,7 +689,7 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
             total={pieces}
             states={item.pieceStates}
             max={stripMax ?? 36}
-            label={`${formatCount(pieces)} pieces of up to 9 MB`}
+            label={`${plural(pieces, "piece")} of up to 9 MB`}
           />
           <span className="dv-row__pn">{formatCount(pieces)}</span>
         </span>
@@ -574,7 +703,12 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
         </span>
       );
     case "uploader":
-      return item.uploader && item.kind !== "folder" ? <Avatar name={item.uploader.name} color={item.uploader.color} size={22} /> : null;
+      return item.uploader && item.kind !== "folder" ? (
+        <span className="dv-row__who">
+          <Avatar name={item.uploader.name} color={item.uploader.color} size={22} />
+          <span className="dv-row__whonm">{item.uploader.name.split(" ")[0]}</span>
+        </span>
+      ) : null;
     case "more":
       return (
         <>
