@@ -64,6 +64,21 @@ describe("the website's shortcuts leave the browser's alone", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("the status line stops offering a key once single keys are turned off", async () => {
+    const user = userEvent.setup();
+    const { container } = renderDrive({ route: { view: "drive", driveId: V, path: ["The Series"] } });
+    await findList("Files in The Series");
+    const line = container.querySelector(".dv-app__statusline") as HTMLElement;
+    expect(line.textContent).toMatch(/Shift\+U upload/);
+    await user.keyboard("{Control>}/{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+    await user.click(within(dialog).getByRole("switch", { name: "Shortcuts without Ctrl or Alt" }));
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(line.textContent).not.toMatch(/upload/);
+    expect(line.textContent).toMatch(/Ctrl\+K search/);
+  });
+
   it("the status line is readable and only offers keys that work here", async () => {
     const { container, nav } = renderDrive({ route: { view: "drive", driveId: V, path: [] } });
     await findList(/^Files in /);
