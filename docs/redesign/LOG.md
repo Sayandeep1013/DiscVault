@@ -12,6 +12,8 @@ What was merged or released for the redesign (`PLAN.md`), how each was checked, 
 
 | 16 Dec | **#41-#45** Drive on the server (stacked, squashed as one): F1 folders, F3 Trash with the 30-day purge, F4 Starred and Recent, F5 search (pg_trgm with an ILIKE fallback), F2 folder upload announcement. One independent review found 2 should-fix issues (a restore racing Empty Trash; an empty body emptying all of Trash) and 5 nits, all fixed with tests | `7342ff6` | CI 49754686302 (Postgres: drive 23, db 13, upload-batch 6 and search tests) | All passed: `evidence/2026-12-16-live-F1-F5.md` (existing files unchanged; folders, rename, search, stars, recent, same SHA-256, permissions, trash, restore, empty Trash removing the pieces from Discord) |
 
+| 16 Dec | **#47** G2-G3 design system `packages/ui`. Tokens; 30 components (FileList virtualised, Tree, Dialog with focus return, ContextMenu, PiecesStrip, and more); a gallery; the disc logo; the app icon and favicons generated in CI | `777a4f8` | CI 49756267140 (`ui` job: typecheck, 62 tests incl. axe, build, gallery, screenshots, brand check) | No live use yet. Checked by eye: the gallery's composed screen matches `design/pieces.html` in light and dark. Render deployed it in 1 min 31 s; health 200 and home 200 afterwards. Fonts: only Barlow (OFL, licence included); Bahnschrift is not bundled |
+
 Exe size is 14.85 MB against the 15 MB budget: only 0.15 MB of headroom until the Tauri app replaces the egui exe (T2). Don't add to the egui app meanwhile.
 
 Render's free hours on 16 Dec: 354.1 of 750 used, shared with ReelSharing-backend. Check again around 24 Dec that the month stays under 750.
