@@ -303,7 +303,8 @@
   min-width: 0;
   margin-left: -8px;
 }
-.dv-app__loc .dv-crumbs__ol:empty {
+/* At the top of a drive there's nothing above: no trail, and no offset pulling the title left. */
+.dv-app__loc .dv-crumbs:has(.dv-crumbs__ol:empty) {
   display: none;
 }
 .dv-app__loc .dv-app__h1 {
