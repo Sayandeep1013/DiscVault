@@ -42,6 +42,18 @@ export interface Fixture {
   invites: Record<string, Invite[]>;
   /** A drive `me` isn't in yet, reachable through an invite code (Join). */
   invitable: { code: string; drive: Drive; members: Member[] } | null;
+  /**
+   * More accounts of the same person, for several accounts signed in at once (T4): who they are,
+   * and what each has starred and opened. Their drives are the ones `members` lists them in.
+   */
+  others?: OtherAccount[];
+}
+
+export interface OtherAccount {
+  account: Account;
+  /** "file:vv_x" or "folder:fo_y". */
+  stars: string[];
+  recents: Array<{ fileId: string; openedAt: string }>;
 }
 
 const MIME: Record<string, string> = {
@@ -328,6 +340,19 @@ export function seriesFixture(now: Date = FIXTURE_NOW): Fixture {
       },
       members: [member(arjun, "owner", true, at(2026, 11, 1, 9))],
     },
+    // Priya's account, for two accounts signed in together: she owns Family photos and uploads to
+    // Sayan's vault, so both accounts can open those two drives (Open as).
+    others: [
+      {
+        account: { id: priya.id, name: priya.name, avatarUrl: null, hasVault: true, hasDrives: true, uploadLimitBytes: null },
+        stars: ["file:vv_fam0001", "folder:fo_photos"],
+        recents: [
+          { fileId: "vv_fam0003", openedAt: at(2026, 12, 16, 11, 40) },
+          { fileId: "vv_phgoa00p2", openedAt: at(2026, 12, 14, 21, 5) },
+          { fileId: "vv_b1s1a1", openedAt: at(2026, 12, 13, 20, 15) },
+        ],
+      },
+    ],
   };
 }
 

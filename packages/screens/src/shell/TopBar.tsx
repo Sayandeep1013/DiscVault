@@ -4,6 +4,7 @@ import type { Ref } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
 import { useKeys } from "../app/keys";
+import { useAccountMenu } from "./Rail";
 
 const THEME_ICON = { light: "sun", dark: "moon", system: "monitor" } as const;
 const THEME_LABEL = { light: "Light", dark: "Dark", system: "System" } as const;
@@ -19,9 +20,12 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
   const keys = useKeys();
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued").length;
   const failed = transfers.filter((t) => t.status === "failed").length;
+  // Several accounts: the same menu as the sidebar's switcher (it has its own Sign out entries).
+  const accounts = useAccountMenu();
 
   const account: MenuEntry[] = [
-    { type: "heading", label: me ? `Signed in as ${me.name}` : "Not signed in" },
+    ...(accounts.length ? accounts : [{ type: "heading" as const, label: me ? `Signed in as ${me.name}` : "Not signed in" }]),
+    ...(accounts.length ? [{ type: "separator" as const }] : []),
     ...(links.settings ? [{ id: "settings", label: "Settings", icon: "settings" as const, keys: "Ctrl+,", onSelect: () => go(links.settings) }] : []),
     ...(links.classic ? [{ id: "classic", label: "Back to the classic site", icon: "external" as const, onSelect: () => go(links.classic) }] : []),
     {
@@ -39,13 +43,17 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
     { type: "separator" },
     { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: keys.help, onSelect: () => openDialog({ kind: "keys" }) },
     ...(links.help ? [{ id: "help", label: "Help", icon: "info" as const, onSelect: () => go(links.help) }] : []),
-    { type: "separator" },
-    {
-      id: "signout",
-      label: "Sign out",
-      icon: "logout",
-      onSelect: () => void actions.signOut(),
-    },
+    ...(accounts.some((e) => e.type !== "heading" && e.type !== "separator" && e.id === "signout-all")
+      ? []
+      : [
+          { type: "separator" as const },
+          {
+            id: "signout",
+            label: "Sign out",
+            icon: "logout" as const,
+            onSelect: () => void actions.signOut(),
+          },
+        ]),
   ];
 
   return (

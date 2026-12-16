@@ -41,7 +41,15 @@ interface SceneDef {
   afterMount?: (b: FakeBackend) => Promise<void>;
   /** The "web" capabilities (no folder download). */
   web?: boolean;
+  /** Runs once the scene has settled, before the screenshot (opens a menu, clicks through a flow). */
+  poke?: () => Promise<void>;
 }
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const click = (sel: string, name?: RegExp) => {
+  const el = [...document.querySelectorAll<HTMLElement>(sel)].find((e) => !name || name.test(e.getAttribute("aria-label") ?? e.textContent ?? ""));
+  el?.click();
+};
 
 const series = (...path: string[]): Route => ({ view: "drive", driveId: V, path });
 
@@ -98,6 +106,30 @@ const SCENES: SceneDef[] = [
       );
     },
   },
+  {
+    id: "accounts-menu",
+    title: "Two accounts: the switcher in the sidebar, open",
+    route: series(),
+    backend: { signedIn: "all" },
+    poke: async () => {
+      click("button.dv-app__acct");
+      await wait(200);
+    },
+  },
+  { id: "all-accounts", title: "All accounts: drives, Recent and Starred of Sayan and Priya", route: { view: "all" }, backend: { signedIn: "all" } },
+  {
+    id: "open-as",
+    title: "Open as: Family photos the way Priya sees it",
+    route: { view: "drive", driveId: DRIVE_IDS.family, path: [] },
+    backend: { signedIn: "all" },
+    poke: async () => {
+      click("button", /^Open as/);
+      await wait(200);
+      click('[role="menuitem"]', /Priya/);
+      await wait(500);
+    },
+  },
+  { id: "accounts-add", title: "Desktop with one account: Add another account", route: series(), backend: { capabilities: { multiAccount: true } } },
   {
     id: "connecting",
     title: "Connecting…: the server wakes, saved files stay on screen",
@@ -181,7 +213,9 @@ function Frame({ def, theme }: { def: SceneDef; theme: Theme }) {
     if (!ready) return;
     void def.afterMount?.(ready.backend);
     const t = setTimeout(() => {
-      window.__READY = true;
+      void (def.poke?.() ?? Promise.resolve()).then(() => {
+        window.__READY = true;
+      });
       if (def.id === "context-menu") {
         const row = document.querySelector<HTMLElement>('[role="row"][aria-selected="true"]');
         const r = row?.getBoundingClientRect();

@@ -40,7 +40,7 @@ export function useLoc(route: Route, lastDrive: string | null): Loc {
     if (route.view !== "drive") {
       // Search results aren't a place: they come from the search (useSearchListing).
       const place: Place | null =
-        route.view === "shared" || route.view === "search" ? null : route.view === "trash" ? { view: "trash" } : { view: route.view };
+        route.view === "shared" || route.view === "search" || route.view === "all" ? null : route.view === "trash" ? { view: "trash" } : { view: route.view };
       return { route, folder: null, crumbs: [], place, status: "ok" };
     }
     if (!drives) {

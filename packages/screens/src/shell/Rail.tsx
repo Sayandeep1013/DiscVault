@@ -2,6 +2,7 @@
 import { type Drive, type DriveFolder, indexFolders } from "@discvault/drive";
 import {
   ariaKeys,
+  Avatar,
   Badge,
   cx,
   DiscMark,
@@ -17,9 +18,11 @@ import {
   Skeleton,
   Tree,
   type TreeNode,
+  type MenuEntry,
 } from "@discvault/ui";
 import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useDrive, useFolders } from "../app/context";
+import { useActions } from "../app/actions";
+import { useAccounts, useAllAccounts, useDrive, useFolders } from "../app/context";
 import { useKeys } from "../app/keys";
 import type { Route, ViewName } from "../app/routes";
 
@@ -32,8 +35,111 @@ function DriveGlyph({ drive }: { drive: Drive }) {
   return <span className={cx("dv-app__glyph", drive.role === "owner" && "is-own")}>{initials(drive.name)}</span>;
 }
 
+/** The menu of accounts: each signed-in one (avatar, tick on the active), All accounts, add and sign out. */
+export function useAccountMenu(): MenuEntry[] {
+  const { nav, links } = useDrive();
+  const route = nav.route;
+  const actions = useActions();
+  const { multi, accounts, many } = useAccounts();
+  const { backend } = useDrive();
+  if (!multi) return [];
+  const active = accounts.find((a) => a.active);
+  return [
+    { type: "heading", label: "Signed in" },
+    ...accounts.map(
+      (a): MenuEntry => ({
+        id: `account:${a.id}`,
+        label: a.name,
+        sub: a.active && route.view !== "all" ? "Using now" : a.hasDrives ? undefined : "No drives yet",
+        lead: <Avatar name={a.name} src={a.avatarUrl ?? undefined} size={26} decorative />,
+        checked: a.active && route.view !== "all",
+        onSelect: () => void actions.switchTo(a.id),
+      })
+    ),
+    ...(many
+      ? [
+          {
+            id: "all-accounts",
+            label: "All accounts",
+            sub: "Every account's drives together",
+            icon: "users" as const,
+            lead: (
+              <span className="dv-app__all-av" aria-hidden="true">
+                <Icon name="users" size={15} />
+              </span>
+            ),
+            checked: route.view === "all",
+            onSelect: () => nav.go({ view: "all" }),
+          },
+        ]
+      : []),
+    { type: "separator" },
+    ...(backend.addAccount ? [{ id: "add-account", label: "Add another account", icon: "userPlus" as const, onSelect: () => void actions.addAccount() }] : []),
+    ...(links.settings ? [{ id: "manage-accounts", label: "Manage accounts", icon: "settings" as const, onSelect: () => window.location.assign(links.settings as string) }] : []),
+    ...(many && active
+      ? [
+          { type: "separator" as const },
+          { id: "signout-one", label: `Sign out of ${active.name}`, icon: "logout" as const, onSelect: () => actions.signOutAccount(active.id) },
+          { id: "signout-all", label: "Sign out of all accounts", icon: "logout" as const, onSelect: () => void actions.signOut() },
+        ]
+      : []),
+  ];
+}
+
+/** Which account the drive acts as, and the way to another (desktop, several accounts). Hidden on one-account backends. */
+function AccountSwitcher() {
+  const { me, nav } = useDrive();
+  const { multi, accounts, many } = useAccounts();
+  const items = useAccountMenu();
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement | null>(null);
+  if (!multi) return null;
+  if (!me) {
+    // Between accounts (a switch is loading): keep the row, so the sidebar doesn't jump.
+    return (
+      <div className="dv-app__acct is-loading" aria-hidden="true">
+        <Skeleton width={24} height={24} radius={12} />
+        <span className="dv-app__acct-t">
+          <Skeleton width="55%" height={9} />
+        </span>
+      </div>
+    );
+  }
+  const all = nav.route.view === "all";
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        className="dv-app__acct"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Account: ${all ? "All accounts" : me.name}. Switch account`}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {all ? (
+          <span className="dv-app__all-av" aria-hidden="true">
+            <Icon name="users" size={14} />
+          </span>
+        ) : (
+          <Avatar name={me.name} src={me.avatarUrl ?? undefined} size={24} decorative />
+        )}
+        <span className="dv-app__acct-t">
+          <b>{all ? "All accounts" : me.name}</b>
+          <span>{many ? plural(accounts.length, "account") + " signed in" : "Add another account"}</span>
+        </span>
+        <Icon name="chevUpDown" size={15} />
+      </button>
+      <MenuPopup open={open} anchor={btn.current} onClose={() => setOpen(false)} label="Accounts" returnFocus={btn.current} items={items} />
+    </>
+  );
+}
+
 function DriveSwitcher({ drive, drives }: { drive: Drive | undefined; drives: Drive[] | undefined }) {
   const { nav, openDialog, drivesError, reloadDrives } = useDrive();
+  const allView = nav.route.view === "all";
+  const everything = useAllAccounts();
+  const { accounts } = useAccounts();
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement | null>(null);
   if (!drives && drivesError) {
@@ -77,7 +183,20 @@ function DriveSwitcher({ drive, drives }: { drive: Drive | undefined; drives: Dr
         onClick={() => setOpen((o) => !o)}
         title={drive ? "Switch drive" : "Open a drive"}
       >
-        {drive ? (
+        {allView ? (
+          <>
+            <span className="dv-app__glyph" aria-hidden="true">
+              <Icon name="users" size={17} />
+            </span>
+            <span className="dv-app__drive-t">
+              <b>All accounts</b>
+              <span>
+                {plural(accounts.length, "account")}
+                {everything.data ? `, ${plural(everything.data.drives.filter((d) => d.id !== "other").length, "drive")}` : ""}
+              </span>
+            </span>
+          </>
+        ) : drive ? (
           <>
             <DriveGlyph drive={drive} />
             <span className="dv-app__drive-t">
@@ -316,6 +435,7 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
         <DiscMark size={28} variant="reverse" />
         <span>DiscVault</span>
       </div>
+      <AccountSwitcher />
       <DriveSwitcher drive={drive} drives={drives} />
       <div className="dv-app__scroll">
         {drive ? (

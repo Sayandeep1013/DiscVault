@@ -41,6 +41,13 @@ export function runContract(name: string, make: () => Promise<{ backend: DriveBa
       expect(b.connection()).toBe("connected");
     });
 
+    it("lists the signed-in account; one account unless the backend holds several", async () => {
+      const list = (await b.accounts?.()) ?? [];
+      expect(list.filter((a) => a.active).map((a) => a.id)).toEqual([me.id]);
+      expect(list[0]).toMatchObject({ id: me.id, name: "Sayan", active: true });
+      if (!b.capabilities.multiAccount) expect(list).toHaveLength(1);
+    });
+
     it("lists the drives with roles and counts", async () => {
       const drives = await b.drives();
       const byId = new Map(drives.map((d) => [d.id, d]));

@@ -1,6 +1,7 @@
 import type {
   Account,
   ActionResult,
+  AllAccountsListing,
   ConnectionState,
   Drive,
   DriveEvent,
@@ -17,6 +18,7 @@ import type {
   Place,
   SearchHit,
   SearchQuery,
+  SignedInAccount,
   UploadItem,
   UploadPlan,
   UploadPlanRequest,
@@ -29,7 +31,11 @@ export interface Capabilities {
   localPaths: boolean;
   /** Transfers keep going after the window closes (desktop tray). */
   background: boolean;
-  /** Several accounts signed in at once (desktop, T4). */
+  /**
+   * Several accounts can be signed in at once (desktop, T4): the switcher, Add another account,
+   * and with two or more, All accounts and Open as. With this on, addAccount, switchAccount,
+   * signOutAccount and allAccounts are there.
+   */
   multiAccount: boolean;
   /** A whole folder downloads as a tree (desktop). The web downloads files one at a time. */
   folderDownload: boolean;
@@ -55,7 +61,23 @@ export interface DriveBackend {
   ping(timeoutMs?: number): Promise<boolean>;
   /** Where "Sign in" goes (web: /login). */
   signInUrl(): string | null;
+  /** Signs out. With several accounts: every one of them (signOutAccount ends one). */
   signOut(): Promise<void>;
+
+  /* accounts (T4) */
+  /**
+   * The accounts signed in here, in sign-in order, the active one marked. One on the web; none when
+   * signed out. Optional so a backend that holds one account can leave it out (the screens use `me`).
+   */
+  accounts?(): Promise<SignedInAccount[]>;
+  /** Signs in one more account (desktop: Discord in the browser) and makes it active. null: cancelled. */
+  addAccount?(): Promise<Account | null>;
+  /** Acts as another signed-in account from now on. Emits { type: "account" }. */
+  switchAccount?(id: UserId): Promise<void>;
+  /** Signs out one account. If it was active, the next one becomes active. Emits { type: "account" }. */
+  signOutAccount?(id: UserId): Promise<void>;
+  /** Drives, Recent and Starred of every signed-in account together, each tagged with its account. */
+  allAccounts?(): Promise<AllAccountsListing>;
 
   /* catalogue */
   drives(): Promise<Drive[]>;

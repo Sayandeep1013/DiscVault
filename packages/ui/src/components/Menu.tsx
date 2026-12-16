@@ -5,6 +5,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
+  type ReactNode,
   type Ref,
   useCallback,
   useEffect,
@@ -28,6 +29,10 @@ export interface MenuItemEntry {
   id: string;
   label: string;
   icon?: IconName;
+  /** Drawn in place of the icon: an avatar (the account switcher). With `checked`, the tick moves to the right. */
+  lead?: ReactNode;
+  /** A second line under the label ("@sayandeep, 3 drives"). */
+  sub?: string;
   /** Shortcut shown on the right: "F2", "Del", "Ctrl+L". */
   keys?: string;
   danger?: boolean;
@@ -170,16 +175,22 @@ export function MenuList({ items, onAction, onClose, autoFocus = "first", label,
               if (document.activeElement !== e.currentTarget) e.currentTarget.focus({ preventScroll: true });
             }}
           >
-            {checkable ? (
+            {it.lead ? (
+              <span className="dv-menu__lead">{it.lead}</span>
+            ) : checkable ? (
               <span className="dv-menu__check">{it.checked ? <Icon name="check" size={16} /> : null}</span>
             ) : it.icon ? (
               <Icon name={it.icon} size={17} />
             ) : null}
             <span className="dv-menu__label">
               <span>{it.label}</span>
+              {it.sub ? <span className="dv-menu__why">{it.sub}</span> : null}
               {it.disabled && it.why ? <span className="dv-menu__why">{it.why}</span> : null}
             </span>
             {it.keys ? <KeyHint keys={it.keys} size="s" className="dv-menu__keys" /> : null}
+            {it.lead && checkable ? (
+              <span className="dv-menu__check dv-menu__check--end">{it.checked ? <Icon name="check" size={16} /> : null}</span>
+            ) : null}
           </button>
         );
       })}

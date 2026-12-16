@@ -266,6 +266,33 @@ export type NativeDrop =
   | { type: "drop"; paths: string[]; position?: DropPosition }
   | { type: "leave" };
 
+/* ----------------------------------------------------------------- accounts */
+
+/** One of the accounts signed in on this device (T4). The website has one; the desktop app may have several. */
+export interface SignedInAccount extends Account {
+  /** The screens act as this account now: lists, uploads and changes are its. */
+  active: boolean;
+}
+
+/** Something from one of your accounts, in the All accounts view. */
+export type FromAccount<T> = T & {
+  /** The account it's shown through: the one with the most rights (owner, then can upload, then sign-in order). */
+  account: UserId;
+  /** Every signed-in account that can open it. A drive two of your accounts are in lists both. */
+  viaAccounts: UserId[];
+};
+
+/** Every signed-in account's drives, Recent and Starred together (ARCHITECTURE §7, "the All accounts catalogue"). */
+export interface AllAccountsListing {
+  accounts: SignedInAccount[];
+  /** Each drive once. */
+  drives: Array<FromAccount<Drive>>;
+  /** Newest first; a file two accounts opened is listed once, with the latest opening. */
+  recent: Array<FromAccount<DriveFile>>;
+  /** Each item once. */
+  starred: Array<FromAccount<DriveItem>>;
+}
+
 /* ------------------------------------------------------------------- events */
 
 export type ConnectionState = "connected" | "connecting" | "offline";
@@ -274,7 +301,9 @@ export type DriveEvent =
   | { type: "transfer"; transfer: Transfer }
   /** Something changed on the server (an upload finished, another tab moved files): refetch. */
   | { type: "changed"; driveId?: DriveId }
-  | { type: "connection"; state: ConnectionState };
+  | { type: "connection"; state: ConnectionState }
+  /** The active account changed (switch, add, sign out of one): everything on screen is someone else's now. */
+  | { type: "account"; accountId: UserId | null };
 
 /** An error the server or the engine gave, with its words kept for the screen. */
 export class DriveError extends Error {

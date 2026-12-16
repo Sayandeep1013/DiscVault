@@ -71,7 +71,13 @@ export class FakeStore {
   private invites: InviteRec[] = [];
   folders: DriveFolder[] = [];
   files: DriveFile[] = [];
-  private recents = new Map<string, string>();
+  /** Recent and Starred are each person's own: by user id, then file id or "kind:id". */
+  private recentsBy = new Map<UserId, Map<string, string>>();
+  private starsBy = new Map<UserId, Set<string>>();
+  /** The fixture's `me`: drives keep their stored canUpload for them; other accounts get their member row's. */
+  private primary: UserId | null;
+  /** Every account this store knows (the fixture's `me` and its `others`). */
+  readonly accounts: Account[];
   private seq = 0;
   private clock: () => Date;
 
@@ -100,7 +106,39 @@ export class FakeStore {
     }
     this.folders = [...f.folders, ...f.trash.folders];
     this.files = [...f.files, ...f.trash.files];
-    for (const r of f.recents) this.recents.set(r.fileId, r.openedAt);
+    this.primary = f.me?.id ?? null;
+    this.accounts = [...(f.me ? [f.me] : []), ...(f.others ?? []).map((o) => o.account)];
+    if (this.primary) {
+      this.recentsBy.set(this.primary, new Map(f.recents.map((r) => [r.fileId, r.openedAt])));
+      this.starsBy.set(
+        this.primary,
+        new Set([...this.folders, ...this.files].filter((x) => x.starred).map((x) => `${x.kind}:${x.id}`))
+      );
+    }
+    for (const o of f.others ?? []) {
+      this.recentsBy.set(o.account.id, new Map(o.recents.map((r) => [r.fileId, r.openedAt])));
+      this.starsBy.set(o.account.id, new Set(o.stars));
+    }
+  }
+
+  /** The signed-in person's Recent (file id to when it was opened). */
+  private get recents(): Map<string, string> {
+    const id = this.me?.id ?? "";
+    let m = this.recentsBy.get(id);
+    if (!m) {
+      m = new Map();
+      this.recentsBy.set(id, m);
+    }
+    return m;
+  }
+  private get stars(): Set<string> {
+    const id = this.me?.id ?? "";
+    let s = this.starsBy.get(id);
+    if (!s) {
+      s = new Set();
+      this.starsBy.set(id, s);
+    }
+    return s;
   }
 
   now(): string {
@@ -147,10 +185,10 @@ export class FakeStore {
   /* ------------------------------------------------------------ output */
 
   private outFile(f: DriveFile): DriveFile {
-    return { ...clone(f), canEdit: this.canEditFile(f) };
+    return { ...clone(f), canEdit: this.canEditFile(f), starred: this.stars.has(`file:${f.id}`) };
   }
   private outFolder(f: DriveFolder): DriveFolder {
-    return { ...clone(f), canEdit: this.canEditFolder(f) };
+    return { ...clone(f), canEdit: this.canEditFolder(f), starred: this.stars.has(`folder:${f.id}`) };
   }
   private liveFilesOf(driveId?: DriveId): DriveFile[] {
     return this.files.filter((f) => !f.trashedAt && (!driveId || f.driveId === driveId));
@@ -164,6 +202,10 @@ export class FakeStore {
         return {
           ...clone(d),
           role: this.isOwner(d.id) ? ("owner" as const) : ("member" as const),
+          canUpload:
+            this.me?.id === this.primary
+              ? d.canUpload
+              : ((this.members.get(d.id) ?? []).find((m) => m.id === this.me?.id)?.canUpload ?? false),
           memberCount: (this.members.get(d.id) ?? []).length,
           fileCount: live.length,
           totalBytes: live.reduce((n, f) => n + f.size, 0),
@@ -198,8 +240,9 @@ export class FakeStore {
   }
 
   listStarred(): Listing {
-    const folders = this.folders.filter((f) => f.starred && !f.trashedAt && this.isMember(f.driveId)).map((f) => this.outFolder(f));
-    const files = this.files.filter((f) => f.starred && !f.trashedAt && this.isMember(f.driveId)).map((f) => this.outFile(f));
+    const stars = this.stars;
+    const folders = this.folders.filter((f) => stars.has(`folder:${f.id}`) && !f.trashedAt && this.isMember(f.driveId)).map((f) => this.outFolder(f));
+    const files = this.files.filter((f) => stars.has(`file:${f.id}`) && !f.trashedAt && this.isMember(f.driveId)).map((f) => this.outFile(f));
     return { folders: withStats(folders, this.liveFilesOf()), files };
   }
 
@@ -458,7 +501,9 @@ export class FakeStore {
       const x: DriveItem | undefined =
         it.kind === "file" ? this.files.find((f) => f.id === it.id && !f.trashedAt) : this.liveFolder(it.id);
       if (!x || !this.isMember(x.driveId)) throw new DriveError(it.kind === "file" ? MESSAGES.fileNotFound : MESSAGES.folderNotFound, 404);
-      x.starred = on;
+      if (on) this.stars.add(`${it.kind}:${it.id}`);
+      else this.stars.delete(`${it.kind}:${it.id}`);
+      if (this.me?.id === this.primary) x.starred = on;
     });
   }
 
@@ -540,7 +585,7 @@ export class FakeStore {
         const f = this.files.find((x) => x.id === it.id);
         if (!f || !f.trashedAt || !this.isMember(f.driveId) || !this.canEditFile(f)) throw new DriveError(MESSAGES.notInTrash, 404);
         this.files = this.files.filter((x) => x !== f);
-        this.recents.delete(f.id);
+        for (const r of this.recentsBy.values()) r.delete(f.id);
         return;
       }
       const f = this.folders.find((x) => x.id === it.id);

@@ -64,6 +64,8 @@ export class DriveStore {
   private user: string | null;
   /** After clear(): nothing more is saved here, even if lists load again before the page goes. */
   private signedOut = false;
+  /** Bumped by reset(): a load that started before it doesn't land afterwards. */
+  private generation = 0;
 
   constructor(
     private storage: StorageLike | null = null,
@@ -136,8 +138,10 @@ export class DriveStore {
     if (running) return running as Promise<T | undefined>;
     const prev = this.get<T>(key);
     this.put(key, { ...prev, loading: true, stale: prev?.stale ?? false });
+    const gen = this.generation;
     const p = loader()
       .then((data) => {
+        if (gen !== this.generation) return undefined;
         if (key === "me") this.setUser((data as { id?: string } | null)?.id ?? null);
         this.put(key, { data, loading: false, stale: false });
         const sk = data == null ? null : this.storageKey(key);
@@ -151,6 +155,7 @@ export class DriveStore {
         return data;
       })
       .catch((err: unknown) => {
+        if (gen !== this.generation) return undefined;
         const error = err instanceof DriveError ? err : new DriveError(err instanceof Error ? err.message : String(err));
         const cur = this.get<T>(key);
         // Not stale: a failed load waits for Try again, a change, or the connection coming back
@@ -158,7 +163,9 @@ export class DriveStore {
         this.put(key, { data: cur?.data, error, loading: false, stale: false });
         return undefined;
       })
-      .finally(() => this.inflight.delete(key));
+      .finally(() => {
+        if (this.inflight.get(key) === p) this.inflight.delete(key);
+      });
     this.inflight.set(key, p);
     return p;
   }
@@ -187,6 +194,24 @@ export class DriveStore {
 
   hasMounted(key: string): boolean {
     return this.loaders.has(key);
+  }
+
+  /**
+   * Another account became active (switch, add, sign out of one): drop every list on screen and
+   * load again as that account. Loads still running for the old one are ignored when they land.
+   * Nothing is read from storage until the new account is known.
+   */
+  reset() {
+    this.generation += 1;
+    this.entries.clear();
+    this.inflight.clear();
+    this.user = null;
+    try {
+      this.storage?.removeItem(`${this.ns}me`);
+    } catch {
+      /* ignore */
+    }
+    this.emit();
   }
 
   /** Signing out: forget everything, here and in storage, and save nothing more from this page. */
