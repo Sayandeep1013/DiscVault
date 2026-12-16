@@ -286,7 +286,7 @@ New, per account:
 - **As built (T4, `engine/src/accounts.rs`)**:
   - The 0.1.x account is adopted **in place**: its files stay in the data folder's root (`library-cache.json`, `transfers\`, `downloads.json`, `deletes.json`), where 0.1.x keeps them, so nothing is moved. Each account added since 0.2 has the same files in `accounts\<userId>\`. One worker per account, each with its own folder, so no file is shared between accounts.
   - Until the server confirms who the 0.1.x account is (its first `me`), it is listed as `0.1.x`; then its entry takes the real user id. Adoption runs at every launch and is idempotent: a legacy credential that no entry uses is adopted; one that was signed out is gone and isn't.
-  - With `DISCVAULT_PROFILE=p`, `accounts.json` and `accounts\` sit in `profiles\p\`, and the credentials are `DiscVault/session/p` and `DiscVault/p/account/<id>`.
+  - With `DISCVAULT_PROFILE=p`, the credentials are `DiscVault/session/p` and `DiscVault/p/account/<id>`. `accounts.json` and `accounts\` sit in `profiles\p\` of the shared data folder, or straight in the data folder when `DISCVAULT_DATA_DIR` gives the profile its own (the Tauri preview's `next`: `%APPDATA%\DiscVault\profiles\next\accounts.json`, its existing `DiscVault/session/next` sign-in adopted in place).
   - Credential Manager is behind the `CredentialStore` trait (`platform.rs`); tests use `MemoryCredentials`.
   - `migratedFrom: "0.1.x"` is written to `accounts.json`, not `settings.json`.
 

@@ -17,7 +17,9 @@
 //!
 //! With a profile `p`, the credentials are `DiscVault/session/p` and
 //! `DiscVault/p/account/<userId>`, and the list and added accounts' folders sit
-//! in `profiles\p\`, so a test profile never sees the real accounts.
+//! in `profiles\p\`, so a test profile never sees the real accounts. A profile
+//! with a data folder of its own (`DISCVAULT_DATA_DIR`, as the Tauri preview's
+//! `next` has) keeps them straight in it.
 //!
 //! The 0.1.x sign-in becomes the first account in place: its credential and
 //! files stay exactly where they are, so an update never signs anyone out and
@@ -160,22 +162,46 @@ pub struct AccountStore {
     data: PathBuf,
     profile: Option<String>,
     creds: Arc<dyn CredentialStore>,
+    /// The profile's list and folders sit in `profiles\<p>` of the data
+    /// folder; false when the data folder is the profile's own already.
+    nested: bool,
 }
 
 impl AccountStore {
     /// `data`: the data folder (`store::data_dir()`); `profile`:
     /// `DISCVAULT_PROFILE`; `creds`: where sign-ins are kept.
     pub fn new(data: PathBuf, profile: Option<String>, creds: Arc<dyn CredentialStore>) -> Self {
-        Self { data, profile, creds }
+        let nested = profile.is_some();
+        Self {
+            data,
+            profile,
+            creds,
+            nested,
+        }
     }
 
-    /// The app's: `%APPDATA%\DiscVault`, `DISCVAULT_PROFILE` and Credential Manager.
+    /// The data folder is this profile's alone (`DISCVAULT_DATA_DIR` was
+    /// given, as the Tauri preview and the drivers do): the list and the
+    /// folders go straight in it.
+    pub fn in_own_folder(mut self) -> Self {
+        self.nested = false;
+        self
+    }
+
+    /// The app's: `%APPDATA%\DiscVault` (or `DISCVAULT_DATA_DIR`),
+    /// `DISCVAULT_PROFILE` and Credential Manager.
     pub fn system() -> Self {
-        Self::new(
+        let own = std::env::var_os("DISCVAULT_DATA_DIR").is_some_and(|d| !d.is_empty());
+        let s = Self::new(
             store::data_dir(),
             platform::profile(),
             Arc::new(platform::SystemCredentials),
-        )
+        );
+        if own {
+            s.in_own_folder()
+        } else {
+            s
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -187,11 +213,11 @@ impl AccountStore {
     }
 
     /// Where `accounts.json` and the added accounts' folders are: the data
-    /// folder, or `profiles\<p>` in it.
+    /// folder, or `profiles\<p>` in it for a profile sharing the data folder.
     pub fn home(&self) -> PathBuf {
         match &self.profile {
-            Some(p) => self.data.join("profiles").join(folder_safe(p)),
-            None => self.data.clone(),
+            Some(p) if self.nested => self.data.join("profiles").join(folder_safe(p)),
+            _ => self.data.clone(),
         }
     }
 
@@ -206,8 +232,8 @@ impl AccountStore {
     /// `folder` as stored for a new account: relative to the data folder.
     fn folder_for(&self, id: &str) -> String {
         match &self.profile {
-            Some(p) => format!("profiles/{}/accounts/{id}", folder_safe(p)),
-            None => format!("accounts/{id}"),
+            Some(p) if self.nested => format!("profiles/{}/accounts/{id}", folder_safe(p)),
+            _ => format!("accounts/{id}"),
         }
     }
 
@@ -702,6 +728,26 @@ mod tests {
             pc.store(Some("../x")).home(),
             pc.data.path().join("profiles").join("___x")
         );
+    }
+
+    #[test]
+    fn a_profile_with_its_own_data_folder_keeps_it_flat() {
+        // the Tauri preview: DISCVAULT_PROFILE=next, DISCVAULT_DATA_DIR=<data>\profiles\next
+        let pc = Pc::new();
+        let own = pc.data.path().join("profiles").join("next");
+        let s = AccountStore::new(own.clone(), Some("next".into()), pc.creds.clone()).in_own_folder();
+        pc.creds.write("DiscVault/session/next", "next-token").unwrap();
+        let mut index = s.open();
+        assert_eq!(index.accounts[0].target, "DiscVault/session/next");
+        assert_eq!(
+            s.dir_of(&index.accounts[0]),
+            own,
+            "the preview's sign-in keeps its files"
+        );
+        assert!(own.join("accounts.json").exists());
+        let b = s.add(&mut index, &who("222", "saiyaan1013"), "token-b").unwrap();
+        assert_eq!(b.target, "DiscVault/next/account/222");
+        assert_eq!(s.dir_of(&b), own.join("accounts").join("222"));
     }
 
     #[test]
