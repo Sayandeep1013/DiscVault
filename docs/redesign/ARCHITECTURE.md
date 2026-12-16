@@ -29,7 +29,7 @@ Anything not confirmed in those docs is marked **(unverified)** and listed in se
 
 ```
 apps/
-  web/                         Next.js site + API (unchanged host). Renders packages/screens under /drive
+  web/                         Next.js site + API. The drive (packages/screens) is the site, at / and /drive/...
   desktop/
     Cargo.toml                 Rust workspace: vault-core, engine, shell (+ app until T2 is done)
     crates/
