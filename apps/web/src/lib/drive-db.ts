@@ -12,6 +12,7 @@ import {
 } from "./db";
 import { MAX_FOLDER_PATH, parentPath, pathLength, pathPrefixes } from "./folders";
 import { containsPattern, fileTypeCondition, foldersCanMatch, type SearchQuery } from "./search";
+import type { Batch } from "./batch-upload";
 
 /** A folder as the API returns it. */
 export interface Folder {
@@ -873,4 +874,101 @@ export async function searchDrive(userId: string, q: SearchQuery): Promise<{ mod
   // stable: at the same score, folders before files, each in its own order
   hits.sort((a, b) => b.score - a.score);
   return { mode, hits: hits.slice(0, q.limit) };
+}
+
+// ── Folder uploads (F2) ──────────────────────────────────────────────────────
+
+export interface BatchPlan {
+  /** Where the upload goes: a folder, or null for the top of the server */
+  parent: { id: string; path: string } | null;
+  /** Every folder of the upload, below parent, parents first, with created = new now */
+  folders: Array<{ id: string; path: string; created: boolean }>;
+  /** Each file as sent, with the folder to upload it into (send `folder` with the upload) */
+  files: Array<{
+    path: string;
+    name: string;
+    folder: string;
+    folderId: string | null;
+    size: number;
+    /** A live file with this name is already in that folder (a resumed or repeated upload) */
+    existing: { fileId: string; size: number } | null;
+  }>;
+  totals: { files: number; bytes: number; folders: number; newFolders: number };
+}
+
+/**
+ * Makes the folders of an announced folder upload, in one transaction, and
+ * says where each file goes. Existing folders are used whatever their case
+ * ("THE SERIES" goes into "The Series"). The caller checked the user may
+ * upload into the server.
+ */
+export async function prepareBatchUpload(
+  userId: string,
+  spaceId: string,
+  guildId: string,
+  batch: Batch
+): Promise<FolderResult<BatchPlan>> {
+  return withTx(async (c) => {
+    await lockSpace(c, spaceId, "share");
+    let parent: { id: string; path: string } | null = null;
+    if (batch.parentId) {
+      const { rows } = await c.query(
+        `SELECT id, path FROM folders WHERE id = $1 AND space_id = $2 AND trashed_at IS NULL`,
+        [batch.parentId, spaceId]
+      );
+      parent = (rows[0] as { id: string; path: string } | undefined) ?? null;
+      if (!parent) return { ok: false, status: 404, error: FOLDER_NOT_FOUND_MESSAGE };
+    }
+    const full = (dir: string) => (parent ? `${parent.path}/${dir}` : dir);
+    for (const d of batch.dirs) {
+      if (pathLength(full(d)) > MAX_FOLDER_PATH) {
+        return { ok: false, status: 400, error: `${FOLDER_PATH_TOO_LONG_MESSAGE}: ${full(d)}` };
+      }
+    }
+    const ensured = await ensureFolderPaths(c, spaceId, batch.dirs.map(full), userId);
+
+    const folders = new Map<string, { id: string; path: string; created: boolean }>();
+    for (const d of batch.dirs) {
+      for (const p of pathPrefixes(d)) {
+        const e = ensured.get(full(p))!;
+        if (!folders.has(e.id)) folders.set(e.id, { id: e.id, path: e.path, created: e.created });
+      }
+    }
+    const placed = batch.files.map((f) => {
+      const e = f.dir ? ensured.get(full(f.dir))! : null;
+      return { f, folder: e ? e.path : parent?.path ?? "", folderId: e ? e.id : parent?.id ?? null };
+    });
+
+    const key = (folder: string, title: string) => `${folder.toLowerCase()}\u0000${title.toLowerCase()}`;
+    const { rows: there } = await c.query(
+      `SELECT id, title, folder, size FROM files
+       WHERE guild_id = $1 AND deleted_at IS NULL AND trashed_at IS NULL
+         AND lower(folder) = ANY($2::text[]) AND lower(title) = ANY($3::text[])
+       ORDER BY created_at, id`,
+      [guildId, [...new Set(placed.map((p) => p.folder.toLowerCase()))], [...new Set(placed.map((p) => p.f.name.toLowerCase()))]]
+    );
+    const existing = new Map<string, { fileId: string; size: number }>();
+    for (const r of there as Array<{ id: string; title: string; folder: string; size: string | number }>) {
+      const k = key(r.folder, r.title);
+      if (!existing.has(k)) existing.set(k, { fileId: r.id, size: Number(r.size) });
+    }
+
+    const list = [...folders.values()].sort((a, b) => (a.path.toLowerCase() < b.path.toLowerCase() ? -1 : 1));
+    return {
+      ok: true,
+      value: {
+        parent,
+        folders: list,
+        files: placed.map(({ f, folder, folderId }) => ({
+          path: f.given, name: f.name, folder, folderId, size: f.size, existing: existing.get(key(folder, f.name)) ?? null,
+        })),
+        totals: {
+          files: batch.files.length,
+          bytes: batch.files.reduce((n, f) => n + f.size, 0),
+          folders: list.length,
+          newFolders: list.filter((f) => f.created).length,
+        },
+      },
+    };
+  });
 }
