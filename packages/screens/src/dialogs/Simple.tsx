@@ -1,9 +1,10 @@
 "use client";
 import type { Drive, DriveItem, FolderRef, InvitePreview } from "@discvault/drive";
-import { Button, Dialog, formatCount, KeyHint, TextField } from "@discvault/ui";
+import { Button, Dialog, formatCount, KeyHint, Switch, TextField } from "@discvault/ui";
 import { type FormEvent, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
+import { isSingleKey, type KeyMap, useKeys, WEB_KEYS } from "../app/keys";
 
 export function NewFolderDialog({ at, where, onClose }: { at: FolderRef; where: string; onClose: () => void }) {
   const actions = useActions();
@@ -153,33 +154,57 @@ export function ConfirmDialog({
   );
 }
 
-export const KEYS: ReadonlyArray<readonly [string, string]> = [
-  ["Ctrl+K", "Search files, folders, settings and actions"],
-  ["Ctrl+U", "Upload files"],
-  ["Ctrl+Shift+U", "Upload a folder"],
-  ["Ctrl+Shift+N", "New folder"],
-  ["Alt+D", "Type a location"],
-  ["Enter", "Open"],
-  ["Backspace", "Up one folder"],
-  ["F2", "Rename"],
-  ["Del", "Move to Trash"],
-  ["S", "Star or unstar"],
-  ["Ctrl+L", "Copy link"],
-  ["Ctrl+A", "Select everything"],
-  ["Shift+↓", "Select the next one too"],
-  ["Esc", "Clear the selection"],
-  ["Shift+F10", "Open the menu"],
-  ["Ctrl+I", "Details"],
-  ["Ctrl+J", "Transfers"],
-  ["?", "These keys"],
-];
+/** Every shortcut for a key map, in the order the list shows them. */
+export function keyList(k: KeyMap): Array<readonly [string, string]> {
+  return [
+    [k.search, "Search files, folders, settings and actions"],
+    ["/", "Search"],
+    [k.upload, "Upload files"],
+    [k.uploadFolder, "Upload a folder"],
+    [k.newFolder, "New folder"],
+    [k.editPath, "Type a location"],
+    ["Enter", "Open a folder, or show a file's details"],
+    ["Backspace", "Up one folder"],
+    ["Alt+↑", "Up one folder"],
+    ["F2", "Rename"],
+    ["Del", "Move to Trash"],
+    ["S", "Star or unstar"],
+    [k.copyLink, "Copy link"],
+    ["Ctrl+A", "Select everything"],
+    ["Shift+↓", "Select the next one too"],
+    ["Esc", "Clear the selection"],
+    ["Shift+F10", "Open the menu"],
+    [k.details, "Details"],
+    ...(k.transfers ? [[k.transfers, "Transfers"] as const] : []),
+    [k.help, "These keys"],
+    ["?", "These keys"],
+  ];
+}
 
+/** The website's shortcuts (the help page lists them). */
+export const KEYS: ReadonlyArray<readonly [string, string]> = keyList(WEB_KEYS);
+
+/**
+ * Every shortcut that works here. Keys without Ctrl or Alt ("Shift+F", "/", "?") can be turned off,
+ * for people whose speech input or a stray key would set them off; keys that only work while the
+ * list has focus (S, F2) stay.
+ */
 export function KeysDialog({ onClose }: { onClose: () => void }) {
+  const { singleKeys, setSingleKeys } = useDrive();
+  const keys = useKeys();
+  const global = new Set(["/", "?", keys.upload, keys.newFolder, keys.uploadFolder]);
+  const list = keyList(keys).filter(([k]) => singleKeys || !(global.has(k) && isSingleKey(k)));
   return (
     <Dialog open onClose={onClose} title="Keyboard shortcuts" size="m" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+      <Switch
+        checked={singleKeys}
+        onChange={setSingleKeys}
+        label="Shortcuts without Ctrl or Alt"
+        description="Shift+F, Shift+U, / and ? work anywhere on the page. Turn them off if they get in your way."
+      />
       <dl className="dv-keys">
-        {KEYS.map(([k, what]) => (
-          <div key={k}>
+        {list.map(([k, what]) => (
+          <div key={`${k}-${what}`}>
             <dt>
               <KeyHint keys={k} size="s" />
             </dt>
@@ -274,6 +299,26 @@ export function JoinDialog({ onClose }: { onClose: () => void }) {
           />
         </form>
       )}
+    </Dialog>
+  );
+}
+
+/** When the clipboard says no: the link, selected, in a field to copy by hand (Ctrl+C). */
+export function CopyDialog({ title, url, onClose }: { title: string; url: string; onClose: () => void }) {
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={title}
+      description="Your browser didn't let DiscVault copy it. The link is selected: press Ctrl+C (or ⌘C) to copy it."
+      size="s"
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      }
+    >
+      <TextField label="Link" value={url} readOnly data-autofocus onFocus={(e) => e.currentTarget.select()} />
     </Dialog>
   );
 }

@@ -38,7 +38,9 @@ export function useLoc(route: Route, lastDrive: string | null): Loc {
   const folders = useFolders(drive && path.length ? drive.id : drive ? drive.id : null);
   return useMemo((): Loc => {
     if (route.view !== "drive") {
-      const place: Place | null = route.view === "shared" ? null : route.view === "trash" ? { view: "trash" } : { view: route.view };
+      // Search results aren't a place: they come from the search (useSearchListing).
+      const place: Place | null =
+        route.view === "shared" || route.view === "search" ? null : route.view === "trash" ? { view: "trash" } : { view: route.view };
       return { route, folder: null, crumbs: [], place, status: "ok" };
     }
     if (!drives) {
