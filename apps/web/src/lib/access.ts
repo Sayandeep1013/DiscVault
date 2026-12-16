@@ -5,9 +5,15 @@ import { NextResponse } from "next/server";
 import { getGuildMembership, getMembership, getSpace, userHasGuild, type FileRow, type MemberRole, type Space } from "./db";
 import { LEFT_MESSAGE, REMOVED_MESSAGE } from "./server-invites";
 
-/** See and download: your own file always; otherwise an active member of its server. */
-export async function canSeeFile(userId: string, row: Pick<FileRow, "ownerId" | "guildId" | "deleted">): Promise<boolean> {
-  if (row.deleted) return false;
+/**
+ * See and download: your own file always; otherwise an active member of its
+ * server. A file in Trash is seen by nobody until it is restored.
+ */
+export async function canSeeFile(
+  userId: string,
+  row: Pick<FileRow, "ownerId" | "guildId" | "deleted" | "trashed">
+): Promise<boolean> {
+  if (row.deleted || row.trashed) return false;
   if (row.ownerId === userId) return true;
   return row.guildId !== null && (await userHasGuild(userId, row.guildId));
 }
@@ -56,5 +62,8 @@ export async function serverGate(
   }
   return { ok: true, space, role };
 }
+
+export const NOT_YOUR_FOLDER_MESSAGE =
+  "This folder holds other people's files or folders: only the server's owner can do that.";
 
 export const OWNER_CANT_LEAVE_MESSAGE = "The owner can't leave their own server";

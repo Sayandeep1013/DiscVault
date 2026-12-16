@@ -81,6 +81,8 @@ function fileRow(f: FakeState["files"][number]) {
 }
 
 export const fakeDb = {
+  // The drive's own tables (stars, recents) aren't modelled here: their SQL runs in test/integration
+  dbQuery: async () => [],
   getUserBySession: async (token: string) => {
     const [userId, source] = token.split(":");
     const u = state.users.get(userId!);

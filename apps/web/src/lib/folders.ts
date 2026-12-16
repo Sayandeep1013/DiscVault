@@ -36,6 +36,42 @@ export function normalizeFolder(input: unknown): FolderResult {
   return { ok: true, folder };
 }
 
+/**
+ * One folder's name (a folder row, not a path): the rules of one path segment,
+ * so no "/" in it.
+ */
+export function normalizeFolderName(input: unknown): { ok: true; name: string } | { ok: false; error: string } {
+  if (typeof input !== "string") return { ok: false, error: "A folder name must be text" };
+  if (input.includes("/")) return { ok: false, error: 'A folder name can\'t contain "/"' };
+  const f = normalizeFolder(input);
+  if (!f.ok) return f;
+  if (f.folder === "") return { ok: false, error: "A folder name can't be empty" };
+  return { ok: true, name: f.folder };
+}
+
+/** The folder a path is in: "A/B" for "A/B/C", "" for "A". */
+export function parentPath(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? "" : path.slice(0, i);
+}
+
+/** The last segment of a path: "C" for "A/B/C". */
+export function lastSegment(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** "A", "A/B", "A/B/C" for "A/B/C"; nothing for the top level. */
+export function pathPrefixes(path: string): string[] {
+  if (path === "") return [];
+  const segs = path.split("/");
+  return segs.map((_, i) => segs.slice(0, i + 1).join("/"));
+}
+
+/** Characters as Postgres counts them (code points), for the 255 limit. */
+export function pathLength(path: string): number {
+  return Array.from(path).length;
+}
+
 /** A file's new title: trimmed, 1-300 characters, no control characters. */
 export function normalizeTitle(input: unknown): { ok: true; title: string } | { ok: false; error: string } {
   if (typeof input !== "string") return { ok: false, error: "A title must be text" };
