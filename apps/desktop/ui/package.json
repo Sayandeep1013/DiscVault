@@ -1,0 +1,29 @@
+{
+  "name": "@discvault/desktop-ui",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The desktop app's webview: a Vite + React page on @discvault/ui, talking to the Rust engine through Tauri (crates/shell)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "size": "node scripts/bundle-size.mjs",
+    "e2e": "playwright test -c e2e/playwright.config.ts"
+  },
+  "dependencies": {
+    "@discvault/ui": "workspace:*",
+    "@tauri-apps/api": "^2.9.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.3.5"
+  }
+}

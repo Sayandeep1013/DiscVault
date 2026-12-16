@@ -1,6 +1,7 @@
 packages:
   - "packages/*"
   - "apps/*"
+  - "apps/desktop/ui"
 allowBuilds:
   '@biomejs/biome': true
   better-sqlite3: true

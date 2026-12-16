@@ -1,0 +1,7 @@
+# ts-rs (the engine's `ts` feature): where the webview's TypeScript types go,
+# and u64 as `number` (serde_json writes it as a JSON number; sizes stay far
+# below 2^53). Export with:
+#   cargo test -p discvault-engine --features ts --lib export_bindings
+[env]
+TS_RS_EXPORT_DIR = { value = "ui/src/generated", relative = true }
+TS_RS_LARGE_INT = "number"

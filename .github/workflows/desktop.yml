@@ -6,11 +6,17 @@ on:
     paths:
       - "apps/desktop/**"
       - "packages/core/fixtures/**"
+      - "packages/ui/**"
+      - "packages/drive/**"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/desktop.yml"
   pull_request:
     paths:
       - "apps/desktop/**"
       - "packages/core/fixtures/**"
+      - "packages/ui/**"
+      - "packages/drive/**"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/desktop.yml"
 
 concurrency:
@@ -26,11 +32,59 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  check:
-    runs-on: windows-latest
-    timeout-minutes: 40
+  # The desktop webview (apps/desktop/ui): typecheck, build, bundle budget.
+  # Its dist/ is embedded in DiscVaultNext.exe, so the Rust jobs need it.
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/desktop/ui
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies (desktop UI and packages/ui)
+        run: pnpm install --no-frozen-lockfile --filter "@discvault/desktop-ui..."
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Bundle size (JS + CSS <= 1.5 MB, fonts <= 600 KB)
+        run: pnpm size
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ui-dist
+          path: apps/desktop/ui/dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ui-size
+          path: apps/desktop/ui/dist-size.json
+
+  check:
+    needs: ui
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      # crates/shell embeds the webview at compile time (tauri.conf.json frontendDist)
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-ui-dist
+          path: apps/desktop/ui/dist
 
       - name: Rust toolchain
         run: |
@@ -48,8 +102,26 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Lint the shell's CI build (test-hooks)
+        run: cargo clippy -p discvault-shell --all-targets --features test-hooks --locked -- -D warnings
+
       - name: Test
         run: cargo test --workspace --locked
+
+      # ts-rs writes the webview's types from the engine's Rust types; they must match what is committed
+      - name: Generated TS types are up to date
+        shell: bash
+        run: |
+          cargo test -p discvault-engine --features ts --locked --lib export_bindings
+          git add --intent-to-add ui/src/generated
+          git diff --exit-code -- ui/src/generated
+
+      - name: Upload the generated types (on a mismatch)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-ts
+          path: apps/desktop/ui/src/generated/
 
       # New or changed screen pictures (name.new.png, name.diff.png) for review
       - name: Upload screen snapshots
@@ -96,3 +168,160 @@ jobs:
           name: limits-driver
           path: apps/desktop/target/release/examples/limits.exe
           if-no-files-found: error
+
+  # The Tauri app (crates/shell, bin DiscVaultNext), built with plain cargo (no
+  # Tauri CLI): the preview for the owner, and the CI build with test hooks.
+  next:
+    needs: ui
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-ui-dist
+          path: apps/desktop/ui/dist
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+
+      - name: Release build (preview)
+        run: cargo build --release --locked -p discvault-shell
+
+      - name: Size, imports and no test hooks
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/DiscVaultNext.exe
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          # DLLs the exe loads: is WebView2Loader.dll needed next to it, or linked in?
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1
+          $deps = @('(dumpbin not found)')
+          if ($dumpbin) {
+            $deps = @((& $dumpbin.FullName /nologo /dependents $exe.FullName) | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+          }
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
+          $hooks = @('DISCVAULT_TEST_SESSION', 'DISCVAULT_TRAY_DESTROY_SECS', '__DISCVAULT_TEST_HOOKS__ = true') | Where-Object { $text.Contains($_) }
+          @(
+            "DiscVaultNext.exe: $mb MB (budget 12 MB)",
+            "",
+            "Imports: $($deps -join ', ')",
+            "",
+            "WebView2Loader.dll needed next to the exe: $(@($deps | Where-Object { $_ -ieq 'WebView2Loader.dll' }).Count -gt 0)"
+          ) | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          @{ exeBytes = $exe.Length; exeMB = $mb; imports = $deps; testHooksFound = $hooks } | ConvertTo-Json | Set-Content next-size.json
+          if ($hooks) { throw "Test hooks in the preview exe: $hooks" }
+          if ($mb -gt 12) { throw "DiscVaultNext.exe is over the 12 MB budget" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscVaultNext-preview
+          path: apps/desktop/target/release/DiscVaultNext.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-size
+          path: apps/desktop/next-size.json
+
+      # The same app with the CI hooks (fake server, test session, the JS drop hook); never shipped
+      - name: Release build (test hooks, for e2e-ui and the measurements)
+        run: cargo build --release --locked -p discvault-shell --features test-hooks
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscVaultNext-test-hooks
+          path: apps/desktop/target/release/DiscVaultNext.exe
+          if-no-files-found: error
+
+  # Playwright over WebView2's DevTools protocol against the real exe and a fake server (ARCHITECTURE §6.2)
+  e2e-ui:
+    needs: next
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/desktop/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies (desktop UI only; no browser download)
+        run: pnpm install --no-frozen-lockfile --filter "@discvault/desktop-ui..."
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiscVaultNext-test-hooks
+          path: ${{ runner.temp }}/next
+
+      - name: Smoke test (list, upload with progress, cancel)
+        env:
+          DISCVAULT_NEXT_EXE: ${{ runner.temp }}\next\DiscVaultNext.exe
+        run: pnpm e2e
+
+      - name: Upload the test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-ui-report
+          path: |
+            apps/desktop/ui/test-results/
+            apps/desktop/ui/e2e-report/
+          if-no-files-found: ignore
+
+  # T1.5: idle memory and CPU of the exe and its WebView2 tree (open, hidden, tray), with the sizes
+  measure:
+    needs: [ui, next]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/desktop/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiscVaultNext-test-hooks
+          path: ${{ runner.temp }}/next
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: next-size
+          path: ${{ runner.temp }}/t15
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-ui-size
+          path: ${{ runner.temp }}/t15
+
+      - name: Idle memory and CPU (open 30 s, hidden 30 s, tray 2 min after close)
+        env:
+          DISCVAULT_NEXT_EXE: ${{ runner.temp }}\next\DiscVaultNext.exe
+        run: node e2e/measure.mjs "${{ runner.temp }}/t15/measure.json"
+
+      - name: Against the budgets (ARCHITECTURE 5.3)
+        run: node e2e/t15-report.mjs "${{ runner.temp }}/t15"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t15-measurements
+          path: ${{ runner.temp }}/t15/

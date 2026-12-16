@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The main window: Tauri's core defaults (events, window, webview, the drag-drop listener). No fs, shell or http plugin: the engine does all disk and network work. The app's own commands are allowed for the app's local origin by default.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

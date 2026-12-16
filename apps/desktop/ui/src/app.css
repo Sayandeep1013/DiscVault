@@ -1,0 +1,141 @@
+/* The preview page's layout. Colours, type and spacing come from @discvault/ui's tokens. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "top top"
+    "main side"
+    "status status";
+  background: var(--dv-bg);
+  color: var(--dv-text);
+}
+
+.app__top {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: var(--dv-s3);
+  padding: var(--dv-s3) var(--dv-s4);
+  border-bottom: 1px solid var(--dv-line);
+}
+.app__name {
+  font-size: 15px;
+}
+.app__spacer {
+  flex: 1;
+}
+.app__account {
+  color: var(--dv-text-2);
+}
+
+.app__main {
+  grid-area: main;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--dv-s3);
+}
+.app__main > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.app__transfers {
+  grid-area: side;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--dv-s3) var(--dv-s4);
+  border-left: 1px solid var(--dv-line);
+}
+.app__h2,
+.app__h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--dv-s2);
+  margin: 0 0 var(--dv-s3);
+  font-size: 13px;
+  font-weight: 600;
+}
+.app__h3 {
+  margin-top: var(--dv-s4);
+  color: var(--dv-text-2);
+}
+.app__quiet {
+  color: var(--dv-text-2);
+  font-size: 13px;
+}
+.app__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--dv-s3);
+}
+
+.xfer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--dv-s1) var(--dv-s2);
+  font-size: 13px;
+}
+.xfer__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xfer__bar,
+.xfer__meta {
+  grid-column: 1 / -1;
+}
+.xfer__meta {
+  color: var(--dv-text-2);
+  font-size: 12px;
+}
+.xfer.is-done {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.xfer.is-done .xfer__meta {
+  grid-column: auto;
+}
+
+.app__drop ul {
+  margin: 0;
+  padding-left: var(--dv-s4);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.app__status {
+  grid-area: status;
+  min-height: 28px;
+  padding: var(--dv-s1) var(--dv-s4);
+  border-top: 1px solid var(--dv-line);
+  color: var(--dv-text-2);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+}
+
+.app__dropzone {
+  position: fixed;
+  inset: var(--dv-s3);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--dv-s2);
+  border: 2px dashed var(--dv-accent);
+  border-radius: var(--dv-r-l);
+  background: color-mix(in srgb, var(--dv-bg) 85%, transparent);
+  pointer-events: none;
+  font-size: 15px;
+}
