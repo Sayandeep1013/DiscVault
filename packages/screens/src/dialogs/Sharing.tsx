@@ -1,10 +1,30 @@
 "use client";
 import type { Invite, Member, NewInvite } from "@discvault/drive";
 import { Avatar, Badge, Button, Dialog, formatDate, Icon, SegmentedControl, SkeletonRows, TextField, useToast } from "@discvault/ui";
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { LoadFailed } from "../parts/LoadFailed";
 import { useDrive } from "../app/context";
 import { useResource } from "../app/store";
+
+/**
+ * "Remove Rohit? [Cancel] [Remove]" in place of the button that asked: the dialog stays, the list
+ * doesn't jump, and nothing happens on one click. Focus goes to Cancel.
+ */
+function AskInline({ question, yes, busy, onYes, onNo }: { question: ReactNode; yes: string; busy?: boolean; onYes: () => void; onNo: () => void }) {
+  const cancel = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => cancel.current?.focus(), []);
+  return (
+    <span className="dv-ask" role="group" aria-label={typeof question === "string" ? question : yes}>
+      <span className="dv-ask__q">{question}</span>
+      <Button size="s" ref={cancel} onClick={onNo} disabled={busy}>
+        Cancel
+      </Button>
+      <Button size="s" variant="danger" busy={busy} onClick={onYes}>
+        {yes}
+      </Button>
+    </span>
+  );
+}
 
 function since(m: Member): string {
   return `${m.role === "owner" ? "Owner" : "Member"}, joined ${formatDate(m.joinedAt)}`;
@@ -17,6 +37,7 @@ export function MembersDialog({ driveId, onClose }: { driveId: string; onClose: 
   const drive = drives?.find((d) => d.id === driveId);
   const members = useResource<Member[]>(store, `members:${driveId}`, () => backend.members(driveId));
   const [busy, setBusy] = useState<string | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
   const owner = drive?.role === "owner";
 
   const remove = async (m: Member, self: boolean) => {
@@ -37,6 +58,7 @@ export function MembersDialog({ driveId, onClose }: { driveId: string; onClose: 
       toast.show({ tone: "warn", icon: "warn", message: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusy(null);
+      setAsking(null);
     }
   };
 
@@ -83,12 +105,20 @@ export function MembersDialog({ driveId, onClose }: { driveId: string; onClose: 
                   <span>{since(m)}</span>
                 </span>
                 {m.canUpload ? <Badge tone="ok">Can upload</Badge> : <Badge>Download only</Badge>}
-                {owner && !self && m.role !== "owner" ? (
-                  <Button size="s" variant="quiet" busy={busy === m.id} onClick={() => void remove(m, false)}>
+                {asking === m.id ? (
+                  <AskInline
+                    question={self ? `Leave ${drive?.name ?? "this drive"}? You'll need a new invite to come back.` : `Remove ${m.name}? Their invite link stops working.`}
+                    yes={self ? "Leave" : "Remove"}
+                    busy={busy === m.id}
+                    onYes={() => void remove(m, self)}
+                    onNo={() => setAsking(null)}
+                  />
+                ) : owner && !self && m.role !== "owner" ? (
+                  <Button size="s" variant="quiet" onClick={() => setAsking(m.id)} aria-label={`Remove ${m.name}`}>
                     Remove
                   </Button>
                 ) : !owner && self ? (
-                  <Button size="s" variant="quiet" busy={busy === m.id} onClick={() => void remove(m, true)}>
+                  <Button size="s" variant="quiet" onClick={() => setAsking(m.id)} aria-label={`Leave ${drive?.name ?? "this drive"}`}>
                     Leave
                   </Button>
                 ) : (
@@ -149,13 +179,20 @@ export function InviteDialog({ driveId, onClose }: { driveId: string; onClose: (
       /* the field is selectable */
     }
   };
+  // Revoking can't be undone (the same link can't be made again), so it asks first, in the row.
+  const [asking, setAsking] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState(false);
   const revoke = async (hint: string) => {
+    setRevoking(true);
     try {
       await backend.revokeInvite(driveId, hint);
       invites.reload();
       toast.show({ icon: "check", message: "That link no longer works" });
     } catch (err) {
       toast.show({ tone: "warn", icon: "warn", message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRevoking(false);
+      setAsking(null);
     }
   };
 
@@ -207,9 +244,19 @@ export function InviteDialog({ driveId, onClose }: { driveId: string; onClose: (
                   {i.expiresAt ? `Until ${formatDate(i.expiresAt)}` : "Never expires"}
                   {` · used ${i.uses}${i.maxUses ? ` of ${i.maxUses}` : ""} times`}
                 </span>
-                <Button size="s" variant="quiet" onClick={() => void revoke(i.hint)}>
-                  Revoke
-                </Button>
+                {asking === i.hint ? (
+                  <AskInline
+                    question="Revoke it? Anyone who hasn't joined yet can't use it."
+                    yes="Revoke"
+                    busy={revoking}
+                    onYes={() => void revoke(i.hint)}
+                    onNo={() => setAsking(null)}
+                  />
+                ) : (
+                  <Button size="s" variant="quiet" onClick={() => setAsking(i.hint)} aria-label={`Revoke ${i.hint}…`}>
+                    Revoke
+                  </Button>
+                )}
               </li>
             ))}
           </ul>

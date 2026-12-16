@@ -3,7 +3,7 @@ import { DiscMark, DvRoot, type Theme, ToastProvider } from "@discvault/ui";
 import Link from "next/link";
 import { type ReactNode, useEffect, useState } from "react";
 
-/** The theme the drive saved (Light, Dark or Same as Windows), so every page matches it. */
+/** The theme the drive saved (Light, Dark or System), so every page matches it. */
 function useSavedTheme(): Theme {
   const [theme, setTheme] = useState<Theme>("system");
   useEffect(() => {
@@ -23,6 +23,9 @@ function useSavedTheme(): Theme {
  */
 export function SiteFrame({ children, nav = true, wide = false }: { children: ReactNode; nav?: boolean; wide?: boolean }) {
   const theme = useSavedTheme();
+  // Which nav link is the page you're on (read after load: tests and static renders have no router).
+  const [here, setHere] = useState("");
+  useEffect(() => setHere(window.location.pathname), []);
   return (
     <DvRoot theme={theme} className="dv-site">
       <ToastProvider>
@@ -33,9 +36,15 @@ export function SiteFrame({ children, nav = true, wide = false }: { children: Re
           </Link>
           {nav ? (
             <nav className="dv-site__nav" aria-label="Site">
-              <Link href="/">Your files</Link>
-              <Link href="/settings">Settings</Link>
-              <Link href="/help">Help</Link>
+              <Link href="/" aria-current={here === "/" || here.startsWith("/drive") ? "page" : undefined}>
+                My files
+              </Link>
+              <Link href="/settings" aria-current={here.startsWith("/settings") ? "page" : undefined}>
+                Settings
+              </Link>
+              <Link href="/help" aria-current={here.startsWith("/help") ? "page" : undefined}>
+                Help
+              </Link>
             </nav>
           ) : null}
         </header>

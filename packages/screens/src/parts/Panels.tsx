@@ -17,9 +17,10 @@ import {
   plural,
   ProgressBar,
 } from "@discvault/ui";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
+import { useKeys } from "../app/keys";
 import type { Loc } from "../app/location";
 import { totals, whoCanChange } from "../lib/items";
 
@@ -36,17 +37,24 @@ function Props({ rows }: { rows: Array<[string, ReactNode] | null | false> }) {
   );
 }
 
+/** One line about the pieces; the map of every piece only when asked for. */
 function PiecesMap({ pieces }: { pieces: number }) {
+  const [open, setOpen] = useState(false);
   return (
     <div className="dv-ink">
       <h4>Pieces on Discord</h4>
-      <PiecesStrip variant="map" total={pieces} max={600} label={`${formatCount(pieces)} pieces`} />
       <p>
         {plural(pieces, "piece")} of up to 9 MB. A download fetches them in parallel and checks each one before joining them back.
       </p>
+      <Button size="s" variant="quiet" icon={open ? "chevDown" : "chevRight"} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Hide map" : "Show map"}
+      </Button>
+      {open ? <PiecesStrip variant="map" total={pieces} max={600} label={plural(pieces, "piece")} /> : null}
     </div>
   );
 }
+
+const NOT_YOURS = "Only the uploader or the drive's owner can change this";
 
 const TYPE: Record<string, string> = {
   video: "Video",
@@ -65,9 +73,10 @@ export interface DetailsPanelProps {
   onClose: () => void;
 }
 
-/** Ctrl+I: what's selected (or the folder on screen), with its pieces. */
+/** Details: what's selected (or the folder on screen), with its pieces. */
 export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelProps) {
   const actions = useActions();
+  const keys = useKeys();
   const { openDialog, backend } = useDrive();
   const one = selection.length === 1 ? selection[0] : undefined;
   const driveOf = (id: string) => drives?.find((d) => d.id === id);
@@ -76,7 +85,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
       <h2 className="dv-title dv-panel__t" title={title}>
         {title}
       </h2>
-      <IconButton icon="x" label="Close details" keys="Ctrl+I" size="s" onClick={onClose} />
+      <IconButton icon="x" label="Close details" keys={keys.details} size="s" onClick={onClose} />
     </div>
   );
 
@@ -168,7 +177,14 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
       </div>
       <div className="dv-panel__row">
         {item.trashedAt ? (
-          <Button variant="primary" icon="restore" className="dv-panel__grow" disabled={!item.canEdit} onClick={() => void actions.restore([item])}>
+          <Button
+            variant="primary"
+            icon="restore"
+            className="dv-panel__grow"
+            disabled={!item.canEdit}
+            disabledReason={item.canEdit ? undefined : NOT_YOURS}
+            onClick={() => void actions.restore([item])}
+          >
             Restore
           </Button>
         ) : (
@@ -192,22 +208,32 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
               pressed={item.starred}
               onClick={() => void actions.star([item], !item.starred)}
             />
-            <IconButton icon="link" label="Copy link" keys="Ctrl+L" onClick={() => void actions.copyLink(item)} />
+            <IconButton icon="link" label="Copy link" keys={keys.copyLink} onClick={() => void actions.copyLink(item)} />
             <MenuButton
               iconOnly
               label="More actions"
               items={[
-                { id: "rename", label: "Rename…", icon: "rename", keys: "F2", disabled: !item.canEdit, onSelect: () => openDialog({ kind: "rename", item }) },
+                { id: "rename", label: "Rename…", icon: "rename", keys: "F2", disabled: !item.canEdit, why: item.canEdit ? undefined : NOT_YOURS, onSelect: () => openDialog({ kind: "rename", item }) },
                 {
                   id: "move",
                   label: "Move…",
                   icon: "move",
                   disabled: !item.canEdit,
+                  why: item.canEdit ? undefined : NOT_YOURS,
                   onSelect: () =>
                     openDialog({ kind: "move", items: [item], from: { driveId: item.driveId, folderId: isFolder ? item.parentId : item.folderId } }),
                 },
                 { type: "separator" },
-                { id: "trash", label: "Move to Trash", icon: "trash", danger: true, keys: "Del", disabled: !item.canEdit, onSelect: () => void actions.trash([item]) },
+                {
+                  id: "trash",
+                  label: "Move to Trash",
+                  icon: "trash",
+                  danger: true,
+                  keys: "Del",
+                  disabled: !item.canEdit,
+                  why: item.canEdit ? undefined : NOT_YOURS,
+                  onSelect: () => void actions.trash([item]),
+                },
               ]}
               placement="bottom-end"
             />
@@ -223,7 +249,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
           [isFolder ? "Made" : "Added", formatDate(isFolder ? item.createdAt : item.addedAt)],
           !isFolder && item.openedAt ? ["Opened", formatDate(item.openedAt)] : null,
           item.trashedAt ? ["Deleted", formatDate(item.trashedAt)] : null,
-          !isFolder && item.uploader ? ["Uploaded by", item.uploader.name] : null,
+          !isFolder && item.uploader ? ["Added by", item.uploader.name] : null,
           isFolder && item.createdBy ? ["Made by", item.createdBy.name] : null,
           where ? ["Folder", where] : null,
           d ? ["Stored in", storedIn(d)] : null,
@@ -282,8 +308,9 @@ function TransferRow({ t }: { t: Transfer }) {
   );
 }
 
-/** Ctrl+J: uploads and downloads, grouped by the folder upload they belong to. */
+/** Transfers: uploads and downloads, grouped by the folder upload they belong to. */
 export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Transfer[]; onClose: () => void; onClear: () => void }) {
+  const keys = useKeys();
   const groups = useMemo(() => {
     const m = new Map<string, Transfer[]>();
     for (const t of transfers) {
@@ -298,7 +325,7 @@ export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Tra
     <aside className="dv-panel" aria-label="Transfers">
       <div className="dv-panel__head">
         <h2 className="dv-title dv-panel__t">Transfers</h2>
-        <IconButton icon="x" label="Close transfers" keys="Ctrl+J" size="s" onClick={onClose} />
+        <IconButton icon="x" label="Close transfers" keys={keys.transfers} size="s" onClick={onClose} />
       </div>
       {groups.length ? (
         <>

@@ -68,7 +68,8 @@ export function Button({
       {keys && inlineKeys ? <KeyHint keys={keys} size="s" className="dv-btn__keys" /> : null}
     </button>
   );
-  if (disabled && disabledReason) return <Tooltip content={disabledReason}>{btn}</Tooltip>;
+  // The reason also reaches touch, where there's no hover: a tap shows it.
+  if (disabled && disabledReason) return <Tooltip content={disabledReason} showOnTap>{btn}</Tooltip>;
   if (keys && !inlineKeys) return <Tooltip content={children} keys={keys} describe={false}>{btn}</Tooltip>;
   return btn;
 }

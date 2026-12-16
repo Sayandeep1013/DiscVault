@@ -171,9 +171,9 @@ describe("Trash", () => {
     renderDrive({ route: { view: "trash" } });
     await findList(/Trash/);
     const rail = screen.getByRole("complementary", { name: "Drives and folders" });
-    const allFiles = await within(rail).findByRole("button", { name: "All files" });
+    const allFiles = await within(rail).findByRole("link", { name: "All files" });
     expect(allFiles).not.toHaveAttribute("aria-current");
-    expect(within(rail).getByRole("button", { name: /^Trash/ })).toHaveAttribute("aria-current", "page");
+    expect(within(rail).getByRole("link", { name: /^Trash/ })).toHaveAttribute("aria-current", "page");
     expect(await within(rail).findByRole("tree")).toBeInTheDocument();
     expect(rail.querySelector(".is-loading")).toBeNull();
   });
@@ -229,21 +229,21 @@ describe("Move, from views that span drives", () => {
     act(() => list.focus());
     await user.keyboard("{Control>}a{/Control}");
     const bar = screen.getByRole("toolbar", { name: "Selection" });
-    const move = within(bar).getByRole("button", { name: /^Move/ });
+    const move = within(bar).getByRole("button", { name: /^Move$/ });
     expect(move).toHaveAttribute("aria-disabled", "true");
     await user.click(move);
     expect(screen.queryByRole("dialog", { name: /Move/ })).not.toBeInTheDocument();
   });
 });
 
-describe("the address bar (Alt+D)", () => {
+describe("the address bar (F4 on the website)", () => {
   it("prefers this drive's folders over a friend's drive with the same name", async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend({ now: FIXTURE_NOW });
     await backend.createFolder({ driveId: V, folderId: null }, "Film Night");
     const { nav } = renderDrive({ backend, route: { view: "drive", driveId: V, path: [] } });
     await findList(/^Files in /);
-    await user.keyboard("{Alt>}d{/Alt}");
+    await user.keyboard("{F4}");
     const box = await screen.findByRole("textbox", { name: "Location" });
     await user.clear(box);
     await user.type(box, "Film Night{Enter}");

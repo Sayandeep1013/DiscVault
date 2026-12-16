@@ -2,7 +2,7 @@
 import { type CSSProperties, useId, useRef } from "react";
 import { cx } from "../lib/cx";
 import { type FileItem, kindIcon, piecesFor } from "../lib/files";
-import { formatCount, formatSize } from "../lib/format";
+import { formatSize, plural } from "../lib/format";
 import { SkeletonRows } from "./Feedback";
 import { type FileCollectionProps, useFileCollection } from "./FileList";
 import { Icon } from "./Icon";
@@ -59,13 +59,24 @@ export function FileGrid(props: FileGridProps) {
   const box = useRef<HTMLDivElement | null>(null);
   const tileId = (id: string) => `${uid}-t-${id}`;
 
-  const columns = () => {
+  // Up and Down go by what's on screen: the nearest tile in the row above or below, so moving
+  // from Folders to Files (which can have a different number of columns) lands under the pointer.
+  const vertical = (i: number, dir: 1 | -1): number => {
     const el = box.current;
-    if (!el) return 1;
-    const tiles = Array.from(el.querySelectorAll<HTMLElement>("[role=option]"));
-    const top = tiles[0]?.offsetTop;
-    const n = tiles.filter((t) => t.offsetTop === top).length;
-    return Math.max(1, n || 1);
+    const id = c.order[i];
+    const tiles = Array.from(el?.querySelectorAll<HTMLElement>("[role=option]") ?? []);
+    const from = id ? tiles.find((t) => t.id === tileId(id)) : undefined;
+    if (!from) return i < 0 ? 0 : i;
+    const at = from.getBoundingClientRect();
+    const rows = tiles
+      .map((t) => ({ t, r: t.getBoundingClientRect() }))
+      .filter(({ r }) => (dir > 0 ? r.top >= at.bottom - 1 : r.bottom <= at.top + 1));
+    if (!rows.length) return i;
+    const edge = dir > 0 ? Math.min(...rows.map(({ r }) => r.top)) : Math.max(...rows.map(({ r }) => r.top));
+    const row = rows.filter(({ r }) => Math.abs(r.top - edge) < 2);
+    const best = row.reduce((a, b) => (Math.abs(b.r.left - at.left) < Math.abs(a.r.left - at.left) ? b : a));
+    const k = c.order.findIndex((oid) => tileId(oid) === best.t.id);
+    return k < 0 ? i : k;
   };
 
   if (loading) return <SkeletonRows rows={6} label={`Loading ${label}`} />;
@@ -83,14 +94,15 @@ export function FileGrid(props: FileGridProps) {
         id={tileId(item.id)}
         role="option"
         aria-selected={isSel}
-        className={cx("dv-tile", folder && "is-folder", isSel && "is-selected", c.active === item.id && "is-active")}
-        onClick={(e) => c.onClickItem(e, item)}
-        onDoubleClick={() => props.onOpen?.(item)}
-        onContextMenu={(e) => {
-          if (!props.menu) return;
-          e.preventDefault();
-          c.openMenuFor(item, { x: e.clientX, y: e.clientY }, false);
-        }}
+        className={cx(
+          "dv-tile",
+          folder && "is-folder",
+          isSel && "is-selected",
+          c.active === item.id && "is-active",
+          props.menu && "has-more",
+          c.dropOn === item.id && "is-drop"
+        )}
+        {...c.itemProps(item)}
       >
         {folder ? null : <Thumb item={item} />}
         <span className="dv-tile__meta">
@@ -105,10 +117,25 @@ export function FileGrid(props: FileGridProps) {
               <Icon name="starFill" size={13} />
             </span>
           ) : null}
+          {props.menu ? (
+            // The same menu as a right-click, in plain sight (always drawn where there's no hover).
+            <button
+              type="button"
+              tabIndex={-1}
+              className="dv-tile__more"
+              aria-label={`More actions for ${item.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                c.openMenuFor(item, e.currentTarget, false);
+              }}
+            >
+              <Icon name="more" size={16} />
+            </button>
+          ) : null}
         </span>
         {folder ? null : (
           <span className="dv-tile__sub">
-            {item.size != null ? formatSize(item.size) : ""} · {formatCount(piecesFor(item))} pieces
+            {item.size != null ? formatSize(item.size) : ""} · {plural(piecesFor(item), "piece")}
           </span>
         )}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: Space toggles from the keyboard */}
@@ -155,20 +182,20 @@ export function FileGrid(props: FileGridProps) {
         onFocus={(e) => {
           if (e.target === e.currentTarget && !c.active && c.order[0]) c.sel.setFocus(c.order[0]);
         }}
+        onClick={c.onBackgroundClick}
         onKeyDown={(e) =>
           c.onKey(
             e,
             (key, i) => {
-              const cols = columns();
               switch (key) {
                 case "ArrowRight":
                   return i + 1;
                 case "ArrowLeft":
                   return i < 0 ? 0 : i - 1;
                 case "ArrowDown":
-                  return i < 0 ? 0 : i + cols;
+                  return i < 0 ? 0 : vertical(i, 1);
                 case "ArrowUp":
-                  return i - cols;
+                  return i < 0 ? 0 : vertical(i, -1);
                 case "Home":
                   return 0;
                 case "End":

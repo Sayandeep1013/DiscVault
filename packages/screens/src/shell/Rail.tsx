@@ -1,6 +1,7 @@
 "use client";
 import { type Drive, type DriveFolder, indexFolders } from "@discvault/drive";
 import {
+  ariaKeys,
   Badge,
   cx,
   DiscMark,
@@ -15,8 +16,9 @@ import {
   Tree,
   type TreeNode,
 } from "@discvault/ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useDrive, useFolders } from "../app/context";
+import { useKeys } from "../app/keys";
 import type { Route, ViewName } from "../app/routes";
 
 export function driveSub(d: Drive): string {
@@ -209,6 +211,24 @@ function FolderTree({ drive, current }: { drive: Drive; current: DriveFolder | n
   );
 }
 
+/** What Tab can reach in the drawer, in order. */
+function focusables(el: HTMLElement | null): HTMLElement[] {
+  if (!el) return [];
+  return Array.from(el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(
+    (n) => n.tabIndex >= 0 && !n.closest("[inert]") && n.getAttribute("aria-hidden") !== "true"
+  );
+}
+
+/**
+ * A real link (new tab, middle-click, copy address) that stays in the app on a plain click: the
+ * browser handles modified and middle clicks itself.
+ */
+function followLink(e: MouseEvent<HTMLAnchorElement>, go: () => void) {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  go();
+}
+
 const PLACES: Array<[ViewName, IconName, string]> = [
   ["recent", "clock", "Recent"],
   ["starred", "star", "Starred"],
@@ -223,10 +243,41 @@ export interface RailProps {
   trashCount?: number;
   open?: boolean;
   onNavigate?: () => void;
+  /** Escape in the open drawer. */
+  onClose?: () => void;
 }
 
-export function Rail({ drive, folder, route, trashCount, open, onNavigate }: RailProps) {
+export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClose }: RailProps) {
   const { nav, drives, transfers, setPanel } = useDrive();
+  const keys = useKeys();
+  const aside = useRef<HTMLElement | null>(null);
+  // The phone drawer is modal: focus goes in (to where you are), Tab stays inside, Escape closes it.
+  useEffect(() => {
+    if (!open) return;
+    const el = aside.current;
+    const first = el?.querySelector<HTMLElement>('[aria-current="page"], [aria-selected="true"][role="treeitem"]') ?? focusables(el)[0];
+    first?.focus({ preventScroll: true });
+  }, [open]);
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose?.();
+    } else if (e.key === "Tab") {
+      const all = focusables(aside.current);
+      const first = all[0];
+      const last = all[all.length - 1];
+      if (!first || !last) return;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
   const atTop = route.view === "drive" && !!drive && route.path.length === 0;
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued");
   const failed = transfers.filter((t) => t.status === "failed");
@@ -241,11 +292,15 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate }: Rai
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: closes the narrow-screen drawer after a pick
     <aside
+      ref={aside}
       className={cx("dv-app__rail", open && "is-open")}
       data-surface="rail"
       aria-label="Drives and folders"
+      role={open ? "dialog" : undefined}
+      aria-modal={open || undefined}
+      onKeyDown={onKeyDown}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest("button, [role=treeitem]")) onNavigate?.();
+        if ((e.target as HTMLElement).closest("a, button, [role=treeitem]") && !(e.target as HTMLElement).closest("[aria-haspopup]")) onNavigate?.();
       }}
     >
       <div className="dv-app__brand">
@@ -256,15 +311,15 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate }: Rai
       <div className="dv-app__scroll">
         {drive ? (
           <nav className="dv-app__nav" aria-label="This drive">
-            <button
-              type="button"
+            <a
+              href={nav.href({ view: "drive", driveId: drive.id, path: [] })}
               className={cx("dv-nav-item", atTop && "is-current")}
               aria-current={atTop ? "page" : undefined}
-              onClick={() => nav.go({ view: "drive", driveId: drive.id, path: [] })}
+              onClick={(e) => followLink(e, () => nav.go({ view: "drive", driveId: drive.id, path: [] }))}
             >
               <Icon name="home" size={18} />
               <span>All files</span>
-            </button>
+            </a>
           </nav>
         ) : null}
         <div className="dv-app__tree">{drive ? <FolderTree drive={drive} current={folder} /> : null}</div>
@@ -273,23 +328,23 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate }: Rai
           {PLACES.map(([view, icon, label]) => {
             const here = route.view === view;
             return (
-              <button
+              <a
                 key={view}
-                type="button"
+                href={nav.href({ view })}
                 className={cx("dv-nav-item", here && "is-current")}
                 aria-current={here ? "page" : undefined}
-                onClick={() => nav.go({ view })}
+                onClick={(e) => followLink(e, () => nav.go({ view }))}
               >
                 <Icon name={icon} size={18} />
                 <span>{label}</span>
                 {view === "trash" && trashCount ? <span className="dv-nav-item__count">{trashCount}</span> : null}
-              </button>
+              </a>
             );
           })}
         </nav>
       </div>
       {transfers.length ? (
-        <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts="Control+J">
+        <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts={ariaKeys(keys.transfers)}>
           <span className="dv-app__tr-top">
             {active.length ? plural(active.length, "transfer") : failed.length ? "Transfers" : "Transfers done"}
             {failed.length ? <Badge tone="marigold">{failed.length} need you</Badge> : null}

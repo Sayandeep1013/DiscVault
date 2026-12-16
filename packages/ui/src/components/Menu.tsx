@@ -243,18 +243,40 @@ export function MenuPopup({ open, anchor, placement = "bottom-start", onClose, r
       closeRef.current("outside");
     };
     const onResize = () => closeRef.current("resize");
+    // Escape closes the menu wherever focus is (a mouse-opened menu may not have it).
+    // Inside a menu the list's own keys run (Escape there closes only that menu, a submenu first).
+    const inMenu = (n: unknown) => n instanceof Element && !!n.closest('[role="menu"]');
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || inMenu(document.activeElement)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeRef.current("escape");
+    };
+    // Focus moving somewhere else (Ctrl+K's palette, a dialog, Tab) closes it too.
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target as Node | null;
+      if (!t || panel.current?.contains(t) || inMenu(t)) return;
+      if (anchor instanceof HTMLElement && anchor.contains(t)) return;
+      closeRef.current("outside");
+    };
     document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("focusin", onFocusIn);
     window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("resize", onResize);
     };
   }, [open, anchor]);
 
   if (!open) return null;
+  // Until it's placed the panel is see-through, not hidden: a hidden panel can't take focus, and
+  // the menu must have it as soon as it opens (arrows and Escape work for mouse-opened menus too).
   const style: CSSProperties = pos
     ? { position: "fixed", top: pos.top, left: pos.left, transformOrigin: pos.origin }
-    : { position: "fixed", top: 0, left: 0, visibility: "hidden" };
+    : { position: "fixed", top: 0, left: 0, opacity: 0, pointerEvents: "none" };
   return (
     <Portal>
       <MenuList
@@ -306,6 +328,7 @@ export function MenuButton({
       setOpen((o) => (o ? false : e.detail === 0 ? "first" : "menu"));
     },
     onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (button.disabled) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setOpen("first");

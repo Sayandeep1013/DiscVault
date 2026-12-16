@@ -41,6 +41,42 @@ try {
   await page.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => {});
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(out, "narrow.png") });
+
+  // A phone (390 x 844, touch, no hover): nothing may sit off-screen or scroll sideways (WCAG 1.4.10).
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const p2 = await phone.newPage();
+  p2.on("pageerror", (e) => errors.push(`phone ${p2.url()}: ${e}`));
+  for (const id of ["drive-top", "drive-session", "recent", "drive-grid"]) {
+    await p2.goto(`${url}?scene=${id}&reduce`);
+    await p2.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => errors.push(`phone ${id}: never ready`));
+    await p2.waitForTimeout(400);
+    const wide = await p2.evaluate(() => {
+      const out = [];
+      const check = (sel) => {
+        for (const el of document.querySelectorAll(sel)) {
+          if (el.scrollWidth > el.clientWidth + 1) out.push(`${sel} is ${el.scrollWidth}px in ${el.clientWidth}px`);
+        }
+      };
+      check(".dv-app__top");
+      check(".dv-filelist__scroller");
+      check(".dv-app__main");
+      for (const el of document.querySelectorAll(".dv-app__top button")) {
+        const r = el.getBoundingClientRect();
+        if (r.right > window.innerWidth + 1 || r.left < -1) out.push(`a top-bar button sits off-screen at x=${Math.round(r.left)}`);
+        if (r.width < 43.5 || r.height < 43.5) out.push(`a top-bar button is ${Math.round(r.width)}x${Math.round(r.height)} on touch`);
+      }
+      return out;
+    });
+    for (const w of wide) errors.push(`phone ${id}: ${w}`);
+    await p2.screenshot({ path: join(out, `phone-${id}.png`) });
+  }
+  // The drawer, open.
+  await p2.goto(`${url}?scene=drive-session&reduce`);
+  await p2.waitForFunction(() => window.__READY === true, null, { timeout: 10_000 }).catch(() => {});
+  await p2.getByRole("button", { name: "Folders and drives" }).tap();
+  await p2.waitForTimeout(400);
+  await p2.screenshot({ path: join(out, "phone-drawer.png") });
+  await phone.close();
 } finally {
   await browser.close();
 }

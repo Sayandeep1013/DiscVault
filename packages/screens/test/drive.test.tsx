@@ -93,15 +93,15 @@ describe("the drive", () => {
     expect(backend.snapshot().files.find((f) => f.id === "vv_b1s1a6")?.trashedAt ?? null).toBeNull();
   });
 
-  it("Delete for good asks first; Empty Trash empties it", async () => {
+  it("Delete forever asks first; Empty Trash empties it", async () => {
     const user = userEvent.setup();
     const { backend } = renderDrive({ route: { view: "trash" } });
     const trash = await findList(/Trash/);
     await user.click(await within(trash).findByText("Old draft.docx"));
     const bar = screen.getByRole("toolbar", { name: "Selection" });
-    await user.click(within(bar).getByRole("button", { name: /Delete for good/ }));
+    await user.click(within(bar).getByRole("button", { name: /Delete forever/ }));
     const ask = await screen.findByRole("alertdialog");
-    await user.click(within(ask).getByRole("button", { name: /Delete for good/ }));
+    await user.click(within(ask).getByRole("button", { name: /Delete forever/ }));
     await waitFor(() => expect(within(trash).queryByText("Old draft.docx")).not.toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: /Empty Trash/ }));
@@ -134,7 +134,7 @@ describe("the drive", () => {
     await user.click(within(grid).getByText("Act 8.mp4"));
     await user.keyboard("{/Control}");
     const bar = screen.getByRole("toolbar", { name: "Selection" });
-    await user.click(within(bar).getByRole("button", { name: /^Move/ }));
+    await user.click(within(bar).getByRole("button", { name: /^Move$/ }));
     const dialog = await screen.findByRole("dialog", { name: "Move 2 files" });
     const go = within(dialog).getByRole("button", { name: /Move here/ });
     expect(go).toHaveAttribute("aria-disabled", "true");
@@ -149,11 +149,11 @@ describe("the drive", () => {
     expect(moved.map((f) => f.folderId)).toEqual(["fo_b1s2", "fo_b1s2"]);
   });
 
-  it("New folder (Ctrl+Shift+N) makes it here and opens nothing else", async () => {
+  it("New folder (Shift+F on the website) makes it here and opens nothing else", async () => {
     const user = userEvent.setup();
     const { backend } = renderDrive({ route: { view: "drive", driveId: V, path: ["The Series"] } });
     await findList("Files in The Series");
-    await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+    await user.keyboard("{Shift>}F{/Shift}");
     const dialog = await screen.findByRole("dialog", { name: "New folder" });
     const name = within(dialog).getByLabelText("Name");
     await user.clear(name);
@@ -184,7 +184,7 @@ describe("upload a folder", () => {
     const backend = new FakeBackend({ now: FIXTURE_NOW });
     renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] }, pickers: noPickers(picked) });
     await findList("Files in The Series");
-    await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
+    await user.keyboard("{Alt>}{Shift>}U{/Shift}{/Alt}");
     const dialog = await screen.findByRole("dialog", { name: "Upload “Book 6”" });
     expect(within(dialog).getAllByText(/6 files/).length).toBeGreaterThan(0);
     // Book 6, Book 1 and two sessions: the top folder counts, the same in the subtitle, the tile and the root row.
@@ -207,7 +207,7 @@ describe("upload a folder", () => {
     const user = userEvent.setup();
     renderDrive({ route: { view: "drive", driveId: "sp_filmnight001", path: [] }, pickers: noPickers(entries("X", 1)) });
     await findList(/^Files in /);
-    await user.keyboard("{Control>}{Shift>}U{/Shift}{/Control}");
+    await user.keyboard("{Alt>}{Shift>}U{/Shift}{/Alt}");
     expect((await screen.findAllByText(/Uploading needs a channel of yours/)).length).toBeGreaterThan(0);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
