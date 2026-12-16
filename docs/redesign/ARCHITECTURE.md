@@ -283,6 +283,19 @@ New, per account:
   - `accounts.json` in the data dir lists the accounts and holds no secrets: user id, name, avatar, credential target, added at, last used.
   - On the first 0.2 start, the legacy token is read and `me` gives its user id. The entry `{ id, target: "DiscVault/session" }` is written to `accounts.json`.
   - Signing out removes that account's credential and folder.
+- **As built (T4, `engine/src/accounts.rs`)**:
+  - The 0.1.x account is adopted **in place**: its files stay in the data folder's root (`library-cache.json`, `transfers\`, `downloads.json`, `deletes.json`), where 0.1.x keeps them, so nothing is moved. Each account added since 0.2 has the same files in `accounts\<userId>\`. One worker per account, each with its own folder, so no file is shared between accounts.
+  - Until the server confirms who the 0.1.x account is (its first `me`), it is listed as `0.1.x`; then its entry takes the real user id. Adoption runs at every launch and is idempotent: a legacy credential that no entry uses is adopted; one that was signed out is gone and isn't.
+  - If the adopted 0.1.x sign-in had ended (the server refused it, so its credential is gone) before it was confirmed, the next sign-in takes its place: its credential `DiscVault/session` and the data folder's root, as 0.1.x did. When that account is listed already, the stand-in entry just goes.
+  - The active account moves off a signed-out one when another is signed in, and a sign-in made while the active account is signed out becomes the active one.
+  - `accounts.json` is written whole (a temporary file renamed over it); the list before each save is kept as `accounts.json.bak`. A list that can't be read (another program holds it, after five tries) is never saved over: that run uses the backup, and nothing is saved. A damaged list is kept as `accounts.json.broken-<time>` and the list starts again from the backup. In both cases nothing is swept that run, and the sweep only ever removes a folder under `accounts\` that no entry owns and whose account's credential is gone too.
+  - Only "Windows has no such credential" (`ERROR_NOT_FOUND`) counts as signed out. Any other failed read of Credential Manager is "can't tell": nothing is replaced, swept or switched away from on it, and a worker that can't read its sign-in keeps its unfinished uploads and delete list.
+  - A list restored from its backup (or started afresh) gets back every account added since: each `DiscVault/account/<id>` credential (`CredEnumerateW`) that no entry uses brings its entry back, with its usual folder.
+  - Files are written whole: a temporary file, flushed to disk (`sync_all`), then renamed over the old one, tried five times 100 ms apart while another program has the old one open.
+  - A profile without a data folder of its own keeps its 0.1.x sign-in's files in `profiles\p\`, never in the real account's root. An empty or blank `DISCVAULT_DATA_DIR` counts as unset.
+  - With `DISCVAULT_PROFILE=p`, the credentials are `DiscVault/session/p` and `DiscVault/p/account/<id>`. `accounts.json` and `accounts\` sit in `profiles\p\` of the shared data folder, or straight in the data folder when `DISCVAULT_DATA_DIR` gives the profile its own (the Tauri preview's `next`: `%APPDATA%\DiscVault\profiles\next\accounts.json`, its existing `DiscVault/session/next` sign-in adopted in place).
+  - Credential Manager is behind the `CredentialStore` trait (`platform.rs`); tests use `MemoryCredentials`.
+  - `migratedFrom: "0.1.x"` is written to `accounts.json`, not `settings.json`.
 
 ### 3.5 Drag and drop from Explorer, pickers
 
@@ -506,6 +519,8 @@ For screen work, the light route is the gallery or desktop UI in a browser with 
 - Search runs on the cached catalogues: a lower-cased name/path index rebuilt when a catalogue changes. It's instant and works offline. The server's search API (F5) is used for drives too large to cache, later.
 
 **"Open as…"** (PLAN.md, testing sharing): the UI sets the scope to `{ account: other }` for one drive view. The engine needs nothing more, because every call already names its account.
+
+**As built (T4):** `accounts::Engine` takes `AccountAsk::OpenAs { account, drive }` or `OpenLink { url }` with `discvault://open?account=<id or name>&drive=<id>` and answers `AccountsEvent::OpenDrive` without switching accounts. `accounts::link_from_args` reads such a link from argv, or `--open-as <account> --drive <drive>`; the shell registers the scheme later (T5.2). The live two-account check is `e2e <file> <folder> --accounts` (sign in rein1013 and saiyaan1013 when asked): one uploads to a shared drive, the other opens it from a link, downloads while the window switches away, and checks the bytes; then one signs out and the other must still work.
 
 **Web.** `capabilities.multiAccount = false`: one cookie session. The switcher shows the one account and a pointer to the desktop app.
 

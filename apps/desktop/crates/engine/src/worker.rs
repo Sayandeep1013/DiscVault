@@ -64,6 +64,11 @@ const UPDATE_STALL_LIMIT: Duration = Duration::from_secs(90);
 /// asks for a repaint). Tests and the headless drivers pass `Arc::new(|| {})`.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// Where a worker's events go: the window's channel, or (one worker per
+/// account) the accounts engine, which tags each with its account. False: no
+/// one is listening any more.
+pub(crate) type Sink = Box<dyn Fn(Event) -> bool + Send + Sync>;
+
 /// What the window asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cmd {
@@ -88,6 +93,9 @@ pub enum Cmd {
         dest: PathBuf,
     },
     Delete(String),
+    /// Read the account, its servers and library again (another account
+    /// may have added files to a shared server).
+    Refresh,
     Pause(String),
     Resume(String),
     Cancel(String),
@@ -263,6 +271,8 @@ struct State {
     /// what they posted for cancelled uploads is removed.
     retiring: Vec<WebhookUrl>,
     has_bot_vault: bool,
+    /// The account's picture, as the server last said.
+    avatar: Option<String>,
     library: Vec<LibraryFile>,
     gate: Option<Gate>,
     /// The browser wait under way, to cancel it.
@@ -283,9 +293,9 @@ struct State {
     epoch: u64,
 }
 
-struct Hands {
+pub(crate) struct Hands {
     wake: Waker,
-    out: Mutex<mpsc::Sender<Event>>,
+    out: Sink,
     dir: PathBuf,
     api: Arc<ApiClient>,
     state: Mutex<State>,
@@ -298,8 +308,9 @@ struct Hands {
     halt_deletes: AtomicBool,
     /// Discord's API base, for tests; `None`: discord.com.
     discord_api: Option<String>,
-    /// The saved sign-in is this app's (Windows Credential Manager); off in tests.
-    keyring: bool,
+    /// Where this account's sign-in is saved (Credential Manager); `None` in
+    /// tests, which never touch it.
+    slot: Option<platform::SessionSlot>,
 }
 
 /// A new version on disk and the installer's handle to it.
@@ -315,23 +326,51 @@ impl Hands {
         if let Some(server) = test_hooks::server() {
             let api = ApiClient::with_base(&server, Duration::from_secs(10));
             return Self {
-                keyring: true,
+                slot: Some(Self::legacy_slot()),
                 ..Self::with(wake, out, dir, pieces_at_once, api, test_hooks::discord_api())
             };
         }
         Self {
-            keyring: true,
+            slot: Some(Self::legacy_slot()),
             ..Self::with(wake, out, dir, pieces_at_once, ApiClient::new(), None)
         }
     }
 
-    /// The sign-in saved in Credential Manager (or, in a CI build, the test one).
-    fn saved_session() -> Option<String> {
+    /// The 0.1.x sign-in's slot (or, in a CI build with
+    /// `DISCVAULT_TEST_SESSION`, a made-up one kept in memory).
+    fn legacy_slot() -> platform::SessionSlot {
         #[cfg(feature = "test-hooks")]
         if let Some(token) = test_hooks::session() {
-            return Some(token);
+            use platform::CredentialStore;
+            let memory = platform::MemoryCredentials::default();
+            let _ = memory.write("test", &token);
+            return platform::SessionSlot::new(Arc::new(memory), "test");
         }
-        platform::read_session()
+        platform::SessionSlot::legacy()
+    }
+
+    /// One account's worker in the accounts engine: its own files in `dir`,
+    /// its own saved sign-in, and the shared DiscVault client (every request
+    /// carries this account's session, so nothing mixes).
+    pub(crate) fn for_account(
+        out: Sink,
+        dir: PathBuf,
+        pieces_at_once: u8,
+        api: Arc<ApiClient>,
+        slot: Option<platform::SessionSlot>,
+        discord_api: Option<String>,
+    ) -> Self {
+        Self {
+            slot,
+            ..Self::build(Arc::new(|| {}), out, dir, pieces_at_once, api, discord_api)
+        }
+    }
+
+    /// Who is signed in, once the server said: user id, name and picture.
+    pub(crate) fn who(&self) -> Option<(String, String, Option<String>)> {
+        let st = self.state();
+        let id = st.user_id.clone()?;
+        Some((id, st.username.clone(), st.avatar.clone()))
     }
 
     /// `discord_api`: another Discord API base (tests); the saved sign-in
@@ -344,11 +383,24 @@ impl Hands {
         api: ApiClient,
         discord_api: Option<String>,
     ) -> Self {
+        let out = Mutex::new(out);
+        let sink: Sink = Box::new(move |e| out.lock().map(|out| out.send(e).is_ok()).unwrap_or(false));
+        Self::build(wake, sink, dir, pieces_at_once, Arc::new(api), discord_api)
+    }
+
+    fn build(
+        wake: Waker,
+        out: Sink,
+        dir: PathBuf,
+        pieces_at_once: u8,
+        api: Arc<ApiClient>,
+        discord_api: Option<String>,
+    ) -> Self {
         Self {
             wake,
-            out: Mutex::new(out),
+            out,
             dir,
-            api: Arc::new(api),
+            api,
             state: Mutex::new(State {
                 pieces_at_once: pieces_at_once.clamp(1, 3),
                 ..Default::default()
@@ -358,7 +410,7 @@ impl Hands {
             updating: AtomicBool::new(false),
             halt_deletes: AtomicBool::new(false),
             discord_api,
-            keyring: false,
+            slot: None,
         }
     }
 
@@ -367,8 +419,7 @@ impl Hands {
     }
 
     fn send(&self, e: Event) {
-        let sent = self.out.lock().map(|out| out.send(e).is_ok()).unwrap_or(false);
-        if sent {
+        if (self.out)(e) {
             (self.wake)();
         }
     }
@@ -472,7 +523,7 @@ impl Hands {
         servers_unknown(&st)
     }
 
-    async fn handle(self: Arc<Self>, cmd: Cmd) {
+    pub(crate) async fn handle(self: Arc<Self>, cmd: Cmd) {
         match cmd {
             Cmd::Start => self.start().await,
             Cmd::SignIn => self.sign_in().await,
@@ -511,6 +562,7 @@ impl Hands {
                 self.download(id).await;
             }
             Cmd::Delete(id) => self.delete(id).await,
+            Cmd::Refresh => self.refresh().await,
             Cmd::Pause(row) => {
                 if let Some(c) = self.state().running.get(&row) {
                     c.pause.store(true, Ordering::SeqCst);
@@ -544,7 +596,17 @@ impl Hands {
 
     async fn start(self: &Arc<Self>) {
         let jobs = upload::saved_jobs(&store::transfers_dir(&self.dir)).await;
-        let Some(token) = Self::saved_session() else {
+        let saved = self.slot.as_ref().map(platform::SessionSlot::lookup);
+        if let Some(Err(e)) = &saved {
+            // Credential Manager couldn't say: that's not a sign-out, so this
+            // account's unfinished uploads and delete list stay for next time
+            tracing::warn!("couldn't read the saved sign-in: {e}");
+            self.gate(Gate::Welcome(Step::Failed(format!(
+                "{e}. Your files are safe: restart DiscVault to try again."
+            ))));
+            return;
+        }
+        let Some(token) = saved.and_then(Result::ok).flatten() else {
             // unfinished uploads belong to whoever signed out; never post them elsewhere
             for job in jobs {
                 upload::forget_job(&store::transfers_dir(&self.dir), &job.file_id).await;
@@ -683,7 +745,7 @@ impl Hands {
         self.state().flow = None;
         match result {
             Ok(session) => {
-                if let Err(e) = platform::save_session(session.secret()) {
+                if let Some(Err(e)) = self.slot.as_ref().map(|slot| slot.save(session.secret())) {
                     self.problem(format!(
                         "Signed in, but Windows couldn't keep the sign-in ({e}). You'll sign in again next time."
                     ));
@@ -828,6 +890,7 @@ impl Hands {
             };
             st.user_id = Some(me.user_id.clone());
             st.username = me.username.clone();
+            st.avatar = me.avatar_url.clone();
             st.has_bot_vault = vault.has_bot_vault;
             if hook_ids(&st.vaults) != hook_ids(&vaults)
                 || st.vault.as_ref().map(|v| &v.webhook_id) != vault.vault.as_ref().map(|v| &v.webhook_id)
@@ -992,8 +1055,8 @@ impl Hands {
                 st.downloads.keys().cloned().collect::<Vec<_>>(),
             )
         };
-        if self.keyring {
-            platform::forget_session();
+        if let Some(slot) = &self.slot {
+            slot.forget();
         }
         store::forget_cache(&self.dir);
         {
@@ -2231,7 +2294,7 @@ impl Speed {
 
 /// Opens a link in the default browser, or with `DISCVAULT_BROWSER` when set
 /// (a program given the link as its argument, like `$BROWSER` elsewhere).
-fn open_in_browser(url: &str) {
+pub(crate) fn open_in_browser(url: &str) {
     let opened = match std::env::var("DISCVAULT_BROWSER") {
         Ok(program) if !program.trim().is_empty() => open::with_detached(url, program.trim()),
         _ => open::that_detached(url),
@@ -2519,7 +2582,7 @@ pub fn invite_rows(invites: &[Invite]) -> Vec<InviteRow> {
 /// CI only: the e2e-ui job runs the Tauri shell against a fake DiscVault
 /// server and a fake Discord, with a made-up sign-in. Never built into a release.
 #[cfg(feature = "test-hooks")]
-mod test_hooks {
+pub(crate) mod test_hooks {
     fn var(name: &str) -> Option<String> {
         std::env::var(name)
             .ok()

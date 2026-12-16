@@ -311,6 +311,9 @@ pub fn clean_folder(input: &str) -> Result<String, String> {
 pub struct Me {
     pub user_id: String,
     pub username: String,
+    /// The account's picture, for the account switcher (older servers: none).
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Deserialize)]
