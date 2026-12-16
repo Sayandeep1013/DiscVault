@@ -10,6 +10,8 @@ What was merged or released for the redesign (`PLAN.md`), how each was checked, 
 | 16 Dec | **G1** The owner picked Pieces + Drive habits | — | — | — |
 | 16 Dec | **#40** T1.1-T1.2: new crate `crates/engine` (worker, store, platform and data types; no egui). The worker repaints through a `Waker` callback. No user-facing change, so no release | `59856ce` | Desktop 49748851348, 49748844869 (193 tests, the same as before) | Live driver from this PR's build: ALL ok (30 MB upload in 15 s, download with the same SHA-256 `faf806bf…`, delete, cancel with cleanup, sign-out) |
 
+| 16 Dec | **#41-#45** Drive on the server (stacked, squashed as one): F1 folders, F3 Trash with the 30-day purge, F4 Starred and Recent, F5 search (pg_trgm with an ILIKE fallback), F2 folder upload announcement. One independent review found 2 should-fix issues (a restore racing Empty Trash; an empty body emptying all of Trash) and 5 nits, all fixed with tests | `7342ff6` | CI 49754686302 (Postgres: drive 23, db 13, upload-batch 6 and search tests) | All passed: `evidence/2026-12-16-live-F1-F5.md` (existing files unchanged; folders, rename, search, stars, recent, same SHA-256, permissions, trash, restore, empty Trash removing the pieces from Discord) |
+
 Exe size is 14.85 MB against the 15 MB budget: only 0.15 MB of headroom until the Tauri app replaces the egui exe (T2). Don't add to the egui app meanwhile.
 
 Render's free hours on 16 Dec: 354.1 of 750 used, shared with ReelSharing-backend. Check again around 24 Dec that the month stays under 750.
