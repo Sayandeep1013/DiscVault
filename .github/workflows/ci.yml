@@ -68,6 +68,29 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
 
+  # The drive data layer (packages/drive): DriveBackend, WebBackend, FakeBackend, contract tests.
+  drive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies (packages/drive only)
+        run: pnpm install --no-frozen-lockfile --filter @discvault/drive
+
+      - name: Typecheck
+        run: pnpm --filter @discvault/drive typecheck
+
+      - name: Test (contract tests on FakeBackend and WebBackend)
+        run: pnpm --filter @discvault/drive test
+
   # The design system (packages/ui): typecheck, tests, library build, the gallery as one HTML file,
   # headless screenshots of it, and the brand files. Artifacts: ui-gallery, ui-gallery-screens, ui-brand.
   ui:

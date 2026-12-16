@@ -84,6 +84,14 @@ export interface DriveFolder {
   canEdit: boolean;
   trashedAt?: string | null;
   trashedWith?: string | null;
+  /** Totals of the live files inside, at every depth. Filled in by folders() and by list() for a folder or Starred. */
+  stats?: FolderStats;
+}
+
+export interface FolderStats {
+  files: number;
+  bytes: number;
+  pieces: number;
 }
 
 export type DriveItem = DriveFile | DriveFolder;
