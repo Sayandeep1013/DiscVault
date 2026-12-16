@@ -13,8 +13,9 @@ export interface Pickers {
   folder(): Promise<UploadEntry[] | null>;
   /**
    * Paths dropped from Explorer (backend.onNativeDrop), walked into entries: a folder brings its
-   * tree ("The Series/Book 1/Act 1.mp4") and its empty folders. The desktop app passes it; without
-   * it every path is taken as one file.
+   * tree ("The Series/Book 1/Act 1.mp4") and its empty folders, every file its size. Required
+   * with a backend that has onNativeDrop: without it a drop is refused (a path alone can't say
+   * whether it's a folder, or how big it is).
    */
   fromPaths?(paths: string[]): Promise<DroppedTree>;
 }
@@ -29,15 +30,20 @@ export interface DroppedTree {
 /** "D:\\Videos\\Act 1.mp4" → "Act 1.mp4". */
 export const baseName = (path: string): string => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
 
-/** Dropped paths as entries: through the host's walk when it has one, else one file each. */
+/** Why a native drop can't be read: the host passed no Pickers.fromPaths. */
+export const NO_PATH_WALK = "This app can't read dropped files yet. Use Upload files or Upload a folder instead.";
+
+/** Dropped paths as entries, through the host's walk. Refuses without one (never 0-byte guesses). */
 export async function entriesFromPaths(paths: readonly string[], pickers: Pickers): Promise<DroppedTree> {
-  if (pickers.fromPaths) return pickers.fromPaths([...paths]);
-  return {
-    entries: paths.map((p) => ({ path: baseName(p), size: 0, source: { kind: "path", path: p } })),
-    folders: [],
-    hasFolders: false,
-  };
+  if (!pickers.fromPaths) throw new Error(NO_PATH_WALK);
+  return pickers.fromPaths([...paths]);
 }
+
+/**
+ * How many folder views take Explorer drops right now, per backend: with none on screen (Starred,
+ * Settings…), DriveApp says where to drop instead.
+ */
+export const nativeDropTargets = new WeakMap<object, number>();
 
 function pick(dir: boolean): Promise<UploadEntry[] | null> {
   return new Promise((resolve) => {

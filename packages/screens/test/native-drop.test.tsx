@@ -1,14 +1,19 @@
 import { type DriveBackend, FakeBackend, FIXTURE_NOW, type NativeDrop } from "@discvault/drive";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
+import { DriveApp, useMemoryNav } from "../src";
 import { baseName, entriesFromPaths, type Pickers, type UploadEntry } from "../src/lib/pick";
 import { findList, noPickers, renderDrive, V } from "./helpers";
 
 /** A FakeBackend that hears Explorer drops the way TauriBackend does. */
 class DesktopFake extends FakeBackend {
   private handlers = new Set<(e: NativeDrop) => void>();
+  /** Every onNativeDrop() call, to catch resubscribing on each render. */
+  subscribed = 0;
   onNativeDrop(handler: (e: NativeDrop) => void): () => void {
+    this.subscribed++;
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);
   }
@@ -42,7 +47,7 @@ describe("drops from Explorer (desktop: backend.onNativeDrop)", () => {
     const backend = new DesktopFake({ now: FIXTURE_NOW });
     const { container } = renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] }, pickers: desktopPickers });
     await findList("Files in The Series");
-    await waitFor(() => expect(backend.listening).toBe(1));
+    await waitFor(() => expect(backend.listening).toBe(2));
     act(() => backend.drag({ type: "enter", paths: ["D:\\Videos\\Act 9.mp4"] }));
     expect(screen.getByText("Drop to upload into The Series")).toBeInTheDocument();
     expect(container.querySelector(".dv-app__content.is-dropping")).not.toBeNull();
@@ -57,7 +62,7 @@ describe("drops from Explorer (desktop: backend.onNativeDrop)", () => {
     const backend = new DesktopFake({ now: FIXTURE_NOW });
     renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] }, pickers: desktopPickers });
     await findList("Files in The Series");
-    await waitFor(() => expect(backend.listening).toBe(1));
+    await waitFor(() => expect(backend.listening).toBe(2));
     act(() => backend.drag({ type: "enter", paths: ["D:\\Videos\\Book 6"] }));
     act(() => backend.drag({ type: "drop", paths: ["D:\\Videos\\Book 6"] }));
     const dialog = await screen.findByRole("dialog", { name: "Upload “Book 6”" });
@@ -72,7 +77,7 @@ describe("drops from Explorer (desktop: backend.onNativeDrop)", () => {
     const backend = new DesktopFake({ now: FIXTURE_NOW });
     renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] }, pickers: desktopPickers });
     await findList("Files in The Series");
-    await waitFor(() => expect(backend.listening).toBe(1));
+    await waitFor(() => expect(backend.listening).toBe(2));
     act(() => backend.drag({ type: "drop", paths: ["D:\\Videos\\Act 9.mp4", "D:\\Videos\\Act 10.mp4"] }));
     expect((await screen.findAllByText(/Uploading 2 files/)).length).toBeGreaterThan(0);
     const up = backend.snapshot().transfers.filter((t) => t.direction === "up");
@@ -86,9 +91,55 @@ describe("drops from Explorer (desktop: backend.onNativeDrop)", () => {
     expect(readOnly).toBeDefined();
     renderDrive({ backend, route: { view: "drive", driveId: readOnly?.id, path: [] }, pickers: desktopPickers });
     await findList();
-    await waitFor(() => expect(backend.listening).toBe(1));
+    await waitFor(() => expect(backend.listening).toBe(2));
     act(() => backend.drag({ type: "drop", paths: ["D:\\Videos\\Act 9.mp4"] }));
     expect((await screen.findAllByText(/Uploading needs a channel of yours/)).length).toBeGreaterThan(0);
+    expect(backend.snapshot().transfers.filter((t) => t.direction === "up")).toEqual([]);
+  });
+
+  it("without the host's walk of paths, a drop is refused: no 0-byte files, no upload without the confirmation", async () => {
+    const backend = new DesktopFake({ now: FIXTURE_NOW });
+    renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] }, pickers: noPickers() });
+    await findList("Files in The Series");
+    await waitFor(() => expect(backend.listening).toBe(2));
+    act(() => backend.drag({ type: "drop", paths: ["D:\\Videos\\Book 6"] }));
+    expect((await screen.findAllByText(/can't read dropped files yet/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(backend.snapshot().transfers.filter((t) => t.direction === "up")).toEqual([]);
+  });
+
+  it("subscribes once, however often the host renders with new pickers", async () => {
+    const backend = new DesktopFake({ now: FIXTURE_NOW });
+    function Host() {
+      const [, setN] = useState(0);
+      const nav = useMemoryNav({ view: "drive", driveId: V, path: ["The Series"] });
+      return (
+        <>
+          <button type="button" onClick={() => setN((n) => n + 1)}>
+            again
+          </button>
+          <DriveApp backend={backend} nav={nav} storage={null} theme="light" pickers={{ ...desktopPickers }} now={() => FIXTURE_NOW} />
+        </>
+      );
+    }
+    render(<Host />);
+    await findList("Files in The Series");
+    await waitFor(() => expect(backend.listening).toBe(2));
+    const before = backend.subscribed;
+    const user = userEvent.setup();
+    for (let i = 0; i < 3; i++) await user.click(screen.getByRole("button", { name: "again" }));
+    expect(backend.subscribed).toBe(before);
+    // and the walk used is the latest one
+    act(() => backend.drag({ type: "drop", paths: ["D:\\Videos\\Book 6"] }));
+    expect(await screen.findByRole("dialog", { name: "Upload “Book 6”" })).toBeInTheDocument();
+  });
+
+  it("a drop where no folder is open says where to drop", async () => {
+    const backend = new DesktopFake({ now: FIXTURE_NOW });
+    renderDrive({ backend, route: { view: "starred" }, pickers: desktopPickers });
+    await waitFor(() => expect(backend.listening).toBe(1));
+    act(() => backend.drag({ type: "drop", paths: ["D:\\Videos\\Act 9.mp4"] }));
+    expect((await screen.findAllByText(/open a drive or a folder, then drop/)).length).toBeGreaterThan(0);
     expect(backend.snapshot().transfers.filter((t) => t.direction === "up")).toEqual([]);
   });
 
@@ -101,10 +152,10 @@ describe("drops from Explorer (desktop: backend.onNativeDrop)", () => {
 });
 
 describe("entriesFromPaths", () => {
-  it("without the host's walk, each path is one file named by its last part", async () => {
-    const t = await entriesFromPaths(["D:\\Videos\\Act 1.mp4", "C:/x/y/notes.txt", "D:\\Videos\\Book 6\\"], noPickers());
-    expect(t.entries.map((e) => e.path)).toEqual(["Act 1.mp4", "notes.txt", "Book 6"]);
-    expect(t.entries[0]?.source).toEqual({ kind: "path", path: "D:\\Videos\\Act 1.mp4" });
-    expect(t.hasFolders).toBe(false);
+  it("refuses without the host's walk, and uses it when there is one", async () => {
+    await expect(entriesFromPaths(["D:\\Videos\\Act 1.mp4"], noPickers())).rejects.toThrow(/can't read dropped files/);
+    const t = await entriesFromPaths(["D:\\Videos\\Act 1.mp4", "C:/x/y/notes.txt"], desktopPickers);
+    expect(t.entries.map((e) => e.path)).toEqual(["Act 1.mp4", "notes.txt"]);
+    expect(baseName("D:\\Videos\\Book 6\\")).toBe("Book 6");
   });
 });

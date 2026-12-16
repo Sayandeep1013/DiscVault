@@ -8,7 +8,7 @@ import { useKeys } from "../app/keys";
 import type { Loc } from "../app/location";
 import type { Route } from "../app/routes";
 import { totals, uploadRow } from "../lib/items";
-import { type DroppedTree, entriesFromDrop, entriesFromPaths } from "../lib/pick";
+import { type DroppedTree, entriesFromDrop, entriesFromPaths, NO_PATH_WALK, nativeDropTargets } from "../lib/pick";
 import { ItemsView, ViewControls } from "../parts/ItemsView";
 
 export { ViewControls };
@@ -116,7 +116,8 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
     try {
       tree = await read();
     } catch (err) {
-      toast.show({ icon: "warn", tone: "warn", message: `Couldn't read what was dropped. ${err instanceof Error ? err.message : String(err)}` });
+      const why = err instanceof Error ? err.message : String(err);
+      toast.show({ icon: "warn", tone: "warn", message: why === NO_PATH_WALK ? why : `Couldn't read what was dropped. ${why}` });
       return;
     }
     const { entries, folders, hasFolders } = tree;
@@ -131,18 +132,26 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
   };
 
   // The desktop app: Explorer drags arrive from the backend as paths, not as page events.
+  // The latest handler and pickers in refs: one subscription for the life of the view.
   const nativeDrop = useRef(dropped);
   nativeDrop.current = dropped;
-  const { backend, pickers } = ctx;
+  const pickersRef = useRef(ctx.pickers);
+  pickersRef.current = ctx.pickers;
+  const { backend } = ctx;
   useEffect(() => {
     if (!backend.onNativeDrop) return;
-    return backend.onNativeDrop((e) => {
+    nativeDropTargets.set(backend, (nativeDropTargets.get(backend) ?? 0) + 1);
+    const off = backend.onNativeDrop((e) => {
       if (e.type === "enter" || e.type === "over") setDropping(true);
       else if (e.type === "leave") setDropping(false);
-      else if (e.paths.length) void nativeDrop.current(() => entriesFromPaths(e.paths, pickers));
+      else if (e.paths.length) void nativeDrop.current(() => entriesFromPaths(e.paths, pickersRef.current));
       else setDropping(false);
     });
-  }, [backend, pickers]);
+    return () => {
+      off();
+      nativeDropTargets.set(backend, Math.max(0, (nativeDropTargets.get(backend) ?? 1) - 1));
+    };
+  }, [backend]);
 
   const failed = !!listing.error && !listing.data;
   const empty = failed ? (
