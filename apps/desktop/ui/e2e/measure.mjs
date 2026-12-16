@@ -129,6 +129,16 @@ const pid = child.pid;
 const results = { exe, startedAt: new Date().toISOString(), states: [] };
 try {
   await sleep(30_000); // start, first paint, the library read, WebView2's first-run work
+  // On a slow VM the page can start late; wait for the start-up reads to end
+  // (10 s without a request, at most 60 s more) so "open" measures idle.
+  for (let quietSince = Date.now(), seen = server.stats().requests, until = Date.now() + 60_000; Date.now() < until; ) {
+    await sleep(500);
+    const now = server.stats().requests;
+    if (now !== seen) {
+      seen = now;
+      quietSince = Date.now();
+    } else if (seen > 0 && Date.now() - quietSince >= 10_000) break;
+  }
   const requests = server.stats().requests;
   // Only the page's start command makes the engine call the server, so no
   // requests by now means the page never ran: the numbers would be of a blank
@@ -166,8 +176,9 @@ writeFileSync(out, JSON.stringify(results, null, 2));
 console.log(`wrote ${out}`);
 console.log("events.log:\n" + results.eventsLog.join("\n"));
 console.log("exe CPU %:", JSON.stringify(results.exeCpuPercent));
-// one clock tick (15.6 ms) over 30 s is 0.05 %
-const busy = Object.entries(results.exeCpuPercent).filter(([, pct]) => pct > 0.1);
+// CPU times move in clock ticks (15.6 ms; over 30 s one tick is 0.052 %):
+// up to two ticks counts as nothing (the owner saw 2.2 %, ~40 ticks)
+const busy = Object.entries(results.exeCpuPercent).filter(([, pct]) => pct > 0.11);
 if (busy.length > 0) {
   console.error(`DiscVaultNext.exe used CPU while idle: ${busy.map(([s, p]) => `${s} ${p} %`).join(", ")}`);
   process.exitCode = 1;
