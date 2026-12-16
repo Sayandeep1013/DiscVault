@@ -16,7 +16,8 @@ jobs:
     # A real Postgres for the database tests (production is Neon, Postgres 16/17)
     services:
       postgres:
-        image: postgres:16
+        # The official image through ECR Public: Docker Hub rate-limits shared runners (429 on 17 Dec).
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
