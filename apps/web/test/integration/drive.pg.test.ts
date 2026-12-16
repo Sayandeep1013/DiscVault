@@ -609,6 +609,8 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       expect(ids((await json(await recents.GET(req("/api/v2/recents", "bob")))).body.files)).toEqual(["b1"]);
       await restoreRoute.POST(req("/", "alice", { method: "POST", body: { files: ["a2"] } }));
       expect((await recents.GET(req("/api/v2/recents?limit=0", "bob"))).status).toBe(400);
+      expect((await recents.GET(req("/api/v2/recents?limit=201", "bob"))).status).toBe(400); // not cut to 200 silently
+      expect((await recents.GET(req("/api/v2/recents?limit=200", "bob"))).status).toBe(200);
     });
 
     it("keeps the last 200 per user", async () => {
