@@ -295,7 +295,7 @@ describe("downloadTree never touches what's already there", () => {
     const r = await downloadTree(disk, withRoot(plan, root), { openFile: quick(b) });
     expect(r.done).toHaveLength(8);
     expect(new TextDecoder().decode(theirs.data)).toBe("mine");
-    expect(disk.paths().filter((p) => p.startsWith("Session 1/"))).toEqual(["Session 1/Act 1.mp4"]);
+    expect(disk.paths().filter((p) => p.startsWith("Session 1/"))).toEqual(["Session 1/", "Session 1/Act 1.mp4"]);
     expect(disk.paths().filter((p) => p.startsWith("Session 1 (2)/") && p.endsWith(".mp4"))).toHaveLength(8);
   });
 
@@ -575,7 +575,7 @@ describe("Download a folder on the website", () => {
     await user.click(within(dlg).getByRole("button", { name: "Try again" }));
     expect(await within(dlg).findByText(/All 1 file saved in “Session 1 \(2\)”/, {}, { timeout: 5000 })).toBeInTheDocument();
     expect(disk.paths().filter((p) => p.startsWith("Session 1 (2)/") && p.endsWith(".mp4"))).toHaveLength(8);
-    expect(disk.paths().filter((p) => p.startsWith("Session 1/"))).toEqual(["Session 1/Act 1.mp4"]);
+    expect(disk.paths().filter((p) => p.startsWith("Session 1/"))).toEqual(["Session 1/", "Session 1/Act 1.mp4"]);
     expect(disk.paths().some((p) => p.startsWith("Session 1 (3)"))).toBe(false);
   });
 
