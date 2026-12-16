@@ -107,7 +107,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
           icon="download"
           className="dv-panel__wide"
           disabled={folders && !backend.capabilities.folderDownload}
-          disabledReason={folders && !backend.capabilities.folderDownload ? "Folders download in the desktop app" : undefined}
+          disabledReason={folders && !backend.capabilities.folderDownload ? "Here, folders download one at a time. The desktop app takes several at once." : undefined}
           onClick={() => void actions.download(selection)}
         >
           Download {selection.length} items
@@ -168,7 +168,6 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
   const kind = isFolder ? "folder" : kindOf(item.name);
   const pieces = isFolder ? (item.stats?.pieces ?? 0) : item.pieces;
   const where = d ? [d.name, ...(isFolder ? item.path.split("/").slice(0, -1) : item.folderPath.split("/"))].filter(Boolean).join(" / ") : "";
-  const folderDl = isFolder && !backend.capabilities.folderDownload;
   return (
     <aside className="dv-panel" aria-label="Details">
       {head(item.name)}
@@ -192,8 +191,6 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
             variant="primary"
             icon="download"
             className="dv-panel__grow"
-            disabled={folderDl}
-            disabledReason={folderDl ? "Folders download in the desktop app. Open it and select its files to download them here." : undefined}
             onClick={() => void actions.download([item])}
           >
             Download

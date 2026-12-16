@@ -51,6 +51,7 @@ export function whereOf(it: DriveItem, drives: readonly Drive[] | undefined): st
 }
 
 const NOT_YOURS = "Only the uploader or the drive's owner can change this";
+const ONE_FOLDER = "Here, folders download one at a time. The desktop app takes several at once.";
 const MIXED_DRIVES = "These are in different drives. Move things from one drive at a time.";
 
 /** Why Move is off for these items, or undefined when it's on. */
@@ -168,7 +169,7 @@ export function ItemsView(p: ItemsViewProps) {
     }
     const starred = its.every((i) => i.starred);
     const hasFolder = its.some((i) => i.kind === "folder");
-    const folderDl = hasFolder && !ctx.backend.capabilities.folderDownload;
+    const folderDl = hasFolder && its.length > 1 && !ctx.backend.capabilities.folderDownload;
     return [
       ...(one?.kind === "folder" ? [{ id: "open", label: "Open", icon: "folderOpen" as const, keys: "Enter" }] : []),
       {
@@ -176,7 +177,7 @@ export function ItemsView(p: ItemsViewProps) {
         label: its.length > 1 ? `Download ${its.length} items` : "Download",
         icon: "download",
         disabled: folderDl,
-        why: folderDl ? "Folders download in the desktop app" : undefined,
+        why: folderDl ? ONE_FOLDER : undefined,
       },
       ...(one && p.mode === "flat"
         ? [{ id: "reveal", label: "Show in folder", icon: "folder" as const }]
@@ -245,8 +246,8 @@ export function ItemsView(p: ItemsViewProps) {
             label: "Download",
             icon: "download",
             onClick: () => run("download", sel),
-            disabled: files.length < sel.length && !ctx.backend.capabilities.folderDownload,
-            disabledReason: files.length < sel.length && !ctx.backend.capabilities.folderDownload ? "Folders download in the desktop app" : undefined,
+            disabled: files.length < sel.length && sel.length > 1 && !ctx.backend.capabilities.folderDownload,
+            disabledReason: files.length < sel.length && sel.length > 1 && !ctx.backend.capabilities.folderDownload ? ONE_FOLDER : undefined,
           },
           { id: "star", label: allStarred ? "Remove from Starred" : "Star", icon: allStarred ? "starFill" : "star", onClick: () => run("star", sel) },
           { id: "move", label: "Move", icon: "move", onClick: () => run("move", sel), disabled: !!cantMove(sel), disabledReason: cantMove(sel) },

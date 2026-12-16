@@ -60,6 +60,7 @@ export type DialogState =
   | { kind: "keys" }
   /** Copy didn't work (no clipboard permission): the link in a field to copy by hand. */
   | { kind: "copy"; title: string; url: string }
+  | { kind: "folderDownload"; folder: DriveFolder }
   | {
       kind: "confirm";
       title: string;
