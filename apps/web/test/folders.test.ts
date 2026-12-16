@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { normalizeFolder, normalizeServerName, normalizeTitle } from "@/lib/folders";
+import {
+  lastSegment, normalizeFolder, normalizeFolderName, normalizeServerName, normalizeTitle, parentPath, pathLength, pathPrefixes,
+} from "@/lib/folders";
 import { parseInviteOptions } from "@/lib/server-invites";
 import { safeReturnPath } from "@/lib/return-path";
 
@@ -50,6 +52,41 @@ describe("normalizeFolder", () => {
   it("refuses what isn't text", () => {
     expect(normalizeFolder(5).ok).toBe(false);
     expect(normalizeFolder(["a"]).ok).toBe(false);
+  });
+});
+
+describe("folder names and paths (F1)", () => {
+  it("a folder name is one trimmed segment", () => {
+    expect(normalizeFolderName("  Book 1 ")).toEqual({ ok: true, name: "Book 1" });
+    expect(normalizeFolderName("x".repeat(64))).toEqual({ ok: true, name: "x".repeat(64) });
+  });
+
+  it.each([
+    ["A/B", /"\/"/],
+    ["", /empty/],
+    ["   ", /empty/],
+    ["..", /"\." or "\.\."/],
+    ["x".repeat(65), /at most 64/],
+    ["a\tb", /control/],
+  ])("refuses the name %j", (input, error) => {
+    const r = normalizeFolderName(input);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toMatch(error);
+  });
+
+  it("refuses a name that isn't text", () => {
+    expect(normalizeFolderName(null).ok).toBe(false);
+    expect(normalizeFolderName(3).ok).toBe(false);
+  });
+
+  it("splits paths", () => {
+    expect(parentPath("A/B/C")).toBe("A/B");
+    expect(parentPath("A")).toBe("");
+    expect(lastSegment("A/B/C")).toBe("C");
+    expect(lastSegment("A")).toBe("A");
+    expect(pathPrefixes("The Series/Book 1/Session 1")).toEqual(["The Series", "The Series/Book 1", "The Series/Book 1/Session 1"]);
+    expect(pathPrefixes("")).toEqual([]);
+    expect(pathLength("😀/日本")).toBe(4);
   });
 });
 

@@ -30,6 +30,7 @@ export async function GET(req: NextRequest) {
         addedAt: f.createdAt,
         serverId: f.serverId ?? null,
         folder: f.folder ?? "",
+        folderId: f.folderId ?? null,
         uploader: f.ownerId ? { id: f.ownerId, name: f.uploaderName ?? "Unknown" } : null,
         webhookId: f.webhookId ?? null,
         canEdit,

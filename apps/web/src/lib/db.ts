@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import type { Manifest } from "@discvault/core";
 import { decryptToken } from "./crypto";
+import { pathPrefixes } from "./folders";
 import { hashToken } from "./token-hash";
 import type { DiscVaultConfig } from "./config";
 
@@ -29,6 +30,12 @@ export interface FileEntry extends Manifest {
   _uploader?: { id: string; name: string } | null;
   /** May rename and move it: the uploader, or the owner of the file's server */
   _canEdit?: boolean;
+}
+
+/** Anything that runs a query: the pool, or one connection inside a transaction. */
+export interface Queryable {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  query(text: string, params?: unknown[]): Promise<{ rows: any[] }>;
 }
 
 // ── Connection pool ────────────────────────────────────────────────────────────
@@ -212,6 +219,34 @@ async function db(): Promise<Pool> {
       CREATE INDEX IF NOT EXISTS space_invites_space_idx ON space_invites (space_id);
       ALTER TABLE files ADD COLUMN IF NOT EXISTS folder TEXT NOT NULL DEFAULT '';
     `));
+    // The drive (docs/redesign/PLAN.md, R-D6 and R-D7): folders as rows, and
+    // Trash. A folder's full path is kept on its row, and every live file's
+    // files.folder names a live folder path (written in the same transaction),
+    // so old clients that only know files.folder keep working. Live paths are
+    // unique per server, ignoring case. trashed_with is the folder whose
+    // deletion sent the row to Trash (null: trashed on its own).
+    await withRetry(() => pool().query(`
+      CREATE TABLE IF NOT EXISTS folders (
+        id            TEXT PRIMARY KEY,
+        space_id      TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        parent_id     TEXT,
+        name          TEXT NOT NULL,
+        path          TEXT NOT NULL,
+        created_by    TEXT,
+        created_at    TEXT NOT NULL,
+        trashed_at    TEXT,
+        trashed_by    TEXT,
+        trashed_with  TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS folders_live_path_idx ON folders (space_id, (lower(path))) WHERE trashed_at IS NULL;
+      CREATE INDEX IF NOT EXISTS folders_parent_idx ON folders (space_id, parent_id);
+      CREATE INDEX IF NOT EXISTS folders_trashed_with_idx ON folders (trashed_with) WHERE trashed_with IS NOT NULL;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS trashed_at TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS trashed_by TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS trashed_with TEXT;
+      CREATE INDEX IF NOT EXISTS files_trashed_idx ON files (trashed_at) WHERE trashed_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS files_trashed_with_idx ON files (trashed_with) WHERE trashed_with IS NOT NULL;
+    `));
     // Backfill: a server for every guild that has a vault, owned by the user who
     // connected first, and an active member row for everyone with a vault there.
     // Idempotent; existing rows (a removed member, a renamed server) are kept.
@@ -245,6 +280,165 @@ async function runBackfill(): Promise<void> {
   } catch (err) {
     console.error("[db] servers backfill failed (tried again later):", err);
   }
+  // Folder rows need the servers; a failure here is logged and tried again on
+  // the next start (files keep their paths, so nothing is lost meanwhile).
+  if (_backfilled && !_foldersBackfilled) {
+    try {
+      await backfillFolders(pool());
+      _foldersBackfilled = true;
+    } catch (err) {
+      console.error("[db] folders backfill failed:", err);
+    }
+  }
+}
+let _foldersBackfilled = false;
+
+/**
+ * One folder row for every folder path a live file names (each prefix too),
+ * per server, then each row's parent. Case is ignored, as for live paths. Safe
+ * to run again: paths that have a live folder are skipped. It also repairs a
+ * path written without its row (a file saved before its server existed).
+ */
+export async function backfillFolders(p: Queryable, now = new Date().toISOString()): Promise<void> {
+  await p.query(
+    `WITH RECURSIVE prefixes AS (
+       SELECT DISTINCT s.id AS space_id, f.folder AS path
+       FROM files f JOIN spaces s ON s.guild_id = f.guild_id
+       WHERE f.deleted_at IS NULL AND f.trashed_at IS NULL AND f.folder <> ''
+       UNION
+       SELECT space_id, left(path, length(path) - position('/' in reverse(path))) FROM prefixes
+       WHERE position('/' in path) > 0
+     )
+     INSERT INTO folders (id, space_id, parent_id, name, path, created_by, created_at)
+     SELECT 'fo_' || substr(md5(random()::text || clock_timestamp()::text || p.space_id || p.path), 1, 16),
+            p.space_id, NULL,
+            CASE WHEN position('/' in p.path) > 0 THEN right(p.path, position('/' in reverse(p.path)) - 1) ELSE p.path END,
+            p.path, NULL, $1::text
+     FROM (SELECT DISTINCT ON (space_id, lower(path)) space_id, path FROM prefixes ORDER BY space_id, lower(path), path) p
+     WHERE NOT EXISTS (SELECT 1 FROM folders fo
+                       WHERE fo.space_id = p.space_id AND lower(fo.path) = lower(p.path) AND fo.trashed_at IS NULL)
+     ON CONFLICT (space_id, (lower(path))) WHERE trashed_at IS NULL DO NOTHING`,
+    [now]
+  );
+  await p.query(
+    `UPDATE folders c SET parent_id = pf.id
+     FROM folders pf
+     WHERE c.trashed_at IS NULL AND pf.trashed_at IS NULL AND pf.space_id = c.space_id
+       AND position('/' in c.path) > 0
+       AND lower(pf.path) = lower(left(c.path, length(c.path) - position('/' in reverse(c.path))))
+       AND c.parent_id IS DISTINCT FROM pf.id`
+  );
+}
+
+/**
+ * Runs `fn` in one transaction on one connection: committed when it returns,
+ * rolled back when it throws.
+ */
+export async function withTx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  await db(); // the schema is ready
+  const c = await withRetry(() => pool().connect());
+  try {
+    await c.query("BEGIN");
+    const out = await fn(c);
+    await c.query("COMMIT");
+    return out;
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
+/** One query on the shared pool, once the schema is ready. */
+export async function dbQuery<R = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<R[]> {
+  const { rows } = await (await db()).query(text, params);
+  return rows as R[];
+}
+
+/** 'fo_' + 12 URL-safe random characters */
+export function newFolderId(): string {
+  return `fo_${randomBytes(9).toString("base64url")}`;
+}
+
+/**
+ * Locks the server of a guild for folder changes and returns its id (null when
+ * the guild has no server, so it has no folder rows either). "share" for
+ * writes that only add (uploads, new folders, a file moved by path), "update"
+ * for renames, moves and Trash, which rewrite paths: so a path is never
+ * written while the folder it names is being renamed.
+ */
+export async function lockSpaceOfGuild(c: Queryable, guildId: string, mode: "share" | "update"): Promise<string | null> {
+  const { rows } = await c.query(
+    `SELECT id FROM spaces WHERE guild_id = $1 ${mode === "share" ? "FOR SHARE" : "FOR UPDATE"}`,
+    [guildId]
+  );
+  return (rows[0] as { id: string } | undefined)?.id ?? null;
+}
+
+export interface EnsuredFolder {
+  id: string;
+  /** The stored path: an existing folder keeps its own case */
+  path: string;
+  created: boolean;
+}
+
+/**
+ * Makes every folder on these paths (and every prefix) exist in the server,
+ * parents first, one statement per depth. An existing live folder is used
+ * whatever its case: "movies/x" goes into "Movies". Returns each prefix of the
+ * asked paths, keyed exactly as asked. Run it in a transaction holding the
+ * server's lock (lockSpaceOfGuild).
+ */
+export async function ensureFolderPaths(
+  c: Queryable,
+  spaceId: string,
+  paths: string[],
+  userId: string | null,
+  now = new Date().toISOString()
+): Promise<Map<string, EnsuredFolder>> {
+  const byDepth: string[][] = [];
+  const seen = new Set<string>();
+  for (const p of paths) {
+    for (const prefix of pathPrefixes(p)) {
+      if (seen.has(prefix)) continue;
+      seen.add(prefix);
+      const depth = prefix.split("/").length;
+      (byDepth[depth - 1] ??= []).push(prefix);
+    }
+  }
+  const out = new Map<string, EnsuredFolder>();
+  for (const level of byDepth) {
+    if (!level?.length) continue;
+    const want = level.map((given) => {
+      const cut = given.lastIndexOf("/");
+      const parent = cut < 0 ? null : out.get(given.slice(0, cut))!;
+      const name = given.slice(cut + 1);
+      return { given, id: newFolderId(), parentId: parent?.id ?? null, name, path: parent ? `${parent.path}/${name}` : name };
+    });
+    const { rows: made } = await c.query(
+      `INSERT INTO folders (id, space_id, parent_id, name, path, created_by, created_at)
+       SELECT w.id, $1::text, w.parent_id, w.name, w.path, $2::text, $3::text
+       FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]) AS w(id, parent_id, name, path)
+       ON CONFLICT (space_id, (lower(path))) WHERE trashed_at IS NULL DO NOTHING
+       RETURNING id`,
+      [spaceId, userId, now, want.map((w) => w.id), want.map((w) => w.parentId), want.map((w) => w.name), want.map((w) => w.path)]
+    );
+    const created = new Set((made as Array<{ id: string }>).map((r) => r.id));
+    const { rows } = await c.query(
+      `SELECT w.given, fo.id, fo.path
+       FROM unnest($2::text[], $3::text[]) AS w(given, path)
+       JOIN folders fo ON fo.space_id = $1 AND fo.trashed_at IS NULL AND lower(fo.path) = lower(w.path)`,
+      [spaceId, want.map((w) => w.given), want.map((w) => w.path)]
+    );
+    for (const r of rows as Array<{ given: string; id: string; path: string }>) {
+      out.set(r.given, { id: r.id, path: r.path, created: created.has(r.id) });
+    }
+    for (const w of want) {
+      if (!out.has(w.given)) throw new Error(`folder ${w.path} could not be made`);
+    }
+  }
+  return out;
 }
 
 /** Makes the servers and member rows the vaults imply. Safe to run on every start. */
@@ -614,21 +808,36 @@ export async function saveVaultFile(
     folder?: string;
   }
 ): Promise<"saved" | "conflict"> {
-  const { rows } = await (await db()).query(
-    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
-                        owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id, folder)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-     ON CONFLICT(id) DO UPDATE SET
-       manifest_json = ${KEEP_TITLE},
-       manifest_message_id = COALESCE(EXCLUDED.manifest_message_id, files.manifest_message_id)
-     WHERE files.owner_id = EXCLUDED.owner_id AND files.webhook_id = EXCLUDED.webhook_id AND files.deleted_at IS NULL
-     RETURNING id`,
-    [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
-     manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
-     manifest.createdAt, JSON.stringify(manifest),
-     meta.ownerId, meta.guildId, meta.channelId, meta.manifestMessageId, meta.webhookId, meta.folder ?? ""]
-  );
-  return rows.length > 0 ? "saved" : "conflict";
+  const insert = async (c: Queryable) => {
+    const { rows } = await c.query(
+      `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
+                          owner_id, guild_id, manifest_channel_id, manifest_message_id, webhook_id, folder)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+       ON CONFLICT(id) DO UPDATE SET
+         manifest_json = ${KEEP_TITLE},
+         manifest_message_id = COALESCE(EXCLUDED.manifest_message_id, files.manifest_message_id)
+       WHERE files.owner_id = EXCLUDED.owner_id AND files.webhook_id = EXCLUDED.webhook_id AND files.deleted_at IS NULL
+       RETURNING id, (xmax = 0) AS inserted`,
+      [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
+       manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
+       manifest.createdAt, JSON.stringify(manifest),
+       meta.ownerId, meta.guildId, meta.channelId, meta.manifestMessageId, meta.webhookId, meta.folder ?? ""]
+    );
+    return rows[0] as { id: string; inserted?: boolean } | undefined;
+  };
+  if (!meta.folder) return (await insert(await db())) ? "saved" : "conflict";
+  // Into a folder: the folder rows are made in the same transaction, and a new
+  // file takes the stored case of an existing folder ("movies" → "Movies").
+  return withTx(async (c) => {
+    const spaceId = await lockSpaceOfGuild(c, meta.guildId, "share");
+    const row = await insert(c);
+    if (!row) return "conflict";
+    if (row.inserted && spaceId) {
+      const folder = (await ensureFolderPaths(c, spaceId, [meta.folder!], meta.ownerId)).get(meta.folder!)!.path;
+      if (folder !== meta.folder) await c.query(`UPDATE files SET folder = $2 WHERE id = $1`, [row.id, folder]);
+    }
+    return "saved";
+  });
 }
 
 export interface VaultFileEntry {
@@ -644,6 +853,8 @@ export interface VaultFileEntry {
   /** That server's owner: may rename, move and delete any file in it */
   spaceOwnerId?: string | null;
   uploaderName?: string | null;
+  /** The live folder row of `folder` (null at the top level, or in a guild with no server) */
+  folderId?: string | null;
 }
 
 /**
@@ -664,11 +875,12 @@ function activeMemberOfGuild(user: string, guild: string): string {
 export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> {
   const { rows } = await (await db()).query(
     `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at, f.folder,
-            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name
+            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name, fo.id AS folder_id
      FROM files f
      LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
      LEFT JOIN users u ON u.id = f.owner_id
-     WHERE f.deleted_at IS NULL
+     LEFT JOIN folders fo ON fo.space_id = sp.id AND fo.trashed_at IS NULL AND f.folder <> '' AND lower(fo.path) = lower(f.folder)
+     WHERE f.deleted_at IS NULL AND f.trashed_at IS NULL
        AND (f.owner_id = $1 OR ${activeMemberOfGuild("$1", "f.guild_id")})
      ORDER BY f.created_at DESC`,
     [userId]
@@ -676,6 +888,7 @@ export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> 
   return (rows as Array<{
     manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string;
     folder?: string | null; space_id?: string | null; space_owner_id?: string | null; uploader_name?: string | null;
+    folder_id?: string | null;
   }>).map((r) => ({
     manifest: JSON.parse(r.manifest_json) as Manifest,
     ownerId: r.owner_id,
@@ -686,6 +899,7 @@ export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> 
     serverId: r.space_id ?? null,
     spaceOwnerId: r.space_owner_id ?? null,
     uploaderName: r.uploader_name ?? null,
+    folderId: r.folder_id ?? null,
   }));
 }
 
@@ -738,7 +952,7 @@ export async function listFilesForUser(userId: string): Promise<FileEntry[]> {
      FROM files f
      LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
      LEFT JOIN users u ON u.id = f.owner_id
-     WHERE f.deleted_at IS NULL
+     WHERE f.deleted_at IS NULL AND f.trashed_at IS NULL
        AND (f.owner_id = $1 OR ${activeMemberOfGuild("$1", "f.guild_id")})
      ORDER BY f.created_at DESC`,
     [userId]
@@ -781,12 +995,18 @@ export interface FileRow {
   /** The owner of the file's server, who may rename, move and delete it */
   spaceOwnerId?: string | null;
   folder?: string;
+  /** In Trash: hidden from every list and download until restored */
+  trashed?: boolean;
+  trashedAt?: string | null;
+  trashedBy?: string | null;
+  /** The folder whose deletion sent it to Trash; null when it was trashed on its own */
+  trashedWith?: string | null;
 }
 
 export async function getFileRow(fileId: string): Promise<FileRow | null> {
   const { rows } = await (await db()).query(
     `SELECT f.id, f.owner_id, f.guild_id, f.webhook_id, f.manifest_channel_id, f.manifest_message_id, f.deleted_at,
-            f.manifest_json, f.folder, sp.owner_id AS space_owner_id
+            f.manifest_json, f.folder, sp.owner_id AS space_owner_id, f.trashed_at, f.trashed_by, f.trashed_with
      FROM files f LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
      WHERE f.id = $1`,
     [fileId]
@@ -795,6 +1015,7 @@ export async function getFileRow(fileId: string): Promise<FileRow | null> {
     id: string; owner_id: string | null; guild_id: string | null; webhook_id: string | null; manifest_channel_id: string | null;
     manifest_message_id: string | null; deleted_at: string | null; manifest_json: string;
     folder?: string | null; space_owner_id?: string | null;
+    trashed_at?: string | null; trashed_by?: string | null; trashed_with?: string | null;
   } | undefined;
   if (!r) return null;
   return {
@@ -808,22 +1029,49 @@ export async function getFileRow(fileId: string): Promise<FileRow | null> {
     manifest: JSON.parse(r.manifest_json) as Manifest,
     spaceOwnerId: r.space_owner_id ?? null,
     folder: r.folder ?? "",
+    trashed: r.trashed_at != null,
+    trashedAt: r.trashed_at ?? null,
+    trashedBy: r.trashed_by ?? null,
+    trashedWith: r.trashed_with ?? null,
   };
 }
 
-/** Renames and/or moves a live file. The title is changed in the stored manifest too. */
-export async function updateFile(fileId: string, patch: { title?: string; folder?: string }): Promise<boolean> {
-  const { rows } = await (await db()).query(
-    `UPDATE files SET
+const UPDATE_FILE = `UPDATE files SET
        title = COALESCE($2::text, title),
        manifest_json = CASE WHEN $2::text IS NULL THEN manifest_json
                             ELSE jsonb_set(manifest_json::jsonb, '{title}', to_jsonb($2::text))::text END,
        folder = COALESCE($3::text, folder)
-     WHERE id = $1 AND deleted_at IS NULL
-     RETURNING id`,
-    [fileId, patch.title ?? null, patch.folder ?? null]
-  );
-  return rows.length > 0;
+     WHERE id = $1 AND deleted_at IS NULL AND trashed_at IS NULL
+     RETURNING id`;
+
+/**
+ * Renames and/or moves a live file (not one in Trash). The title is changed in
+ * the stored manifest too. A move makes the folder rows of the new path in
+ * the same transaction (made by `actorId`), and takes the stored case of an
+ * existing folder.
+ */
+export async function updateFile(
+  fileId: string,
+  patch: { title?: string; folder?: string },
+  actorId: string | null = null
+): Promise<boolean> {
+  if (patch.folder === undefined || patch.folder === "") {
+    const { rows } = await (await db()).query(UPDATE_FILE, [fileId, patch.title ?? null, patch.folder ?? null]);
+    return rows.length > 0;
+  }
+  const folder = patch.folder;
+  return withTx(async (c) => {
+    const { rows: found } = await c.query(
+      `SELECT guild_id FROM files WHERE id = $1 AND deleted_at IS NULL AND trashed_at IS NULL`,
+      [fileId]
+    );
+    const guildId = (found[0] as { guild_id: string | null } | undefined)?.guild_id;
+    if (guildId === undefined) return false;
+    const spaceId = guildId ? await lockSpaceOfGuild(c, guildId, "share") : null;
+    const stored = spaceId ? (await ensureFolderPaths(c, spaceId, [folder], actorId)).get(folder)!.path : folder;
+    const { rows } = await c.query(UPDATE_FILE, [fileId, patch.title ?? null, stored]);
+    return rows.length > 0;
+  });
 }
 
 // Live files on a server that are missing an owner or a Discord copy of their
@@ -952,8 +1200,8 @@ async function queryServers(userId: string, spaceId: string | null): Promise<Ser
             (${ACTIVE_WEBHOOK_IN("$1", "s.guild_id")}
              OR EXISTS (SELECT 1 FROM bot_configs bb WHERE bb.user_id = $1 AND bb.guild_id = s.guild_id AND bb.kind = 'bot')) AS can_upload_web,
             (SELECT COUNT(*) FROM space_members x WHERE x.space_id = s.id AND x.status = 'active') AS member_count,
-            (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS file_count,
-            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS total_bytes
+            (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL AND f.trashed_at IS NULL) AS file_count,
+            (SELECT COALESCE(SUM(f.size), 0) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL AND f.trashed_at IS NULL) AS total_bytes
      FROM space_members m JOIN spaces s ON s.id = m.space_id
      WHERE m.user_id = $1 AND m.status = 'active' AND ($2::text IS NULL OR s.id = $2::text)
      ORDER BY m.joined_at ASC, s.name ASC`,
@@ -1188,7 +1436,7 @@ export async function getInvitePreview(codeHash: string): Promise<InvitePreview 
   const { rows } = await (await db()).query(
     `SELECT s.id AS space_id, s.name, u.username AS owner_name,
             (SELECT COUNT(*) FROM space_members x WHERE x.space_id = s.id AND x.status = 'active') AS member_count,
-            (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL) AS file_count
+            (SELECT COUNT(*) FROM files f WHERE f.guild_id = s.guild_id AND f.deleted_at IS NULL AND f.trashed_at IS NULL) AS file_count
      FROM space_invites i JOIN spaces s ON s.id = i.space_id JOIN users u ON u.id = s.owner_id
      WHERE i.code_hash = $1 AND ${LIVE_INVITE("i", "$2")}`,
     [codeHash, new Date().toISOString()]
