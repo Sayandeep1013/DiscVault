@@ -318,13 +318,20 @@ impl AccountStore {
             },
         };
         self.creds.write(&rec.target, token)?;
-        match index.accounts.iter_mut().find(|a| a.id == rec.id) {
+        let mut next = index.clone();
+        match next.accounts.iter_mut().find(|a| a.id == rec.id) {
             Some(known) => *known = rec.clone(),
-            None => index.accounts.push(rec.clone()),
+            None => next.accounts.push(rec.clone()),
         }
-        index.settle_active();
-        self.save(index)
-            .map_err(|e| format!("Signed in, but DiscVault couldn't remember the account ({e})."))?;
+        next.settle_active();
+        if let Err(e) = self.save(&next) {
+            // not listed, so not kept: a new account's credential goes again
+            if index.get(&rec.id).is_none() {
+                self.creds.delete(&rec.target);
+            }
+            return Err(format!("Signed in, but DiscVault couldn't remember the account ({e})."));
+        }
+        *index = next;
         Ok(rec)
     }
 
