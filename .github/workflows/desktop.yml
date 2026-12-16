@@ -472,7 +472,7 @@ jobs:
           if (-not $check.signedIn) { $problems += "the DiscVault/session sign-in wasn't read" }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DiscVault.lnk")) { $problems += "the Start menu shortcut is gone" }
           if ($problems) { throw ($problems -join '; ') }
-          "0.1.4 -> $env:TO: same data folder, settings and sign-in" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          "$env:FROM -> ${env:TO}: same data folder, settings and sign-in" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
 
       - name: Clean up
         if: always()
