@@ -115,7 +115,10 @@ export class TauriBackend implements DriveBackend {
     updates: true,
   };
 
+  /** "<ms> <event>" for each engine event, oldest first (CI's idle checks read it). */
+  readonly received: string[] = [];
   private snapshot: Snapshot | null = null;
+  private idleCheck: ReturnType<typeof setTimeout> | undefined;
   private firstSnapshot: Promise<Snapshot>;
   private gotFirst!: (s: Snapshot) => void;
   private channel: Channel<EngineEvent> | null = null;
@@ -415,6 +418,30 @@ export class TauriBackend implements DriveBackend {
     return this.snapshot ? Promise.resolve(this.snapshot) : this.firstSnapshot;
   }
 
+  /**
+   * 15 s after the engine goes quiet, once: anything still animating then
+   * keeps WebView2 painting while nothing happens, so it goes to events.log
+   * (the owner's laptop, 16 Dec: ~10 % of a core idle). One timer, reset by
+   * each event; nothing runs on a schedule.
+   */
+  private checkIdleLater(): void {
+    if (this.idleCheck !== undefined) clearTimeout(this.idleCheck);
+    this.idleCheck = setTimeout(() => {
+      this.idleCheck = undefined;
+      const running = document
+        .getAnimations()
+        .filter((a) => a.playState === "running")
+        .map((a) => {
+          const target = (a.effect as KeyframeEffect | null)?.target;
+          const name = (a as CSSAnimation).animationName ?? (a as CSSTransition).transitionProperty ?? "animation";
+          return `${name} on ${target ? `${target.tagName.toLowerCase()}.${String(target.className)}` : "?"}`;
+        });
+      if (running.length > 0) {
+        void invoke("diag", { text: `still animating when idle: ${running.join(", ")}` }).catch(() => {});
+      }
+    }, 15_000);
+  }
+
   /** The one engine channel: a snapshot first, then every event in order. */
   private open(): void {
     if (this.channel) return;
@@ -428,6 +455,8 @@ export class TauriBackend implements DriveBackend {
   }
 
   private onEngine(e: EngineEvent): void {
+    if (this.received.length < 10_000) this.received.push(`${performance.now().toFixed(0)} ${e.event}`);
+    this.checkIdleLater();
     const before = this.snapshot;
     const s: Snapshot = before ? { ...before } : emptySnapshot();
     const out: DriveEvent[] = [];

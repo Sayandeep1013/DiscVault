@@ -10,7 +10,7 @@ declare global {
     /** Set by the shell's CI build only (cargo feature `test-hooks`). */
     __DISCVAULT_TEST_HOOKS__?: boolean;
     /** CI only: hands paths to the same handler an Explorer drop reaches. */
-    __discvaultTest?: { drop(paths: string[]): void };
+    __discvaultTest?: { drop(paths: string[]): void; events(): string[] };
   }
 }
 
@@ -19,7 +19,11 @@ const backend = new TauriBackend();
 if (window.__DISCVAULT_TEST_HOOKS__) {
   // Playwright can't make a native drop over CDP; this enters the same path
   // (TauriBackend.dispatchDrop -> App's drop handler -> upload(paths)).
-  window.__discvaultTest = { drop: (paths) => backend.dispatchDrop({ type: "drop", paths }) };
+  window.__discvaultTest = {
+    drop: (paths) => backend.dispatchDrop({ type: "drop", paths }),
+    // every engine event this page got, for "nothing arrives while idle"
+    events: () => backend.received.slice(),
+  };
 }
 
 const root = document.getElementById("root");

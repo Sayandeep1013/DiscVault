@@ -17,6 +17,7 @@ const state = (s) => m.states.find((x) => x.state === s);
 const open = state("open");
 const hidden = state("hidden");
 const tray = state("tray");
+const afterUpload = state("after-upload");
 const KB = 1024;
 
 const rows = [
@@ -29,6 +30,9 @@ const rows = [
   ["Memory, hidden (memory target low, not yet destroyed), private working set", `${hidden.privateWorkingSetMiB} MiB (working sets ${hidden.workingSetMiB}, private bytes ${hidden.privateMiB})`, "(no budget)", null],
   ["Memory, tray, 2 min after close, whole tree, private working set", `${tray.privateWorkingSetMiB} MiB (working set ${tray.workingSetMiB}), ${tray.processes} process(es)`, "≤ 60 MB", tray.privateWorkingSetMiB <= 60],
   ["CPU idle, window open, 30 s", `${open.cpuPercentOfOneCore} %`, "≤ 0.5 %", open.cpuPercentOfOneCore <= 0.5],
+  ...(afterUpload
+    ? [["CPU idle, window open after an upload finished, 30 s", `${afterUpload.cpuPercentOfOneCore} %`, "≤ 0.5 %", afterUpload.cpuPercentOfOneCore <= 0.5]]
+    : []),
   ["CPU idle, hidden, 30 s", `${hidden.cpuPercentOfOneCore} %`, "≤ 0.3 %", hidden.cpuPercentOfOneCore <= 0.3],
   ["CPU idle, tray, 30 s", `${tray.cpuPercentOfOneCore} %`, "≤ 0.1 %", tray.cpuPercentOfOneCore <= 0.1],
 ];
@@ -45,6 +49,12 @@ const lines = [
   `Imports of the exe: ${(exe.imports ?? []).join(", ")}`,
   "",
   `Requests to the (fake) server while the window sat idle 30 s: ${m.serverRequestsWhileOpenIdle}`,
+  "",
+  `DiscVaultNext.exe's own CPU per state (must be ~0): ${JSON.stringify(m.exeCpuPercent ?? {})}`,
+  "",
+  "events.log (what the bridge sent, a line a minute; what the page found animating when idle):",
+  "",
+  ...(m.eventsLog ?? []).map((l) => `    ${l}`),
   "",
   "Processes per state:",
   "",

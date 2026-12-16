@@ -57,6 +57,8 @@ pub struct Shell {
     pub bridge: Arc<bridge::Bridge>,
     /// `start` was called (once per run, not once per window).
     pub started: AtomicBool,
+    /// `events.log` in the data folder: what kept the app busy (bridge, `diag`).
+    pub log: PathBuf,
 }
 
 pub fn run(edition: Edition) {
@@ -111,6 +113,7 @@ pub fn run(edition: Edition) {
         commands: worker.commands(),
         bridge: Arc::new(bridge::Bridge::default()),
         started: AtomicBool::new(false),
+        log: dir.join("events.log"),
     });
 
     let app = tauri::Builder::default()
@@ -122,6 +125,7 @@ pub fn run(edition: Edition) {
             commands::list,
             commands::upload,
             commands::cancel,
+            commands::diag,
             commands::about,
             commands::pick_channel,
             commands::check_for_updates,
@@ -134,7 +138,7 @@ pub fn run(edition: Edition) {
             let handle = app.handle().clone();
             let watch = shell.bridge.clone();
             let mut awake = false;
-            bridge::spawn(worker, shell.bridge.clone(), move |events| {
+            bridge::spawn(worker, shell.bridge.clone(), Some(shell.log.clone()), move |events| {
                 if events
                     .iter()
                     .any(|e| matches!(e, DriveEvent::Update(AppUpdate::Restarting)))
