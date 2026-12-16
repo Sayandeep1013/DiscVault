@@ -953,6 +953,9 @@ fn not_here(account: &str) -> String {
     format!("{account} isn't signed in on this PC. Add that account first.")
 }
 
+/// How long a link opened as an account waits for its drives to be read.
+const OPEN_AS_WAIT: Duration = Duration::from_secs(30);
+
 /// What an account's worker last said: for the switcher, the "All
 /// accounts" view, and so Pause and Cancel reach a transfer after a switch.
 #[derive(Default)]
@@ -960,6 +963,9 @@ struct Seen {
     gate: Option<Gate>,
     files: Vec<FileRow>,
     drives: Vec<ServerTile>,
+    /// Its drives were read (or came from its cache): `drives` is a list,
+    /// not "not yet".
+    drives_read: bool,
     rows: HashSet<String>,
 }
 
@@ -1018,7 +1024,10 @@ fn sink_for(hub: Weak<Hub>, key: Arc<Mutex<String>>, seen: Arc<Mutex<Seen>>) -> 
                 }
                 Event::Account(Some(_)) => follow = Some(Follow::Learn),
                 Event::Files(files) => s.files = files.clone(),
-                Event::Servers(drives) => s.drives = drives.clone(),
+                Event::Servers(drives) => {
+                    s.drives = drives.clone();
+                    s.drives_read = true;
+                }
                 Event::Transfer(t) => {
                     s.rows.insert(t.id.clone());
                 }
@@ -1159,18 +1168,17 @@ impl Hub {
         lock(&self.live).get(&id).cloned()
     }
 
-    /// The account a transfer row belongs to: the active one if it has it,
-    /// else whichever does. A switch never moves a transfer.
-    fn owner_of_row(&self, row: &str) -> Option<Live> {
-        let active = self.active_id();
+    /// The accounts that have a transfer row, by id. Two accounts can both
+    /// have `down:<fileId>` (a file in a drive they share), so a row id alone
+    /// doesn't say whose it is.
+    fn owners_of_row(&self, row: &str) -> Vec<(String, Live)> {
         let live = lock(&self.live).clone();
-        let has = |l: &Live| lock(&l.seen).rows.contains(row);
-        active
-            .as_ref()
-            .and_then(|a| live.get(a))
-            .filter(|&l| has(l))
-            .cloned()
-            .or_else(|| live.values().find(|&l| has(l)).cloned())
+        let mut owners: Vec<(String, Live)> = live
+            .into_iter()
+            .filter(|(_, l)| lock(&l.seen).rows.contains(row))
+            .collect();
+        owners.sort_by(|(a, _), (b, _)| a.cmp(b));
+        owners
     }
 
     /// Starts an account's worker; it signs in from its own credential.
@@ -1261,6 +1269,10 @@ impl Hub {
             return;
         }
         let index = self.store.open();
+        if let Some(trouble) = self.store.trouble() {
+            self.problem(trouble);
+        }
+        // only when the list read as saved, and only proven orphans
         self.store.sweep(&index);
         *lock(&self.index) = index.clone();
         for rec in &index.accounts {
@@ -1330,11 +1342,14 @@ impl Hub {
         }
     }
 
+    /// `id` is listed, running, and signed in: its saved sign-in is there
+    /// and its worker isn't on the welcome screen. An account whose sign-in
+    /// ended is not, so signing in as it again goes ahead.
     fn signed_in_here(&self, id: &str) -> bool {
         let rec = self.index().get(id).cloned();
         let live = lock(&self.live).get(id).cloned();
         match (rec, live) {
-            (Some(rec), Some(live)) => self.signed_in_now(&rec, Some(&live)),
+            (Some(rec), Some(live)) => self.store.signed_in(&rec) && self.signed_in_now(&rec, Some(&live)),
             _ => false,
         }
     }
@@ -1353,12 +1368,31 @@ impl Hub {
             ))));
             return;
         }
-        let added = {
+        let (added, gone) = {
             let mut index = lock(&self.index);
-            self.store.add(&mut index, &who, session.secret())
+            let before = index.accounts.clone();
+            let added = self.store.add(&mut index, &who, session.secret());
+            // the 0.1.x stand-in whose sign-in had ended: replaced, or dropped
+            let gone: Vec<AccountRecord> = before.into_iter().filter(|a| index.get(&a.id).is_none()).collect();
+            (added, gone)
         };
         match added {
             Ok(rec) => {
+                for old in &gone {
+                    let idle = lock(&self.live).remove(&old.id);
+                    if let Some(l) = idle {
+                        // its worker is on the welcome screen; it says nothing more
+                        *lock(&l.key) = String::new();
+                    }
+                    if old.target == rec.target {
+                        self.tell(AccountsEvent::AccountConfirmed {
+                            from: old.id.clone(),
+                            to: rec.id.clone(),
+                        });
+                    } else {
+                        self.tell(AccountsEvent::AccountSignedOut(old.id.clone()));
+                    }
+                }
                 self.go_live(&rec);
                 self.tell(AccountsEvent::Adding(Step::Idle));
                 self.tell(AccountsEvent::AccountAdded(tag_of(&rec)));
@@ -1404,24 +1438,47 @@ impl Hub {
         self.list();
     }
 
-    /// Shows a drive as an account without switching ("Open as…").
-    fn open_as(&self, account: &str, drive: &str) {
+    /// Shows a drive as an account without switching ("Open as…"). A link
+    /// opened at launch waits (a while) for that account's drives to be
+    /// read, so it is checked against the real list.
+    async fn open_as(&self, account: &str, drive: &str) {
         let Some(rec) = self.index().find(account).cloned() else {
             self.problem(format!(
                 "{account} isn't signed in on this PC. Add that account, then open the link again."
             ));
             return;
         };
-        let live = lock(&self.live).get(&rec.id).cloned();
-        if !self.signed_in_now(&rec, live.as_ref()) {
-            self.problem(format!(
-                "{} is signed out on this PC. Sign in again with Add account, then open the link again.",
-                rec.name
-            ));
-            return;
-        }
-        let drives = live.as_ref().map(|l| lock(&l.seen).drives.clone()).unwrap_or_default();
-        if !drives.is_empty() && !drives.iter().any(|d| d.id == drive) {
+        let deadline = tokio::time::Instant::now() + OPEN_AS_WAIT;
+        let drives = loop {
+            let live = lock(&self.live).get(&rec.id).cloned();
+            if !self.signed_in_now(&rec, live.as_ref()) {
+                self.problem(format!(
+                    "{} is signed out on this PC. Sign in again with Add account, then open the link again.",
+                    rec.name
+                ));
+                return;
+            }
+            let read = live.as_ref().and_then(|l| {
+                let s = lock(&l.seen);
+                if s.drives_read {
+                    Some(s.drives.clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(drives) = read {
+                break drives;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                self.problem(format!(
+                    "DiscVault couldn't read {}'s drives yet. Open the link again in a moment.",
+                    rec.name
+                ));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        if !drives.iter().any(|d| d.id == drive) {
             self.problem(format!(
                 "{} isn't a member of that drive. Ask its owner for an invite.",
                 rec.name
@@ -1442,9 +1499,9 @@ impl Hub {
             AccountAsk::SwitchAccount { account } => self.switch(&account),
             AccountAsk::SignOutAccount { account } => self.sign_out_account(&account).await,
             AccountAsk::ListAll => self.tell(AccountsEvent::AllAccounts(self.all())),
-            AccountAsk::OpenAs { account, drive } => self.open_as(&account, &drive),
+            AccountAsk::OpenAs { account, drive } => self.open_as(&account, &drive).await,
             AccountAsk::OpenLink { url } => match parse_link(&url) {
-                Some(Link::Open { account, drive }) => self.open_as(&account, &drive),
+                Some(Link::Open { account, drive }) => self.open_as(&account, &drive).await,
                 None => self.problem("DiscVault can't open that link."),
             },
         }
@@ -1457,9 +1514,25 @@ impl Hub {
             _ => None,
         };
         if let (None, Some(row)) = (&to, row) {
-            // a transfer's buttons reach the account that started it
-            if let Some(live) = self.owner_of_row(&row).or_else(|| self.target(None)) {
-                live.hands.handle(cmd).await;
+            // a transfer's buttons reach the account that started it, whichever
+            // is shown; a row two accounts have needs its account named
+            // (`send_to`, the account its events came tagged with)
+            let mut owners = self.owners_of_row(&row);
+            match owners.len() {
+                0 => {
+                    if let Some(live) = self.target(None) {
+                        live.hands.handle(cmd).await;
+                    }
+                }
+                1 => owners.remove(0).1.hands.handle(cmd).await,
+                _ => {
+                    let ids: Vec<String> = owners.into_iter().map(|(id, _)| id).collect();
+                    tracing::warn!("{row} is a transfer of {ids:?}: not sent without its account");
+                    self.problem(
+                        "More than one account has that transfer, so DiscVault didn't touch it. Try again from \
+                         the account's own transfers.",
+                    );
+                }
             }
             return;
         }
@@ -1539,7 +1612,10 @@ impl Engine {
     }
 
     /// To the active account; a transfer's Pause, Resume, Cancel and Retry
-    /// go to the account that has it. `Cmd::Start` starts every account.
+    /// go to the account that has it. When two accounts have the same row
+    /// (`down:<fileId>` of a shared file), it goes to neither: use
+    /// [`send_to`](Self::send_to) with the account its events came tagged
+    /// with. `Cmd::Start` starts every account.
     pub fn send(&self, cmd: Cmd) {
         let hub = self.hub.clone();
         self.runtime.spawn(async move { hub.command(None, cmd).await });
@@ -2208,11 +2284,15 @@ mod engine_tests {
             ))
             .mount(server)
             .await;
+        // the drives come last and take a moment, so a link can be opened before
         get("/api/v2/servers".into())
-            .respond_with(ok(json!({"servers": [
-                drive_json(drive, &format!("{name}'s drive"), true),
-                drive_json("drv_s", "Shared", owner)
-            ]})))
+            .respond_with(
+                ok(json!({"servers": [
+                    drive_json(drive, &format!("{name}'s drive"), true),
+                    drive_json("drv_s", "Shared", owner)
+                ]}))
+                .set_delay(Duration::from_millis(300)),
+            )
             .mount(server)
             .await;
         get(format!("/api/v2/files/{file}/links"))
@@ -2496,6 +2576,117 @@ mod engine_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ended_0_1_x_sign_in_is_replaced_when_signing_in_again() {
+        // the 3 who use 0.1.x today: the update adopts their sign-in, the
+        // server says it had ended, and they sign in again from the welcome screen
+        let (mut t, _discord) = two(false).await;
+        t.creds.write("DiscVault/session", "token-ended").unwrap();
+        store::save_cache(
+            t.data.path(),
+            &store::Cache {
+                username: A.2.into(),
+                vault: None,
+                files: vec![],
+                servers: None,
+            },
+        )
+        .unwrap();
+        Mock::given(header("authorization", "Bearer token-ended"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&t.server)
+            .await;
+        t.hub.command(None, Cmd::Start).await;
+        until("the ended sign-in forgotten", || {
+            t.creds.read("DiscVault/session").is_none() && t.hub.rows().first().is_some_and(|r| !r.signed_in)
+        })
+        .await;
+        assert_eq!(t.hub.index().active.as_deref(), Some(UNCONFIRMED));
+
+        t.hub.signed_in_as(Session::new(A.0.into()), who(A)).await;
+        t.drain();
+        assert!(
+            !t.seen
+                .iter()
+                .any(|o| matches!(o, Out::Accounts(AccountsEvent::Adding(Step::Failed(_))))),
+            "not refused as \"already signed in here\": {:?}",
+            t.seen
+        );
+        let index = t.hub.index();
+        assert_eq!(index.accounts.len(), 1, "no stand-in left: {index:?}");
+        let rec = &index.accounts[0];
+        assert_eq!(rec.id, "111");
+        assert_eq!(rec.target, "DiscVault/session", "the 0.1.x credential");
+        assert!(rec.is_legacy(), "and the 0.1.x files");
+        assert_eq!(index.active.as_deref(), Some("111"));
+        assert_eq!(t.creds.targets(), vec!["DiscVault/session".to_owned()]);
+        assert_eq!(t.creds.read("DiscVault/session").as_deref(), Some(A.0));
+        assert!(t.seen.iter().any(|o| matches!(o,
+            Out::Accounts(AccountsEvent::AccountConfirmed { from, to }) if from == UNCONFIRMED && to == "111")));
+        // and it works: rein1013's library, read with the new sign-in, kept where 0.1.x keeps it
+        until("rein1013's library", || t.hub.all().files.len() == 2).await;
+        assert!(t.hub.rows()[0].signed_in);
+        assert_eq!(store::load_cache(t.data.path()).unwrap().username, "rein1013");
+        assert!(!t.data.path().join("accounts").join("111").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_row_two_accounts_have_goes_to_neither_unless_named() {
+        let (mut t, _discord) = two(false).await;
+        t.hub.command(None, Cmd::Start).await;
+        t.hub.signed_in_as(Session::new(A.0.into()), who(A)).await;
+        t.hub.signed_in_as(Session::new(B.0.into()), who(B)).await;
+        t.both_ready().await;
+        // both are downloading fs, the file in the drive they share
+        for l in lock(&t.hub.live).values() {
+            lock(&l.seen).rows.insert("down:fs".into());
+        }
+        let owners: Vec<String> = t.hub.owners_of_row("down:fs").into_iter().map(|(id, _)| id).collect();
+        assert_eq!(owners, vec!["111".to_owned(), "222".to_owned()]);
+        // Pause without its account: not guessed (it was the active account's)
+        t.hub.command(None, Cmd::Pause("down:fs".into())).await;
+        t.until_event(
+            "refused without its account",
+            |o| matches!(o, Out::Accounts(AccountsEvent::Problem(p)) if p.starts_with("More than one account")),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn open_as_waits_for_the_drives_list() {
+        let (mut t, _discord) = two(false).await;
+        t.hub.command(None, Cmd::Start).await;
+        // saiyaan1013 has just signed in: its drives aren't read yet
+        t.hub.signed_in_as(Session::new(B.0.into()), who(B)).await;
+        t.hub
+            .ask(AccountAsk::OpenAs {
+                account: "222".into(),
+                drive: "drv_a".into(),
+            })
+            .await;
+        t.drain();
+        assert!(
+            !t.seen
+                .iter()
+                .any(|o| matches!(o, Out::Accounts(AccountsEvent::OpenDrive { .. }))),
+            "opened before its drives were read"
+        );
+        assert!(t.seen.iter().any(
+            |o| matches!(o, Out::Accounts(AccountsEvent::Problem(p)) if p.contains("isn't a member of that drive"))
+        ));
+        t.hub
+            .ask(AccountAsk::OpenAs {
+                account: "222".into(),
+                drive: "drv_s".into(),
+            })
+            .await;
+        t.until_event("the shared drive opened", |o| {
+            matches!(o, Out::Accounts(AccountsEvent::OpenDrive { account, drive })
+                if account.id == "222" && drive == "drv_s")
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn switching_mid_transfer_keeps_the_transfer_on_its_account() {
         let (mut t, _discord) = two(false).await;
         t.hub.command(None, Cmd::Start).await;
@@ -2531,8 +2722,8 @@ mod engine_tests {
             .await;
         assert_eq!(t.hub.index().active.as_deref(), Some("222"));
         // its buttons still reach the account that started it
-        let owner = t.hub.owner_of_row("down:fa").as_ref().map(|l| lock(&l.key).clone());
-        assert_eq!(owner.as_deref(), Some("111"));
+        let owners: Vec<String> = t.hub.owners_of_row("down:fa").into_iter().map(|(id, _)| id).collect();
+        assert_eq!(owners, vec!["111".to_owned()]);
 
         download.await.unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), PIECE);
