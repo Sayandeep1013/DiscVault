@@ -138,6 +138,25 @@ describe("WebBackend", () => {
     await expect(backend.download([{ kind: "folder", id: "fo_b1" }])).rejects.toMatchObject({ status: 400 });
   });
 
+  it("sends bulk actions in batches of 500 (the server's cap) and adds up the results", async () => {
+    const { api, backend } = setup();
+    const live = api.store.files.filter((f) => !f.trashedAt).map((f) => ({ kind: "file" as const, id: f.id }));
+    const missing = Array.from({ length: 620 - live.length }, (_, i) => ({ kind: "file" as const, id: `vv_nope${i}` }));
+    const r = await backend.star([...live, ...missing], true);
+    const posts = api.calls.filter((c) => c.path === "/api/v2/stars" && c.method === "POST");
+    expect(posts.map((c) => ((c.body as { files: string[] }).files ?? []).length)).toEqual([500, 120]);
+    expect(r.done).toBe(live.length);
+    expect(r.refused).toHaveLength(missing.length);
+
+    // Sayan owns his vault: every file there is his to delete.
+    const vault = api.store.files.filter((f) => !f.trashedAt && f.driveId === V).map((f) => ({ kind: "file" as const, id: f.id }));
+    const t = await backend.trash([...vault, ...missing.slice(0, 501 - vault.length)]);
+    expect(t.done).toBe(vault.length);
+    expect(t.done + t.refused.length).toBe(501);
+    expect(api.calls.filter((c) => c.path === "/api/v2/trash" && c.method === "POST")).toHaveLength(2);
+    expect((await backend.restore(vault)).done).toBe(vault.length);
+  });
+
   it("emits 'changed' after a change, so screens refetch", async () => {
     const { backend, events } = setup();
     await backend.createFolder({ driveId: V, folderId: null }, "Fresh");

@@ -1,6 +1,6 @@
 import type { ApiBatchPlan, ApiFile, ApiFolder, ApiInvite, ApiMe, ApiMember, ApiRefusal, ApiSearchHit, ApiServer } from "../api";
 import type { Capabilities, DriveBackend } from "../backend";
-import { withStats } from "../stats";
+import { withStats, withTrashStats } from "../stats";
 import {
   type Account,
   type ActionResult,
@@ -44,6 +44,9 @@ export interface WebBackendOptions {
 const FOLDER_EXISTS = "A folder with this name is already here";
 const FOLDER_DOWNLOAD =
   "Folders download in the desktop app. Open the folder and select its files to download them here.";
+const NOT_IN_DRIVE = "You're not in this drive any more, so this file wasn't uploaded.";
+/** The server takes at most this many items per bulk request (MAX_ITEMS in apps/web/src/lib/drive-items.ts). */
+export const MAX_BATCH = 500;
 
 type Job = Transfer & { item: UploadItem; to: FolderRef; abort?: AbortController };
 
@@ -254,9 +257,13 @@ export class WebBackend implements DriveBackend {
       case "trash": {
         const q = place.driveId ? `?serverId=${encodeURIComponent(place.driveId)}` : "";
         const d = await this.get<{ files: ApiFile[]; folders: ApiFolder[] }>(`/api/v2/trash${q}`);
-        const folders = d.folders.map(folderFromApi).filter((f) => !f.trashedWith || f.trashedWith === f.id);
+        const all = d.files.map(fileFromApi);
+        const folders = withTrashStats(
+          d.folders.map(folderFromApi).filter((f) => !f.trashedWith || f.trashedWith === f.id),
+          all
+        );
         const shown = new Set(folders.map((f) => f.id));
-        const files = d.files.map(fileFromApi).filter((f) => !f.trashedWith || !shown.has(f.trashedWith));
+        const files = all.filter((f) => !f.trashedWith || !shown.has(f.trashedWith));
         return { folders, files };
       }
     }
@@ -335,32 +342,52 @@ export class WebBackend implements DriveBackend {
     return { done, refused };
   }
 
+  /**
+   * Sends a bulk action in requests of at most MAX_BATCH items (the server's cap) and adds up the
+   * results. If a later request fails, what earlier ones did still counts: it's reported, then thrown
+   * only when nothing was done at all.
+   */
+  private async batched(
+    items: ItemRef[],
+    send: (part: { files: string[]; folders: string[] }) => Promise<ApiRefusal[]>
+  ): Promise<ActionResult> {
+    const refused: Refusal[] = [];
+    let done = 0;
+    try {
+      for (let i = 0; i < items.length; i += MAX_BATCH) {
+        const part = items.slice(i, i + MAX_BATCH);
+        const r = this.result(await send(WebBackend.split(part)), part.length);
+        done += r.done;
+        refused.push(...r.refused);
+      }
+    } catch (e) {
+      if (done === 0 && refused.length === 0) throw e;
+      const sent = done + refused.length;
+      const msg = e instanceof Error ? e.message : String(e);
+      for (const it of items.slice(sent)) refused.push({ kind: it.kind, id: it.id, error: msg });
+    } finally {
+      this.invalidate();
+    }
+    return { done, refused };
+  }
+
   async star(items: ItemRef[], on: boolean): Promise<ActionResult> {
-    const d = await this.req<{ refused: ApiRefusal[] }>("POST", "/api/v2/stars", { ...WebBackend.split(items), on });
-    this.invalidate();
-    return this.result(d.refused, items.length);
+    return this.batched(items, async (part) => (await this.req<{ refused: ApiRefusal[] }>("POST", "/api/v2/stars", { ...part, on })).refused);
   }
 
   async trash(items: ItemRef[]): Promise<ActionResult> {
-    const d = await this.req<{ refused: ApiRefusal[] }>("POST", "/api/v2/trash", WebBackend.split(items));
-    this.invalidate();
-    return this.result(d.refused, items.length);
+    return this.batched(items, async (part) => (await this.req<{ refused: ApiRefusal[] }>("POST", "/api/v2/trash", part)).refused);
   }
 
   async restore(items: ItemRef[]): Promise<ActionResult> {
-    const d = await this.req<{ refused: ApiRefusal[] }>("POST", "/api/v2/trash/restore", WebBackend.split(items));
-    this.invalidate();
-    return this.result(d.refused, items.length);
+    return this.batched(items, async (part) => (await this.req<{ refused: ApiRefusal[] }>("POST", "/api/v2/trash/restore", part)).refused);
   }
 
   async deleteForever(items: ItemRef[]): Promise<ActionResult> {
-    const d = await this.req<{ refused: ApiRefusal[]; failed?: Array<{ fileId?: string; id?: string; error?: string }> }>(
-      "DELETE",
-      "/api/v2/trash",
-      WebBackend.split(items)
-    );
-    this.invalidate();
-    return this.result([...(d.refused ?? []), ...failedAsRefused(d.failed)], items.length);
+    return this.batched(items, async (part) => {
+      const d = await this.req<{ refused: ApiRefusal[]; failed?: Array<{ fileId?: string; id?: string; error?: string }> }>("DELETE", "/api/v2/trash", part);
+      return [...(d.refused ?? []), ...failedAsRefused(d.failed)];
+    });
   }
 
   async emptyTrash(driveId?: DriveId): Promise<ActionResult> {
@@ -485,7 +512,21 @@ export class WebBackend implements DriveBackend {
           this.publish(job);
           continue;
         }
-        const drive = await this.driveFor(job.driveId).catch(() => undefined);
+        // The drive decides the Discord server. Without it, stop: never let the server guess.
+        let drive: Drive | undefined;
+        try {
+          drive = await this.driveFor(job.driveId);
+        } catch (e) {
+          Object.assign(job, { status: "failed", error: `Couldn't check the drive before uploading: ${e instanceof Error ? e.message : String(e)}` });
+          this.publish(job);
+          continue;
+        }
+        if (!drive?.guildId) {
+          Object.assign(job, { status: "failed", error: NOT_IN_DRIVE });
+          this.publish(job);
+          continue;
+        }
+        const guildId = drive.guildId;
         const abort = new AbortController();
         job.abort = abort;
         job.status = "running";
@@ -494,7 +535,7 @@ export class WebBackend implements DriveBackend {
           const fileId = await uploadBlob({
             fetch: this.f,
             baseUrl: this.base,
-            guildId: drive?.guildId ?? null,
+            guildId,
             folder: job.item.folder,
             name: job.item.name,
             file: source.file,

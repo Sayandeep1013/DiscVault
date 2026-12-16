@@ -128,6 +128,8 @@ export function createMockApi(fixture: Fixture = seriesFixture(), clock: () => D
     const files = Array.isArray(b.files) ? (b.files as string[]) : [];
     const folders = Array.isArray(b.folders) ? (b.folders as string[]) : [];
     if (files.length + folders.length === 0) return null;
+    // The server's cap (MAX_ITEMS in apps/web/src/lib/drive-items.ts).
+    if (files.length + folders.length > 500) return null;
     return [...files.map((id) => ({ kind: "file" as const, id })), ...folders.map((id) => ({ kind: "folder" as const, id }))];
   };
   const refusals = (r: { refused: Array<{ kind: "file" | "folder"; id: string; error: string }> }): ApiRefusal[] =>

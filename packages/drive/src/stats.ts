@@ -39,3 +39,18 @@ export function withStats(folders: readonly DriveFolder[], files: readonly Drive
   const by = statsByPath(files);
   return folders.map((f) => ({ ...f, stats: by.get(`${f.driveId}\n${f.path.toLowerCase()}`) ?? { files: 0, bytes: 0, pieces: 0 } }));
 }
+
+/**
+ * Trash's folders with `stats` from the files that went to Trash with them (trashedWith = the folder),
+ * so "Empty Trash" can say how many files go, not only how many rows.
+ */
+export function withTrashStats(folders: readonly DriveFolder[], trashedFiles: readonly DriveFile[]): DriveFolder[] {
+  const by = new Map<string, DriveFile[]>();
+  for (const f of trashedFiles) {
+    if (!f.trashedWith) continue;
+    const list = by.get(f.trashedWith) ?? [];
+    list.push(f);
+    by.set(f.trashedWith, list);
+  }
+  return folders.map((f) => ({ ...f, stats: driveStats(by.get(f.id) ?? []) }));
+}

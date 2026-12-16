@@ -139,6 +139,8 @@ export function runContract(name: string, make: () => Promise<{ backend: DriveBa
     it("sends a file and a folder to Trash, lists them, and restores them in place", async () => {
       const initial = await b.list({ view: "trash" });
       expect(initial.folders.map((f) => f.id)).toEqual(["fo_temp"]);
+      // Temp went with Scratch.txt inside: Empty Trash can say so.
+      expect(initial.folders[0]?.stats).toEqual({ files: 1, bytes: 3_102, pieces: 1 });
       expect(initial.files.map((f) => f.id)).toEqual(["vv_goareel0", "vv_olddraft"]); // newest first; Scratch.txt is inside Temp
       expect(initial.files.map((f) => f.trashedBy)).toEqual([FIXTURE_USERS.priya.id, FIXTURE_USERS.sayan.id]);
 

@@ -1,5 +1,5 @@
 import { baseName, joinPath, parentOf, sameName, splitPath } from "../paths";
-import { withStats } from "../stats";
+import { withStats, withTrashStats } from "../stats";
 import {
   type Account,
   type ActionResult,
@@ -228,9 +228,10 @@ export class FakeStore {
       .map((f) => this.outFolder(f));
   }
   listTrash(driveId?: DriveId): Listing {
-    const folders = this.trashedFolders(driveId);
+    const all = this.trashedFiles(driveId);
+    const folders = withTrashStats(this.trashedFolders(driveId), all);
     const shown = new Set(folders.map((f) => f.id));
-    const files = this.trashedFiles(driveId).filter((f) => !f.trashedWith || !shown.has(f.trashedWith));
+    const files = all.filter((f) => !f.trashedWith || !shown.has(f.trashedWith));
     return { folders, files };
   }
 

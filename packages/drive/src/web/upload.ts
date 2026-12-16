@@ -8,8 +8,11 @@ const ATTEMPTS = 3;
 export interface UploadBlobOptions {
   fetch: typeof fetch;
   baseUrl: string;
-  /** The Discord server to upload into (x-guild-id); null lets the server pick, as old clients do. */
-  guildId: string | null;
+  /**
+   * The Discord server to upload into (x-guild-id). Always sent: without it the server falls back to
+   * your own vault, and a file meant for a friend's drive would land in yours.
+   */
+  guildId: string;
   /** The folder path in the drive ("" for the top). */
   folder: string;
   name: string;
@@ -90,7 +93,7 @@ export async function uploadBlob(o: UploadBlobOptions): Promise<string> {
           signal: o.signal,
           headers: {
             "Content-Type": "application/octet-stream",
-            ...(o.guildId ? { "x-guild-id": o.guildId } : {}),
+            "x-guild-id": o.guildId,
             "x-file-id": fileId,
             "x-chunk-index": String(i),
             "x-file-size": String(size),
@@ -137,7 +140,7 @@ export async function uploadBlob(o: UploadBlobOptions): Promise<string> {
       signal: o.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        ...(o.guildId ? { guildId: o.guildId } : {}),
+        guildId: o.guildId,
         folder: o.folder,
         fileId,
         filename: o.name,

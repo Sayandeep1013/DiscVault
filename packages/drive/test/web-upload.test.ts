@@ -63,6 +63,35 @@ describe("WebBackend.upload", () => {
     expect(api.calls.some((c) => c.path.startsWith("/api/upload"))).toBe(false);
   });
 
+  it("fails a queued file whose drive is gone, and never uploads without a guild", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let held = false;
+    const { api, backend, last } = setup((f) =>
+      (async (u: string | URL | Request, i?: RequestInit) => {
+        if (!held && String(u).includes("/api/upload")) {
+          held = true;
+          await gate;
+        }
+        return f(u, i);
+      }) as typeof fetch
+    );
+    const P = DRIVE_IDS.family;
+    const batch = await backend.upload({ driveId: P, folderId: null }, [item("One.jpg", 10), item("Two.jpg", 10)]);
+    await vi.waitFor(() => expect(last(`${batch}-1`)?.status).toBe("running"));
+    // You leave the drive while the first file is going up; the screens refresh the drives list.
+    await backend.removeMember(P, "100000000000000001");
+    await backend.drives();
+    release();
+    await vi.waitFor(() => expect(last(`${batch}-2`)?.status).toBe("failed"));
+    expect(last(`${batch}-2`)?.error).toMatch(/not in this drive/);
+    const uploads = api.calls.filter((c) => c.path.startsWith("/api/upload"));
+    expect(uploads.every((c) => c.headers["x-guild-id"] || (c.body as { guildId?: string } | null)?.guildId)).toBe(true);
+    expect(api.finalized.some((x) => x.filename === "Two.jpg")).toBe(false);
+  });
+
   it("refuses a drive it can't upload into", async () => {
     const { backend, last } = setup();
     const batch = await backend.upload({ driveId: DRIVE_IDS.film, folderId: null }, [item("x.bin", 10)]);

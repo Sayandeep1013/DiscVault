@@ -7,7 +7,7 @@ export type * from "./types";
 export { DriveError, refOf, TRASH_DAYS } from "./types";
 export type { Capabilities, DriveBackend } from "./backend";
 export * from "./paths";
-export { driveStats, statsByPath, withStats } from "./stats";
+export { driveStats, statsByPath, withStats, withTrashStats } from "./stats";
 export type * as Api from "./api";
 export { WebBackend, type WebBackendOptions } from "./web/WebBackend";
 export { OTHER_DRIVE, WEBHOOK_UPLOAD_LIMIT } from "./web/convert";
