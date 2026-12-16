@@ -25,10 +25,11 @@ import { type MenuAnchor, type MenuEntry, MenuPopup } from "./Menu";
 import { Avatar } from "./People";
 import { PiecesStrip } from "./PiecesStrip";
 
-export type FileColumn = "name" | "pieces" | "size" | "modified" | "uploader" | "more";
+export type FileColumn = "name" | "location" | "pieces" | "size" | "modified" | "uploader" | "more";
 
 const COL_LABEL: Record<FileColumn, string> = {
   name: "Name",
+  location: "Location",
   pieces: "Pieces",
   size: "Size",
   modified: "Added",
@@ -38,6 +39,7 @@ const COL_LABEL: Record<FileColumn, string> = {
 // The name gets the room: pieces stay narrow, and go first when the list is narrow (Details has them).
 const COL_WIDTH: Record<FileColumn, string> = {
   name: "minmax(220px, 1fr)",
+  location: "minmax(120px, 240px)",
   pieces: "minmax(90px, 150px)",
   size: "78px",
   modified: "120px",
@@ -45,7 +47,7 @@ const COL_WIDTH: Record<FileColumn, string> = {
   more: "32px",
 };
 /** Narrower lists than these drop the column (0: never). */
-const COL_HIDE_BELOW: Partial<Record<FileColumn, number>> = { pieces: 780, uploader: 920 };
+const COL_HIDE_BELOW: Partial<Record<FileColumn, number>> = { pieces: 780, uploader: 920, location: 700 };
 const SORTABLE: Partial<Record<FileColumn, SortKey>> = { name: "name", pieces: "pieces", size: "size", modified: "modified" };
 
 /** Shared by FileList and FileGrid. */
@@ -694,6 +696,12 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
             label={`${plural(pieces, "piece")} of up to 9 MB`}
           />
           <span className="dv-row__pn">{formatCount(pieces)}</span>
+        </span>
+      );
+    case "location":
+      return (
+        <span className="dv-row__date" title={item.where}>
+          {item.where ?? ""}
         </span>
       );
     case "size":

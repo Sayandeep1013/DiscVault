@@ -10,12 +10,14 @@ import {
   SegmentedControl,
   SelectionBar,
   type SelectionAction,
+  matchKeys,
   type SortState,
   summarize,
 } from "@discvault/ui";
 import { type KeyboardEvent, type ReactNode, useMemo } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
+import { isSingleKey, useKeys } from "../app/keys";
 import type { Route } from "../app/routes";
 import { type DateField, itemsByKey, keyOf, toFileItem } from "../lib/items";
 
@@ -37,6 +39,15 @@ export interface ItemsViewProps {
   onUp?: () => void;
   /** The command bar (New, Share, view…). While something is selected, the selection's actions take its place. */
   commands?: ReactNode;
+  /** A Location column (drive / folder), for lists that span folders: search results. */
+  showWhere?: boolean;
+}
+
+/** "Sayan's vault / The Series / Book 1": where an item is. */
+export function whereOf(it: DriveItem, drives: readonly Drive[] | undefined): string {
+  const d = drives?.find((x) => x.id === it.driveId)?.name ?? "";
+  const folder = it.kind === "folder" ? it.path.split("/").slice(0, -1) : it.folderPath.split("/");
+  return [d, ...folder].filter(Boolean).join(" / ");
 }
 
 const NOT_YOURS = "Only the uploader or the drive's owner can change this";
@@ -71,6 +82,7 @@ export function useViewSort(): [SortState, (s: SortState) => void, string] {
 /** The right end of every command bar: sort (the grid has no headers to click), list or grid, Details. */
 export function ViewControls() {
   const { view, setView, panel, setPanel } = useDrive();
+  const keys = useKeys();
   const [sort, setSort, kind] = useViewSort();
   const by = (key: SortState["key"], label: string): MenuEntry => ({
     id: `sort-${key}`,
@@ -109,7 +121,7 @@ export function ViewControls() {
           { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
         ]}
       />
-      <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
+      <IconButton icon="details" label="Details" keys={keys.details} pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
     </>
   );
 }
@@ -118,14 +130,22 @@ export function ViewControls() {
 export function ItemsView(p: ItemsViewProps) {
   const ctx = useDrive();
   const actions = useActions();
+  const keys = useKeys();
   const byKey = useMemo(() => itemsByKey(p.items), [p.items]);
   const meId = ctx.me?.id;
   const now = ctx.now();
   const today = now.toDateString();
+  const drives = ctx.drives;
   const rows = useMemo(
-    () => [...p.items.map((i) => toFileItem(i, p.dateField, { me: meId, now })), ...(p.extraRows ?? [])],
+    () => [
+      ...p.items.map((i) => {
+        const f = toFileItem(i, p.dateField, { me: meId, now });
+        return p.showWhere ? { ...f, where: whereOf(i, drives) } : f;
+      }),
+      ...(p.extraRows ?? []),
+    ],
     // biome-ignore lint/correctness/useExhaustiveDependencies: the day, not the millisecond, changes what rows say
-    [p.items, p.extraRows, p.dateField, meId, today]
+    [p.items, p.extraRows, p.dateField, meId, today, p.showWhere, drives]
   );
   const pick = (fs: FileItem[]) => fs.map((f) => byKey.get(f.id)).filter((x): x is DriveItem => !!x);
   const sel = useMemo(() => [...p.selected].map((k) => byKey.get(k)).filter((x): x is DriveItem => !!x), [p.selected, byKey]);
@@ -167,8 +187,8 @@ export function ItemsView(p: ItemsViewProps) {
         : []),
       { id: "move", label: "Move…", icon: "move", disabled: !!cantMove(its), why: cantMove(its) },
       { id: "star", label: starred ? "Remove from Starred" : "Star", icon: starred ? "starFill" : "star", keys: "S" },
-      ...(one ? [{ id: "link", label: "Copy link", icon: "link" as const, keys: "Ctrl+L" }] : []),
-      { id: "details", label: "Details", icon: "info", keys: "Ctrl+I" },
+      ...(one ? [{ id: "link", label: "Copy link", icon: "link" as const, keys: keys.copyLink }] : []),
+      { id: "details", label: "Details", icon: "info", keys: keys.details },
       { type: "separator" },
       { id: "trash", label: "Move to Trash", icon: "trash", danger: true, keys: "Del", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS },
     ];
@@ -283,17 +303,22 @@ export function ItemsView(p: ItemsViewProps) {
           },
         }
       : {}),
+    // Keys that belong to the list (it has focus): Backspace or Alt+Up, S, copy link, and Details
+    // where Details is a single key ("I" on the website).
     onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
       const k = e.key.toLowerCase();
-      if (k === "backspace" && p.onUp) {
+      if ((k === "backspace" || (k === "arrowup" && e.altKey)) && p.onUp) {
         e.preventDefault();
         p.onUp();
-      } else if (k === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && sel.length && p.mode !== "trash") {
+      } else if (k === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && sel.length && p.mode !== "trash") {
         e.preventDefault();
         run("star", sel);
-      } else if (k === "l" && (e.ctrlKey || e.metaKey) && sel.length === 1) {
+      } else if (matchKeys(e, keys.copyLink) && sel.length === 1) {
         e.preventDefault();
         run("link", sel);
+      } else if (isSingleKey(keys.details) && matchKeys(e, keys.details)) {
+        e.preventDefault();
+        ctx.setPanel(ctx.panel === "details" ? null : "details");
       }
     },
   };
@@ -318,7 +343,13 @@ export function ItemsView(p: ItemsViewProps) {
             {...common}
             now={now}
             // "Added by" only where more than one person adds things.
-            columns={p.drive && p.drive.memberCount <= 1 ? ["name", "pieces", "size", "modified", "more"] : undefined}
+            columns={
+              p.showWhere
+                ? ["name", "location", "size", "modified", "more"]
+                : p.drive && p.drive.memberCount <= 1
+                  ? ["name", "pieces", "size", "modified", "more"]
+                  : undefined
+            }
             {...(p.mode === "trash"
               ? { columnLabels: { modified: "Deleted" }, columnWidths: { pieces: "minmax(90px, 170px)", modified: "minmax(220px, 300px)" } }
               : p.dateField === "opened"

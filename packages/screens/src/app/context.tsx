@@ -1,21 +1,24 @@
 "use client";
-import type {
-  Account,
-  ConnectionState,
-  Drive,
-  DriveBackend,
-  DriveError,
-  DriveFolder,
-  DriveItem,
-  FolderRef,
-  Listing,
-  Place,
-  Transfer,
+import {
+  type Account,
+  type ConnectionState,
+  type Drive,
+  type DriveBackend,
+  type DriveError,
+  type DriveFile,
+  type DriveFolder,
+  type DriveItem,
+  type FolderRef,
+  folderAt,
+  indexFolders,
+  type Listing,
+  type Place,
+  type Transfer,
 } from "@discvault/drive";
 import type { SortState, Theme } from "@discvault/ui";
 import { createContext, useContext } from "react";
 import type { Pickers, UploadEntry } from "../lib/pick";
-import type { DriveNav } from "./routes";
+import type { DriveNav, SearchRoute } from "./routes";
 import { type DriveStore, useResource } from "./store";
 
 /** Links to pages the host app owns (the website's sign-in, setup, settings and help pages). */
@@ -42,6 +45,8 @@ export type DialogState =
   | { kind: "invite"; driveId: string }
   | { kind: "join" }
   | { kind: "keys" }
+  /** Copy didn't work (no clipboard permission): the link in a field to copy by hand. */
+  | { kind: "copy"; title: string; url: string }
   | {
       kind: "confirm";
       title: string;
@@ -73,6 +78,9 @@ export interface DriveContextValue {
   /** The sort each kind of view keeps ("folder", "recent", "trash"…), remembered between visits. */
   sorts: Readonly<Record<string, SortState>>;
   setSort: (kind: string, s: SortState) => void;
+  /** Shortcuts without Ctrl or Alt ("Shift+F", "/", "?") are on; they can be turned off (remembered). */
+  singleKeys: boolean;
+  setSingleKeys: (on: boolean) => void;
   panel: Panel;
   setPanel: (p: Panel) => void;
   dialog: DialogState | null;
@@ -112,4 +120,57 @@ export function useFolders(driveId: string | null | undefined) {
 export function useListing(place: Place | null) {
   const { store, backend } = useDrive();
   return useResource<Listing>(store, place ? placeKey(place) : null, () => backend.list(place as Place));
+}
+
+/** The type filter, for results filtered here (the server filters its own). */
+function kindMatches(type: SearchRoute["type"], it: DriveItem): boolean {
+  if (!type) return true;
+  if (type === "folder") return it.kind === "folder";
+  if (it.kind !== "file") return false;
+  if (type === "file") return true;
+  const m = it.mimeType;
+  if (type === "video" || type === "audio" || type === "image") return m.startsWith(`${type}/`);
+  if (type === "document") return m.startsWith("text/") || m === "application/pdf" || m.includes("officedocument");
+  return /zip|rar|7z|tar|gzip/.test(m);
+}
+
+/**
+ * Search results as a listing (folders, files), for the results view and its selection. Everywhere
+ * or in a drive: the server's search. In a folder: that folder and the ones below it, read here, so
+ * nothing is lost to the server's top-200 cut (a very big folder tree falls back to the server).
+ */
+export function useSearchListing(route: SearchRoute | null) {
+  const { store, backend } = useDrive();
+  const q = route?.q.trim() ?? "";
+  const key = route && (q || route.type) ? `search:${route.type ?? ""}:${route.driveId ?? ""}:${(route.path ?? []).join("/")}:${q}` : null;
+  return useResource<Listing>(store, key, async () => {
+    const r = route as SearchRoute;
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const named = (name: string) => words.every((w) => name.toLowerCase().includes(w));
+    if (r.driveId && r.path?.length) {
+      const all = await backend.folders(r.driveId);
+      const start = folderAt(indexFolders(all), r.path);
+      if (!start) return { folders: [], files: [] };
+      const below = all.filter((f) => f.path === start.path || f.path.startsWith(`${start.path}/`));
+      if (below.length <= 60) {
+        const lists = await Promise.all(below.map((f) => backend.list({ view: "folder", driveId: r.driveId as string, folderId: f.id })));
+        return {
+          folders: below.filter((f) => f.id !== start.id && named(f.name) && kindMatches(r.type, f)),
+          files: lists.flatMap((l) => l.files).filter((f) => named(f.name) && kindMatches(r.type, f)),
+        };
+      }
+    }
+    const hits = await backend.search({ q, type: r.type, driveId: r.driveId, limit: 200 });
+    const under = (r.path ?? []).join("/");
+    const inScope = (it: DriveItem) => {
+      if (!under) return true;
+      const at = it.kind === "folder" ? it.path : it.folderPath;
+      return at === under ? it.kind !== "folder" : at.startsWith(`${under}/`) || at === under;
+    };
+    const items = hits.map((h) => h.item).filter(inScope);
+    return {
+      folders: items.filter((i): i is DriveFolder => i.kind === "folder"),
+      files: items.filter((i): i is DriveFile => i.kind === "file"),
+    };
+  });
 }

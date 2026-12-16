@@ -25,6 +25,8 @@ export interface FileItem {
   /** Shown in the date column in place of `modified`: "Deleted 14 Dec · gone in 28 days". `modified` still sorts. */
   dateText?: string;
   uploader?: Person;
+  /** Where it is ("Sayan's vault / The Series"), for lists that span folders (search results). */
+  where?: string;
   starred?: boolean;
   /** While uploading or downloading: the state of each piece. */
   pieceStates?: PieceState[];

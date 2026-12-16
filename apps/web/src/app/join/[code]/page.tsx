@@ -66,7 +66,14 @@ export default function JoinPage() {
   }, [code, accept]);
 
   return (
-    <Split claim="A friend shared a drive with you. Its files stay in their Discord server, in pieces; you can open and download every one.">
+    <Split
+      claim={
+        // A dead link shouldn't promise a drive: say what DiscVault is instead.
+        state.kind === "invalid"
+          ? "DiscVault keeps files in pieces on a Discord server. Invite links can expire or be revoked; ask whoever sent it for a new one."
+          : "A friend shared a drive with you. Its files stay in their Discord server, in pieces; you can open and download every one."
+      }
+    >
       <JoinView
         state={state}
         code={code}

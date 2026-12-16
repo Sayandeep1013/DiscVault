@@ -203,7 +203,8 @@ export function useActions() {
           await navigator.clipboard.writeText(url);
           toast.show({ icon: "link", message: "Link copied. People in this drive can open it." });
         } catch {
-          toast.show({ icon: "link", message: url, duration: 10000 });
+          // A toast can't be selected and goes away: give the link a field to copy it from.
+          ctx.openDialog({ kind: "copy", title: `Copy the link to “${it.name}”`, url });
         }
       },
       async createFolder(at: FolderRef, name: string): Promise<string | null> {
