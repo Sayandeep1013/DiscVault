@@ -288,7 +288,7 @@ export function FolderDownloadDialog({ folder, onClose }: { folder: DriveFolder;
       <div className="dv-fdl">
         <Stats plan={plan} />
         <p className="dv-fdl__p">
-          Your browser asks for a folder on your computer. DiscVault makes “{plan.root}” in it, with {plan.folders ? `all ${plural(plan.folders, "folder")} inside` : "its files"},
+          Your browser asks for a folder on your computer. DiscVault makes “{plan.root}” in it, with {plan.folders === 1 ? "the folder inside" : plan.folders ? `all ${plural(plan.folders, "folder")} inside` : "its files"},
           and saves every file in its place.
           {plan.renamed ? ` ${plural(plan.renamed, "name")} change${plan.renamed === 1 ? "s" : ""} to fit Windows.` : ""} If something of the same name is
           already there, it stays, and the new one is saved beside it with a number.
@@ -346,7 +346,7 @@ function Stats({ plan }: { plan: DownloadPlan }) {
     <div className="dv-up__stats dv-fdl__stats">
       <div>
         <b className="dv-num">{formatCount(plan.files.length)}</b>
-        <span>files</span>
+        <span>{plan.files.length === 1 ? "file" : "files"}</span>
       </div>
       <div>
         <b className="dv-num">{formatSize(plan.bytes)}</b>
