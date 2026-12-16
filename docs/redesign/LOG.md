@@ -8,5 +8,8 @@ What was merged or released for the redesign (`PLAN.md`), how each was checked, 
 | 16 Dec | **Relay Worker deployed** (owner's OK): `discvault-discord-relay` version `1a9aedf2`, cron `*/10 * * * *` | — | — | Without the key the relay still answers 403. The server was asleep at deploy (13.5 s to answer). After 25 idle minutes it answered in 1.3 s, then 0.38 s |
 | 16 Dec | **Released desktop 0.1.4** (tag `desktop-v0.1.4`, Latest) | `1f35598` | Release 49747173582 | The new release step "Check installed copies can see this version" passed |
 | 16 Dec | **G1** The owner picked Pieces + Drive habits | — | — | — |
+| 16 Dec | **#40** T1.1-T1.2: new crate `crates/engine` (worker, store, platform and data types; no egui). The worker repaints through a `Waker` callback. No user-facing change, so no release | `59856ce` | Desktop 49748851348, 49748844869 (193 tests, the same as before) | Live driver from this PR's build: ALL ok (30 MB upload in 15 s, download with the same SHA-256 `faf806bf…`, delete, cancel with cleanup, sign-out) |
+
+Exe size is 14.85 MB against the 15 MB budget: only 0.15 MB of headroom until the Tauri app replaces the egui exe (T2). Don't add to the egui app meanwhile.
 
 Render's free hours on 16 Dec: 354.1 of 750 used, shared with ReelSharing-backend. Check again around 24 Dec that the month stays under 750.
