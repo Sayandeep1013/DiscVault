@@ -592,7 +592,17 @@ impl Hands {
 
     async fn start(self: &Arc<Self>) {
         let jobs = upload::saved_jobs(&store::transfers_dir(&self.dir)).await;
-        let Some(token) = self.slot.as_ref().and_then(platform::SessionSlot::read) else {
+        let saved = self.slot.as_ref().map(platform::SessionSlot::lookup);
+        if let Some(Err(e)) = &saved {
+            // Credential Manager couldn't say: that's not a sign-out, so this
+            // account's unfinished uploads and delete list stay for next time
+            tracing::warn!("couldn't read the saved sign-in: {e}");
+            self.gate(Gate::Welcome(Step::Failed(format!(
+                "{e}. Your files are safe: restart DiscVault to try again."
+            ))));
+            return;
+        }
+        let Some(token) = saved.and_then(Result::ok).flatten() else {
             // unfinished uploads belong to whoever signed out; never post them elsewhere
             for job in jobs {
                 upload::forget_job(&store::transfers_dir(&self.dir), &job.file_id).await;

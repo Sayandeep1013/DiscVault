@@ -1349,7 +1349,10 @@ impl Hub {
         let rec = self.index().get(id).cloned();
         let live = lock(&self.live).get(id).cloned();
         match (rec, live) {
-            (Some(rec), Some(live)) => self.store.signed_in(&rec) && self.signed_in_now(&rec, Some(&live)),
+            (Some(rec), Some(live)) => {
+                // a sign-in that can't be read isn't taken for ended
+                self.store.sign_in_known(&rec) != Some(false) && self.signed_in_now(&rec, Some(&live))
+            }
             _ => false,
         }
     }
@@ -2627,6 +2630,60 @@ mod engine_tests {
         assert!(t.hub.rows()[0].signed_in);
         assert_eq!(store::load_cache(t.data.path()).unwrap().username, "rein1013");
         assert!(!t.data.path().join("accounts").join("111").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_that_cant_be_read_keeps_its_unfinished_work() {
+        let data = tempfile::tempdir().unwrap();
+        let transfers = store::transfers_dir(data.path());
+        std::fs::create_dir_all(&transfers).unwrap();
+        let job = vault_core::upload::UploadJob {
+            file_id: "f1".into(),
+            path: data.path().join("big.bin"),
+            title: "big.bin".into(),
+            size: 10,
+            modified_secs: 1,
+            mime_type: "application/octet-stream".into(),
+            piece_size: 10,
+            total: 1,
+            webhook_id: "w".into(),
+            guild_id: "g".into(),
+            channel_id: "c".into(),
+            created_at: "2026-12-16T10:00:00Z".into(),
+            done: std::collections::BTreeMap::new(),
+            posted: None,
+            owner: Some("111".into()),
+            folder: String::new(),
+        };
+        std::fs::write(transfers.join("f1.json"), serde_json::to_string(&job).unwrap()).unwrap();
+        let creds = Arc::new(MemoryCredentials::default());
+        creds.write("DiscVault/session", A.0).unwrap();
+        creds.fail_reads(true);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let sink: Sink = Box::new(move |e| {
+            lock(&seen).push(e);
+            true
+        });
+        let hands = Arc::new(Hands::for_account(
+            sink,
+            data.path().to_owned(),
+            2,
+            Arc::new(ApiClient::with_base("http://127.0.0.1:9", Duration::from_secs(1))),
+            Some(SessionSlot::new(creds.clone(), "DiscVault/session")),
+            None,
+        ));
+        hands.handle(Cmd::Start).await;
+        assert!(transfers.join("f1.json").exists(), "its unfinished upload is kept");
+        assert!(
+            lock(&events)
+                .iter()
+                .any(|e| matches!(e, Event::Gate(Gate::Welcome(Step::Failed(m))) if m.contains("restart DiscVault"))),
+            "{:?}",
+            lock(&events)
+        );
+        creds.fail_reads(false);
+        assert_eq!(creds.read("DiscVault/session").as_deref(), Some(A.0), "and its sign-in");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
