@@ -102,11 +102,11 @@ Each item is one PR with CI green, plus the live check named. The merge and rele
 - [ ] **G3** Logo mark and app icon in the chosen direction (SVG, .ico, favicon).
 
 ### Server
-- [ ] **F1** `folders` table + backfill + create, rename, move, delete API. Check: Postgres integration tests (CI), then live on DV Share Test.
-- [ ] **F2** Batch upload API (folder trees). Check: integration test with the 5-layer series tree (320 files).
-- [ ] **F3** Trash (`trashed_at`, restore, empty, 30-day purge). Check: tests; live trash → restore → purge leaves no pieces in Discord.
-- [ ] **F4** Stars and Recent. Check: tests.
-- [ ] **F5** Search API with `pg_trgm`. Check: tests; under 200 ms on 10,000 files.
+- [x] **F1** `folders` table + backfill + create, rename, move, delete API. Check: Postgres integration tests (CI), then live on DV Share Test.
+- [x] **F2** (server side; client use in T3) Batch upload API (folder trees). Check: integration test with the 5-layer series tree (320 files).
+- [x] **F3** Trash (`trashed_at`, restore, empty, 30-day purge). Check: tests; live trash → restore → purge leaves no pieces in Discord.
+- [x] **F4** Stars and Recent. Check: tests.
+- [x] **F5** Search API with `pg_trgm`. Check: tests; under 200 ms on 10,000 files.
 
 ### Desktop on the shared UI (order and detail: ARCHITECTURE.md)
 - [ ] **T1** Tauri shell, a vertical slice: sign in, the file list from the shared UI, one upload through the Rust engine. Check: CI build; the e2e driver against it.
