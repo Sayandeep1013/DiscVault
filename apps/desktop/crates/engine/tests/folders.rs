@@ -1,7 +1,10 @@
 //! Whole-folder upload and download (T3) against a fake DiscVault server and a
 //! fake Discord: a 3-level tree goes up, comes back down byte for byte, and a
 //! second run of either skips what is already there. Stop carries on later;
-//! cancel removes what half-sent files put in Discord.
+//! cancel removes what half-sent files put in Discord, also after a stop or a
+//! failure. One folder isn't uploaded twice at once, a download never takes a
+//! file for the same by its size alone, and a folder that got files meanwhile
+//! is never deleted for good.
 
 use std::{
     collections::BTreeMap,
@@ -14,7 +17,7 @@ use std::{
 };
 
 use discvault_engine::{
-    folders::{Access, Batches, Folders, Host},
+    folders::{Access, Batches, Folders, Host, PART_SUFFIX},
     model::{BatchState, BatchSummary, FolderDownload, FolderEvent, FolderUpload, ItemState},
 };
 use serde_json::{json, Value};
@@ -37,6 +40,13 @@ struct Store {
     /// (id, path)
     folders: Vec<(String, String)>,
     next: u64,
+    /// The file list answers empty (files that arrive after it was read).
+    hide_files: bool,
+    /// Saving a file of this title is refused (400).
+    refuse_title: Option<String>,
+    /// Folders brought back from Trash, and deleted for good.
+    restores: usize,
+    purges: usize,
 }
 
 impl Store {
@@ -130,6 +140,9 @@ impl Respond for FakeVault {
             ("POST", "/api/v2/files") => {
                 let b = body();
                 assert_eq!(b["guildId"], GUILD);
+                if st.refuse_title.as_deref() == b["manifest"]["title"].as_str() {
+                    return ResponseTemplate::new(400).set_body_json(json!({ "error": "Not this one" }));
+                }
                 st.next += 1;
                 let n = st.next;
                 let folder = b["folder"].as_str().unwrap_or("").to_owned();
@@ -140,7 +153,40 @@ impl Respond for FakeVault {
                 }));
                 ResponseTemplate::new(200).set_body_json(json!({ "ok": true }))
             }
+            ("GET", "/api/v2/files") if st.hide_files => {
+                ResponseTemplate::new(200).set_body_json(json!({ "files": [] }))
+            }
             ("GET", "/api/v2/files") => ResponseTemplate::new(200).set_body_json(json!({ "files": st.files })),
+            ("GET", p) if p.starts_with("/api/v2/files/") && p.ends_with("/links") => {
+                ResponseTemplate::new(401).set_body_json(json!({ "error": "Not signed in" }))
+            }
+            ("DELETE", p) if p.starts_with("/api/v2/folders/") => {
+                let id = p.rsplit('/').next().unwrap();
+                let Some((_, path)) = st.folders.iter().find(|(i, _)| i == id).cloned() else {
+                    return ResponseTemplate::new(404).set_body_json(json!({ "error": "Folder not found" }));
+                };
+                let inside = |p: &str| {
+                    let (p, root) = (p.to_lowercase(), path.to_lowercase());
+                    p == root || p.starts_with(&format!("{root}/"))
+                };
+                let folders = st.folders.iter().filter(|(_, p)| inside(p)).count();
+                let files = st
+                    .files
+                    .iter()
+                    .filter(|f| inside(f["folder"].as_str().unwrap()))
+                    .count();
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "ok": true, "trashed": { "folders": folders, "files": files } }))
+            }
+            ("POST", "/api/v2/trash/restore") => {
+                st.restores += 1;
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "restored": { "files": [], "folders": [] }, "refused": [] }))
+            }
+            ("DELETE", "/api/v2/trash") => {
+                st.purges += 1;
+                ResponseTemplate::new(200).set_body_json(json!({ "ok": true }))
+            }
             ("GET", "/api/v2/folders") => {
                 let folders: Vec<Value> = st
                     .folders
@@ -174,7 +220,9 @@ struct FakeDiscord {
     origin: String,
     seen: Discord,
     next: AtomicU64,
+    /// Each post takes this long, and each piece fetched from the CDN `cdn_delay`.
     delay: Duration,
+    cdn_delay: Duration,
 }
 
 impl Respond for FakeDiscord {
@@ -192,7 +240,9 @@ impl Respond for FakeDiscord {
                     return ResponseTemplate::new(404).set_body_json(json!({ "code": 10008 }));
                 };
                 if path.starts_with("/cdn/") {
-                    return ResponseTemplate::new(200).set_body_bytes(p.1.clone());
+                    return ResponseTemplate::new(200)
+                        .set_body_bytes(p.1.clone())
+                        .set_delay(self.cdn_delay);
                 }
                 ResponseTemplate::new(200).set_body_json(json!({
                     "id": p.2,
@@ -269,6 +319,10 @@ struct Bench {
 }
 
 async fn bench(post_delay: Duration) -> Bench {
+    bench_with(post_delay, Duration::ZERO).await
+}
+
+async fn bench_with(post_delay: Duration, cdn_delay: Duration) -> Bench {
     let vault_server = MockServer::start().await;
     let store = Arc::new(Mutex::new(Store::default()));
     Mock::given(any())
@@ -283,6 +337,7 @@ async fn bench(post_delay: Duration) -> Bench {
             seen: discord.clone(),
             next: AtomicU64::new(0),
             delay: post_delay,
+            cdn_delay,
         })
         .mount(&discord_server)
         .await;
@@ -332,21 +387,44 @@ async fn bench(post_delay: Duration) -> Bench {
     }
 }
 
-impl Bench {
-    /// Waits (up to 30 s) for the batch's summary.
-    async fn summary(&self, batch: &str) -> BatchSummary {
-        let give_up = Instant::now() + Duration::from_secs(30);
-        loop {
-            let found = self.host.events.lock().unwrap().iter().find_map(|e| match e {
-                FolderEvent::Summary(s) if s.batch == batch => Some(s.clone()),
-                _ => None,
-            });
-            if let Some(s) = found {
-                return s;
-            }
-            assert!(Instant::now() < give_up, "no summary for {batch} in 30 s");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+/// Waits (up to 30 s) for a summary of the batch that `want` takes.
+async fn summary_of(host: &TestHost, batch: &str, want: impl Fn(&BatchSummary) -> bool) -> BatchSummary {
+    let give_up = Instant::now() + Duration::from_secs(30);
+    loop {
+        let found = host.events.lock().unwrap().iter().find_map(|e| match e {
+            FolderEvent::Summary(s) if s.batch == batch && want(s) => Some(s.clone()),
+            _ => None,
+        });
+        if let Some(s) = found {
+            return s;
         }
+        assert!(Instant::now() < give_up, "no such summary for {batch} in 30 s");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+impl Bench {
+    /// Waits (up to 30 s) for the batch's first summary.
+    async fn summary(&self, batch: &str) -> BatchSummary {
+        summary_of(&self.host, batch, |_| true).await
+    }
+
+    /// Waits (up to 30 s) for the batch's summary with this state.
+    async fn ended(&self, batch: &str, state: BatchState) -> BatchSummary {
+        summary_of(&self.host, batch, |s| s.state == state).await
+    }
+
+    /// The same drive and servers, with a changed sign-in.
+    fn other(&self, change: impl FnOnce(&mut Access)) -> (Arc<TestHost>, Folders) {
+        let mut access = self.host.access.clone();
+        change(&mut access);
+        let host = Arc::new(TestHost {
+            access,
+            events: Mutex::new(Vec::new()),
+            batches: Batches::default(),
+        });
+        let folders = Folders::new(host.clone(), tokio::runtime::Handle::current());
+        (host, folders)
     }
 
     /// Waits until some bytes of the batch have moved.
@@ -607,4 +685,265 @@ async fn a_drive_without_a_vault_channel_says_so() {
         other => panic!("{other:?}"),
     }
     assert!(b.store.lock().unwrap().files.is_empty());
+}
+
+/// Every message posted to the fake Discord, and whether it is deleted.
+fn posts_and_deletes(b: &Bench) -> (Vec<(String, String)>, Vec<String>) {
+    let posts = b
+        .discord
+        .posts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| (p.0.clone(), p.2.clone()))
+        .collect();
+    (posts, b.discord.deletes.lock().unwrap().clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_after_stop_removes_what_reached_discord() {
+    let b = bench(Duration::from_millis(40)).await;
+    let top = b.dir.path().join("src").join("Big");
+    write(&top.join("Part/Big.bin"), &bytes(40_000, 9));
+
+    let id = b.upload(&top);
+    b.moving(&id).await;
+    assert!(b.folders.stop(&id));
+    assert_eq!(b.summary(&id).await.state, BatchState::Stopped);
+    assert_eq!(b.saved_jobs(), 1);
+
+    // cancel of the stopped batch throws its half-sent file away
+    assert!(b.folders.cancel(&id));
+    b.ended(&id, BatchState::Cancelled).await;
+    assert_eq!(b.saved_jobs(), 0);
+    let (posts, deleted) = posts_and_deletes(&b);
+    assert!(!posts.is_empty());
+    for (name, m) in &posts {
+        assert!(deleted.contains(m), "{name} ({m}) stayed in Discord");
+    }
+    assert!(b
+        .folders
+        .items(&id, 0, 10)
+        .iter()
+        .all(|i| i.state == ItemState::Cancelled));
+    assert!(b.store.lock().unwrap().files.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_of_a_batch_with_failed_files_removes_their_pieces() {
+    let b = bench(Duration::ZERO).await;
+    let top = b.dir.path().join("src").join("Mixed");
+    write(&top.join("good.bin"), &bytes(2_500, 1));
+    write(&top.join("bad.bin"), &bytes(2_500, 2));
+    b.store.lock().unwrap().refuse_title = Some("bad.bin".into());
+
+    let id = b.upload(&top);
+    let s = b.summary(&id).await;
+    assert_eq!(
+        (&s.state, s.files_done, s.failed.len()),
+        (&BatchState::Done, 1, 1),
+        "{s:?}"
+    );
+    // bad.bin is all in Discord, waiting for a next run to save it
+    assert_eq!(b.saved_jobs(), 1);
+
+    assert!(b.folders.cancel(&id));
+    b.ended(&id, BatchState::Cancelled).await;
+    assert_eq!(b.saved_jobs(), 0);
+    let good = b.store.lock().unwrap().files[0]["manifest"]["fileId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (posts, deleted) = posts_and_deletes(&b);
+    for (name, m) in &posts {
+        if name.starts_with(&good) {
+            assert!(!deleted.contains(m), "{name} of the saved file was deleted");
+        } else {
+            assert!(deleted.contains(m), "{name} ({m}) stayed in Discord");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_after_a_stopped_download_removes_its_temp_file() {
+    let b = bench_with(Duration::ZERO, Duration::from_millis(40)).await;
+    let top = b.dir.path().join("src").join("Big");
+    write(&top.join("Big.bin"), &bytes(40_000, 3));
+    assert_eq!(b.summary(&b.upload(&top)).await.state, BatchState::Done);
+
+    let dest = b.dir.path().join("down");
+    let id = b.download("Big", &dest);
+    b.moving(&id).await;
+    assert!(b.folders.stop(&id));
+    assert_eq!(b.summary(&id).await.state, BatchState::Stopped);
+    let part = dest.join("Big").join(format!("Big.bin{PART_SUFFIX}"));
+    assert!(part.is_file(), "the stopped file keeps its checked pieces");
+
+    assert!(b.folders.cancel(&id));
+    b.ended(&id, BatchState::Cancelled).await;
+    assert!(!part.exists());
+    assert!(!dest.join("Big").join("Big.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_already_uploading_is_not_uploaded_twice_at_once() {
+    let b = bench(Duration::from_millis(20)).await;
+    let top = b.dir.path().join("src").join("Big");
+    write(&top.join("Part/Big.bin"), &bytes(20_000, 9));
+
+    let (one, two) = (b.upload(&top), b.upload(&top));
+    let (one, two) = (b.summary(&one).await, b.summary(&two).await);
+    // one of them goes; the other is refused, whichever started second
+    let (went, refused) = if one.state == BatchState::Done {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!((&went.state, went.files_done), (&BatchState::Done, 1), "{went:?}");
+    match &refused.state {
+        BatchState::Failed { message } => assert!(message.contains("already uploading"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(b.store.lock().unwrap().files.len(), 1);
+    // 20 pieces and a manifest, sent once
+    assert_eq!(b.discord.posts.lock().unwrap().len(), 21);
+    assert!(b.discord.deletes.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_of_a_stopped_batch_leaves_alone_what_another_batch_carries_on() {
+    let b = bench(Duration::from_millis(40)).await;
+    let top = b.dir.path().join("src").join("Big");
+    let data = bytes(40_000, 9);
+    write(&top.join("Part/Big.bin"), &data);
+
+    let first = b.upload(&top);
+    b.moving(&first).await;
+    b.folders.stop(&first);
+    assert_eq!(b.summary(&first).await.state, BatchState::Stopped);
+
+    // the same upload again carries the half-sent file on…
+    let second = b.upload(&top);
+    b.moving(&second).await;
+    // …so cancelling the stopped one no longer throws it away
+    assert!(b.folders.cancel(&first));
+    b.ended(&first, BatchState::Cancelled).await;
+    let done = b.summary(&second).await;
+    assert_eq!((&done.state, done.files_done), (&BatchState::Done, 1), "{done:?}");
+    assert!(b.discord.deletes.lock().unwrap().is_empty());
+    assert_eq!(b.saved_jobs(), 0);
+
+    let dest = b.dir.path().join("down");
+    let id = b.download("Big", &dest);
+    assert_eq!(b.summary(&id).await.files_done, 1);
+    assert_eq!(std::fs::read(dest.join("Big/Part/Big.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_got_files_after_the_check_is_never_deleted_for_good() {
+    let b = bench(Duration::ZERO).await;
+    let top = series(&b.dir.path().join("src"));
+    assert_eq!(b.summary(&b.upload(&top)).await.state, BatchState::Done);
+
+    // the list read for the check has no files, but they are there by the time
+    // the folder goes to Trash: it comes back, and nothing is purged
+    b.store.lock().unwrap().hide_files = true;
+    let e = b.folders.remove_empty_folder(DRIVE, "The Series").await.unwrap_err();
+    assert!(e.contains("added"), "{e}");
+    {
+        let st = b.store.lock().unwrap();
+        assert_eq!((st.restores, st.purges), (1, 0));
+    }
+
+    // a folder that is empty goes for good, with the folder inside it
+    {
+        let mut st = b.store.lock().unwrap();
+        st.hide_files = false;
+        st.ensure("Empty/Inner");
+    }
+    assert_eq!(b.folders.remove_empty_folder(DRIVE, "Empty").await, Ok(2));
+    assert_eq!(b.store.lock().unwrap().purges, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_file_is_told_by_its_content_not_its_size() {
+    let b = bench(Duration::ZERO).await;
+    let top = b.dir.path().join("src").join("Box");
+    let data = bytes(2_500, 6);
+    write(&top.join("x.bin"), &data);
+    assert_eq!(b.summary(&b.upload(&top)).await.state, BatchState::Done);
+    let dest = b.dir.path().join("down");
+    assert_eq!(b.summary(&b.download("Box", &dest)).await.files_done, 1);
+
+    // another file of the same name and size here: it stays as it is, and the
+    // drive's file goes beside it
+    let mine = bytes(2_500, 7);
+    std::fs::write(dest.join("Box/x.bin"), &mine).unwrap();
+    let s = b.summary(&b.download("Box", &dest)).await;
+    assert_eq!((s.files_done, s.files_skipped), (1, 0), "{s:?}");
+    assert_eq!(std::fs::read(dest.join("Box/x.bin")).unwrap(), mine);
+    assert_eq!(std::fs::read(dest.join("Box/x (2).bin")).unwrap(), data);
+    // again: the copy beside it is the same file
+    let s = b.summary(&b.download("Box", &dest)).await;
+    assert_eq!((s.files_done, s.files_skipped), (0, 1), "{s:?}");
+
+    // a website upload has no whole-file hash: its pieces' hashes tell
+    for f in b.store.lock().unwrap().files.iter_mut() {
+        f["manifest"]["fileSha256"] = json!("");
+    }
+    let s = b.summary(&b.download("Box", &dest)).await;
+    assert_eq!((s.files_done, s.files_skipped), (0, 1), "{s:?}");
+    std::fs::write(dest.join("Box/x (2).bin"), &mine).unwrap();
+    let s = b.summary(&b.download("Box", &dest)).await;
+    assert_eq!((s.files_done, s.files_skipped), (1, 0), "{s:?}");
+    assert_eq!(std::fs::read(dest.join("Box/x (3).bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_users_part_file_is_never_touched() {
+    let b = bench(Duration::ZERO).await;
+    let top = b.dir.path().join("src").join("Box");
+    let data = bytes(2_500, 8);
+    write(&top.join("a.bin"), &data);
+    assert_eq!(b.summary(&b.upload(&top)).await.state, BatchState::Done);
+
+    let dest = b.dir.path().join("down");
+    write(&dest.join("Box/a.bin.part"), b"my own notes");
+    let s = b.summary(&b.download("Box", &dest)).await;
+    assert_eq!((&s.state, s.files_done), (&BatchState::Done, 1), "{s:?}");
+    assert_eq!(std::fs::read(dest.join("Box/a.bin")).unwrap(), data);
+    assert_eq!(std::fs::read(dest.join("Box/a.bin.part")).unwrap(), b"my own notes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signed_out_download_stops_the_batch_once() {
+    let b = bench(Duration::ZERO).await;
+    let top = series(&b.dir.path().join("src"));
+    assert_eq!(b.summary(&b.upload(&top)).await.state, BatchState::Done);
+
+    // without this vault, every piece comes through the server, which says
+    // the sign-in ended
+    let (host, folders) = b.other(|a| a.vaults.clear());
+    let dest = b.dir.path().join("down");
+    let id = folders.download(FolderDownload {
+        drive: DRIVE.into(),
+        folder_id: None,
+        folder: "The Series".into(),
+        dest: dest.clone(),
+        files_at_once: Some(2),
+    });
+    let s = summary_of(&host, &id, |_| true).await;
+    match &s.state {
+        BatchState::Failed { message } => assert_eq!(message, "Please sign in again."),
+        other => panic!("{other:?}"),
+    }
+    // said once, for the batch: no file failed on its own
+    assert!(s.failed.is_empty(), "{:?}", s.failed);
+    let items = folders.items(&id, 0, 10);
+    assert!(
+        items
+            .iter()
+            .all(|i| i.state == ItemState::Stopped || i.state == ItemState::Done),
+        "{items:?}"
+    );
 }

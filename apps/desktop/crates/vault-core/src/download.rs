@@ -136,9 +136,25 @@ impl DownloadEngine {
         pause: &AtomicBool,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<PathBuf, DownloadError> {
+        self.run_via(m, links, dest, &Self::part_path(dest), pause, progress)
+            .await
+    }
+
+    /// As `run`, with the partly downloaded file at `part` instead of
+    /// `<dest>.part` (whole-folder downloads use their own suffix, so they
+    /// never take over a user's `.part` file).
+    pub async fn run_via(
+        &self,
+        m: &Manifest,
+        links: Arc<dyn Links>,
+        dest: &Path,
+        part: &Path,
+        pause: &AtomicBool,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<PathBuf, DownloadError> {
         // library manifests come from the server; never index past what they hold
         m.check().map_err(|e| DownloadError::BadManifest(e.to_string()))?;
-        let part = Self::part_path(dest);
+        let part = part.to_owned();
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
