@@ -501,6 +501,9 @@ a.dv-btn {
     grid-row: auto;
     grid-column: 1;
   }
+  .dv-site__sec > .dv-site__sechead + * {
+    margin-top: 12px;
+  }
   .dv-site__sec > * {
     grid-column: 1;
   }
