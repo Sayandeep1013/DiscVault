@@ -132,6 +132,7 @@
   background: transparent;
   color: #fff;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   transition: background var(--dv-dur-fast) var(--dv-ease);
 }
@@ -943,6 +944,21 @@
 }
 .dv-people__pad {
   display: none;
+}
+/* "Remove Rohit? Cancel Remove", in place of the button that asked. */
+.dv-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  max-width: 60%;
+}
+.dv-ask__q {
+  flex-basis: 100%;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--dv-text-2);
 }
 .dv-invite__row {
   display: flex;

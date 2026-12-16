@@ -277,3 +277,23 @@ export function JoinDialog({ onClose }: { onClose: () => void }) {
     </Dialog>
   );
 }
+
+/** When the clipboard says no: the link, selected, in a field to copy by hand (Ctrl+C). */
+export function CopyDialog({ title, url, onClose }: { title: string; url: string; onClose: () => void }) {
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={title}
+      description="Your browser didn't let DiscVault copy it. The link is selected: press Ctrl+C (or ⌘C) to copy it."
+      size="s"
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      }
+    >
+      <TextField label="Link" value={url} readOnly data-autofocus onFocus={(e) => e.currentTarget.select()} />
+    </Dialog>
+  );
+}

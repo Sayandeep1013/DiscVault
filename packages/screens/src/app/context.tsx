@@ -45,6 +45,8 @@ export type DialogState =
   | { kind: "invite"; driveId: string }
   | { kind: "join" }
   | { kind: "keys" }
+  /** Copy didn't work (no clipboard permission): the link in a field to copy by hand. */
+  | { kind: "copy"; title: string; url: string }
   | {
       kind: "confirm";
       title: string;

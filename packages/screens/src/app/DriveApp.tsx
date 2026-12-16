@@ -2,7 +2,7 @@
 import type { Account, ConnectionState, Drive, DriveBackend, DriveItem, Transfer } from "@discvault/drive";
 import { Button, cx, DvRoot, EmptyState, formatSize, type SortState, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ConfirmDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
+import { ConfirmDialog, CopyDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
 import { MoveDialog } from "../dialogs/MoveDialog";
 import { type Command, SearchPalette } from "../dialogs/SearchPalette";
 import { InviteDialog, MembersDialog } from "../dialogs/Sharing";
@@ -495,6 +495,8 @@ function Screen({
         return <KeysDialog onClose={closeDialog} />;
       case "confirm":
         return <ConfirmDialog {...dialog} onClose={closeDialog} />;
+      case "copy":
+        return <CopyDialog title={dialog.title} url={dialog.url} onClose={closeDialog} />;
     }
   })();
 

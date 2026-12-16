@@ -171,9 +171,9 @@ describe("Trash", () => {
     renderDrive({ route: { view: "trash" } });
     await findList(/Trash/);
     const rail = screen.getByRole("complementary", { name: "Drives and folders" });
-    const allFiles = await within(rail).findByRole("button", { name: "All files" });
+    const allFiles = await within(rail).findByRole("link", { name: "All files" });
     expect(allFiles).not.toHaveAttribute("aria-current");
-    expect(within(rail).getByRole("button", { name: /^Trash/ })).toHaveAttribute("aria-current", "page");
+    expect(within(rail).getByRole("link", { name: /^Trash/ })).toHaveAttribute("aria-current", "page");
     expect(await within(rail).findByRole("tree")).toBeInTheDocument();
     expect(rail.querySelector(".is-loading")).toBeNull();
   });
