@@ -13,21 +13,28 @@ vi.mock("next/server", async (orig) => ({
 
 type Row = {
   id: string; ownerId: string | null; guildId: string; webhookId: string | null; manifestChannelId: string | null;
-  manifestMessageId: string | null; deleted: boolean; trashed: boolean; manifest: Manifest; spaceOwnerId: string | null;
+  manifestMessageId: string | null; deleted: boolean; trashed: boolean; trashedAt: string | null; manifest: Manifest;
+  spaceOwnerId: string | null;
 };
 const rows = new Map<string, Row>();
 const deleted: string[] = [];
+const restoredMeanwhile = new Set<string>(); // restored (or trashed again) after the row was read
 let expired: string[] = [];
 let vault: { webhookId: string } | null = null;
 vi.mock("@/lib/db", () => ({
   getActiveWebhookVault: vi.fn(async () => vault),
   getFileRow: vi.fn(async (id: string) => rows.get(id) ?? null),
-  markFileDeleted: vi.fn(async (id: string) => { deleted.push(id); }),
+  markTrashedFileDeleted: vi.fn(async (id: string) => {
+    if (restoredMeanwhile.has(id)) return false;
+    deleted.push(id);
+    return true;
+  }),
 }));
 vi.mock("@/lib/drive-db", () => ({
   TRASH_DAYS: 30,
   expiredTrashFileIds: vi.fn(async (_cutoff: string, limit: number) => expired.slice(0, limit)),
   forgetExpiredFolders: vi.fn(async () => 1),
+  notePurgeFailure: vi.fn(async () => 1),
 }));
 
 const reaches: string[] = [];
@@ -56,7 +63,7 @@ const { parseItems } = await import("@/lib/drive-items");
 function row(id: string, ownerId: string | null, webhookId: string | null, guildId = "g1"): Row {
   return {
     id, ownerId, guildId, webhookId, manifestChannelId: "c1", manifestMessageId: null, deleted: false, trashed: true,
-    spaceOwnerId: "owner",
+    trashedAt: "2026-12-01T00:00:00.000Z", spaceOwnerId: "owner",
     manifest: {
       version: 1, fileId: id, title: id, originalFilename: id, size: 1, mimeType: "x", chunkSize: 1, totalChunks: 1,
       fileSha256: "", createdAt: "2026-12-01T00:00:00.000Z",
@@ -67,6 +74,8 @@ function row(id: string, ownerId: string | null, webhookId: string | null, guild
 
 beforeEach(() => {
   rows.clear();
+  restoredMeanwhile.clear();
+  vi.clearAllMocks();
   for (const a of [deleted, reaches, removed, pending]) a.length = 0;
   expired = [];
   vault = null;
@@ -76,6 +85,19 @@ beforeEach(() => {
 });
 
 describe("deleting for good", () => {
+  it("a file restored after it was read keeps its pieces", async () => {
+    restoredMeanwhile.add("f2");
+    const stale = { ...row("f3", "u1", "555"), trashedAt: null }; // read when it wasn't in Trash
+    const r = await trash.deleteFilesForever([row("f1", "u1", "555"), row("f2", "u1", "555"), stale], { userId: "u1", source: "web" });
+    expect(r.deleted).toEqual(["f1"]);
+    expect(r.failed).toEqual([
+      { id: "f2", status: 409, error: trash.NO_LONGER_IN_TRASH },
+      { id: "f3", status: 409, error: trash.NO_LONGER_IN_TRASH },
+    ]);
+    await Promise.all(pending);
+    expect(removed).toEqual(["f1"]);
+  });
+
   it("checks each webhook once, hides every file, and removes the pieces after answering", async () => {
     const files = ["f1", "f2", "f3"].map((id) => row(id, "u1", "555"));
     const r = await trash.deleteFilesForever(files, { userId: "u1", source: "web" });
@@ -115,7 +137,20 @@ describe("the 30-day purge", () => {
     expect(removed).toEqual(["a"]); // c's pieces can't be removed by anyone; b waits for the next run
     expect(reaches).toEqual(["u1:555", "u2:444", "owner:bot-g9"]); // as the uploader, or the server's owner
     const { expiredTrashFileIds } = await import("@/lib/drive-db");
-    expect(vi.mocked(expiredTrashFileIds).mock.calls[0]).toEqual(["2027-01-02T00:00:00.000Z", trash.PURGE_BATCH]);
+    expect(vi.mocked(expiredTrashFileIds).mock.calls[0]).toEqual(["2027-01-02T00:00:00.000Z", trash.PURGE_BATCH, "2027-02-01T00:00:00.000Z"]);
+    // b waits, longer each time, so it can't keep the 50 oldest slots for ever
+    const { notePurgeFailure } = await import("@/lib/drive-db");
+    expect(vi.mocked(notePurgeFailure).mock.calls).toEqual([["b", "2026-12-01T00:00:00.000Z", "2027-02-01T00:00:00.000Z"]]);
+  });
+
+  it("leaves a file that was restored, or trashed again, since it was picked", async () => {
+    rows.set("again", { ...row("again", "u1", "555"), trashedAt: "2027-01-20T00:00:00.000Z" }); // a new 30 days
+    rows.set("back", row("back", "u1", "555"));
+    restoredMeanwhile.add("back");
+    expired = ["again", "back"];
+    expect(await trash.purgeExpiredTrash(Date.parse("2027-02-01T00:00:00.000Z"))).toEqual({ purged: 0, kept: 0, folders: 1 });
+    expect(deleted).toEqual([]);
+    expect(removed).toEqual([]);
   });
 
   it("runs at most once an hour, the first time 10 minutes after start-up", async () => {

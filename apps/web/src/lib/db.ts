@@ -246,6 +246,8 @@ async function db(): Promise<Pool> {
       ALTER TABLE files ADD COLUMN IF NOT EXISTS trashed_with TEXT;
       CREATE INDEX IF NOT EXISTS files_trashed_idx ON files (trashed_at) WHERE trashed_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS files_trashed_with_idx ON files (trashed_with) WHERE trashed_with IS NOT NULL;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS purge_attempts INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS purge_next_at TEXT;
     `));
     // Backfill: a server for every guild that has a vault, owned by the user who
     // connected first, and an active member row for everyone with a vault there.
@@ -1527,6 +1529,24 @@ export async function acceptInvite(
   );
   const r = rows[0] as { space_id: string; joined: boolean } | undefined;
   return r ? { spaceId: r.space_id, joined: r.joined === true } : null;
+}
+
+/**
+ * Deletes for good a file that is still in Trash from the same trashing
+ * (`trashedAt` as it was read), and for the purge, in Trash since before
+ * `cutoff`. False when it was restored, trashed again or deleted meanwhile:
+ * then nothing changes and its pieces must stay.
+ */
+export async function markTrashedFileDeleted(fileId: string, trashedAt: string, cutoff: string | null = null): Promise<boolean> {
+  const { rows } = await (await db()).query(
+    `UPDATE files SET deleted_at = $1
+     WHERE id = $2 AND deleted_at IS NULL AND trashed_at = $3::text AND ($4::text IS NULL OR trashed_at < $4::text)
+     RETURNING id`,
+    [new Date().toISOString(), fileId, trashedAt, cutoff]
+  );
+  if (rows.length === 0) return false;
+  await (await db()).query(`DELETE FROM upload_state WHERE file_id = $1`, [fileId]);
+  return true;
 }
 
 export async function markFileDeleted(fileId: string): Promise<void> {

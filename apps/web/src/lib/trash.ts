@@ -6,8 +6,8 @@
 // queue survives restarts), as with DELETE (removedBy "app").
 
 import { after } from "next/server";
-import { getActiveWebhookVault, getFileRow, markFileDeleted, type FileRow } from "./db";
-import { TRASH_DAYS, expiredTrashFileIds, forgetExpiredFolders } from "./drive-db";
+import { getActiveWebhookVault, getFileRow, markTrashedFileDeleted, type FileRow } from "./db";
+import { TRASH_DAYS, expiredTrashFileIds, forgetExpiredFolders, notePurgeFailure } from "./drive-db";
 import { PieceError, deletePieces, messagesOf, reach, type Reach } from "./file-pieces";
 import { DELETE_UNREACHABLE_MESSAGE } from "./messages";
 import { redact } from "./webhook";
@@ -26,6 +26,9 @@ export interface ForeverResult {
   /** Still in Trash: their pieces couldn't be reached, so nothing was hidden */
   failed: Array<{ id: string; status: number; error: string }>;
 }
+
+/** A file that was restored (or trashed again) after the caller read it. */
+export const NO_LONGER_IN_TRASH = "This file isn't in Trash any more: it was restored or changed meanwhile.";
 
 /** One reach per webhook (or bot) per request, not one per file: a 320-file folder checks its webhook once. */
 function reacher(): (row: FileRow, userId: string) => Promise<Reach> {
@@ -60,6 +63,10 @@ export async function deleteFilesForever(rows: FileRow[], actor: { userId: strin
   const get = reacher();
   const background: Array<{ row: FileRow; via: Reach }> = [];
   for (const row of rows) {
+    if (!row.trashedAt) {
+      out.failed.push({ id: row.id, status: 409, error: NO_LONGER_IN_TRASH });
+      continue;
+    }
     let via: Reach;
     try {
       via = await get(row, actor.userId);
@@ -69,7 +76,11 @@ export async function deleteFilesForever(rows: FileRow[], actor: { userId: strin
       out.failed.push({ id: row.id, ...f });
       continue;
     }
-    await markFileDeleted(row.id);
+    // only if it is still in Trash from the same trashing: a restore since the row was read wins
+    if (!(await markTrashedFileDeleted(row.id, row.trashedAt))) {
+      out.failed.push({ id: row.id, status: 409, error: NO_LONGER_IN_TRASH });
+      continue;
+    }
     out.deleted.push(row.id);
     if (row.webhookId && row.webhookId === vault?.webhookId) {
       out.handOff.push({ fileId: row.id, webhookId: row.webhookId, messageIds: messagesOf(row).map((m) => m.messageId) });
@@ -94,16 +105,20 @@ export const PURGE_BATCH = 50;
  * uploader's webhook (or a bot in that server), then the rows. A file whose
  * pieces can never be removed (its webhook or bot is gone: a 409) is
  * forgotten anyway, with a log line; one Discord couldn't be asked about now
- * stays for the next run. Then folders whose files are all gone are forgotten.
+ * is tried again later, backing off (notePurgeFailure), so it never holds up
+ * the rest. Then folders whose files are all gone are forgotten.
  */
 export async function purgeExpiredTrash(now = Date.now()): Promise<{ purged: number; kept: number; folders: number }> {
   const cutoff = new Date(now - TRASH_DAYS * 86_400_000).toISOString();
+  const nowIso = new Date(now).toISOString();
   let purged = 0;
   let kept = 0;
   const get = reacher();
-  for (const id of await expiredTrashFileIds(cutoff, PURGE_BATCH)) {
+  for (const id of await expiredTrashFileIds(cutoff, PURGE_BATCH, nowIso)) {
     const row = await getFileRow(id);
-    if (!row || row.deleted || !row.trashed) continue;
+    // read again: restored, or trashed again (a new 30 days) since it was picked
+    if (!row || row.deleted || !row.trashed || !row.trashedAt || row.trashedAt >= cutoff) continue;
+    const trashedAt = row.trashedAt;
     const userId = row.ownerId ?? row.spaceOwnerId ?? "";
     let via: Reach | null = null;
     try {
@@ -112,12 +127,13 @@ export async function purgeExpiredTrash(now = Date.now()): Promise<{ purged: num
       const f = failureOf(err);
       if (f.status !== 409) {
         kept++;
-        console.error(`[trash] purge ${id}: kept for the next run: ${f.error}`);
+        const tries = await notePurgeFailure(id, trashedAt, nowIso);
+        console.error(`[trash] purge ${id}: kept, try ${tries} failed (${f.error}); trying again later`);
         continue;
       }
       console.error(`[trash] purge ${id}: its pieces can't be removed any more (${f.error}); forgetting it`);
     }
-    await markFileDeleted(id);
+    if (!(await markTrashedFileDeleted(id, trashedAt, cutoff))) continue; // restored meanwhile: its pieces stay
     purged++;
     if (via) await deletePieces(row, userId, via);
   }

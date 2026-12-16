@@ -456,7 +456,9 @@ export async function trashFiles(userId: string, fileIds: string[], now = new Da
 /**
  * Brings one file back from Trash to its folder path. When that folder is
  * gone (deleted for good, or still in Trash), the path is made again, as an
- * upload would. The caller checked the user may (canEditFile).
+ * upload would; for someone no longer an active member of the server, who
+ * can't make folders there, the file goes to the top level instead. The
+ * caller checked the user may (canEditFile).
  */
 export async function restoreFile(userId: string, fileId: string): Promise<boolean> {
   return withTx(async (c) => {
@@ -467,9 +469,26 @@ export async function restoreFile(userId: string, fileId: string): Promise<boole
     const f = rows[0] as { guild_id: string | null; folder: string } | undefined;
     if (!f) return false;
     const spaceId = f.guild_id ? await lockSpaceOfGuild(c, f.guild_id, "share") : null;
-    const folder = spaceId && f.folder ? (await ensureFolderPaths(c, spaceId, [f.folder], userId)).get(f.folder)!.path : f.folder;
+    let folder = f.folder;
+    if (spaceId && f.folder) {
+      const { rows: member } = await c.query(
+        `SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2 AND status = 'active'`,
+        [spaceId, userId]
+      );
+      if (member.length > 0) {
+        folder = (await ensureFolderPaths(c, spaceId, [f.folder], userId)).get(f.folder)!.path;
+      } else {
+        // only active members make folders: someone removed gets the folder if it's there, else the top level
+        const { rows: there } = await c.query(
+          `SELECT path FROM folders WHERE space_id = $1 AND trashed_at IS NULL AND lower(path) = lower($2)`,
+          [spaceId, f.folder]
+        );
+        folder = (there[0] as { path: string } | undefined)?.path ?? "";
+      }
+    }
     await c.query(
-      `UPDATE files SET trashed_at = NULL, trashed_by = NULL, trashed_with = NULL, folder = $2 WHERE id = $1`,
+      `UPDATE files SET trashed_at = NULL, trashed_by = NULL, trashed_with = NULL, purge_attempts = 0, purge_next_at = NULL,
+         folder = $2 WHERE id = $1`,
       [fileId, folder]
     );
     return true;
@@ -539,7 +558,7 @@ export async function restoreFolder(folderId: string): Promise<FolderResult<{ fo
     );
     const { rows: files } = await c.query(
       `UPDATE files SET folder = $3::text || substr(folder, length($2::text) + 1),
-         trashed_at = NULL, trashed_by = NULL, trashed_with = NULL
+         trashed_at = NULL, trashed_by = NULL, trashed_with = NULL, purge_attempts = 0, purge_next_at = NULL
        WHERE trashed_with = $1 AND deleted_at IS NULL
        RETURNING id`,
       [f.id, f.path, path]
@@ -572,13 +591,32 @@ export async function forgetTrashedFolder(folderId: string): Promise<boolean> {
 }
 
 /** Files that have been in Trash since before `cutoff`, oldest first. */
-export async function expiredTrashFileIds(cutoff: string, limit: number): Promise<string[]> {
+export async function expiredTrashFileIds(cutoff: string, limit: number, now = new Date().toISOString()): Promise<string[]> {
+  // a file whose last try failed waits (purge_next_at), so it can't hold up the rest
   const rows = await dbQuery<{ id: string }>(
     `SELECT id FROM files WHERE trashed_at IS NOT NULL AND trashed_at < $1 AND deleted_at IS NULL
+       AND (purge_next_at IS NULL OR purge_next_at <= $3::text)
      ORDER BY trashed_at ASC, id LIMIT $2`,
-    [cutoff, limit]
+    [cutoff, limit, now]
   );
   return rows.map((r) => r.id);
+}
+
+/**
+ * A purge couldn't remove this file's pieces now: try again later, waiting
+ * twice as long each time (2 hours, 4, 8… at most a week). Returns the number
+ * of tries so far.
+ */
+export async function notePurgeFailure(fileId: string, trashedAt: string, now = new Date().toISOString()): Promise<number> {
+  const rows = await dbQuery<{ n: number }>(
+    `UPDATE files SET purge_attempts = purge_attempts + 1,
+       purge_next_at = to_char(($3::timestamptz + least(interval '1 hour' * power(2, purge_attempts + 1), interval '7 days'))
+                               AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+     WHERE id = $1 AND trashed_at = $2::text AND deleted_at IS NULL
+     RETURNING purge_attempts AS n`,
+    [fileId, trashedAt, now]
+  );
+  return rows[0]?.n ?? 0;
 }
 
 /** Forgets folders in Trash since before `cutoff` whose files are all gone. Returns how many rows went. */

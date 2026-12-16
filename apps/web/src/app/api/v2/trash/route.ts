@@ -74,8 +74,9 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ trashed: { files, folders }, refused });
 }
 
-// Delete for good: { files?, folders? } from Trash, or with no list (an empty
-// body, or { serverId }) everything in the caller's Trash. A file whose pieces
+// Delete for good: { files?, folders? } from Trash, or { all: true } (with an
+// optional serverId) for everything in the caller's Trash. Anything else is a
+// 400: a body that is missing or misspelled never empties Trash. A file whose pieces
 // can't be reached stays in Trash (`failed`). The server removes the pieces
 // after answering, except files the caller's desktop app posted through its
 // current webhook: those come back in `removedByApp` for the app to remove,
@@ -83,9 +84,18 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
-  const body = (await req.json().catch(() => null)) as { files?: unknown; folders?: unknown; serverId?: unknown } | null;
-  const everything = !body || (body.files === undefined && body.folders === undefined);
-  const serverId = typeof body?.serverId === "string" ? body.serverId : null;
+  const body = (await req.json().catch(() => null)) as { files?: unknown; folders?: unknown; serverId?: unknown; all?: unknown } | null;
+  const everything = body?.all === true;
+  if (body && body.all !== undefined && body.all !== true) {
+    return NextResponse.json({ error: "all must be true (to empty Trash), or leave it out and list files and folders" }, { status: 400 });
+  }
+  if (everything && (body?.files !== undefined || body?.folders !== undefined)) {
+    return NextResponse.json({ error: "Send all: true or a list of files and folders, not both" }, { status: 400 });
+  }
+  if (everything && body?.serverId !== undefined && (typeof body?.serverId !== "string" || !body.serverId)) {
+    return NextResponse.json({ error: "serverId must be a server's id" }, { status: 400 });
+  }
+  const serverId = everything && typeof body?.serverId === "string" ? body.serverId : null;
 
   const refused: Refusal[] = [];
   let fileIds: string[];

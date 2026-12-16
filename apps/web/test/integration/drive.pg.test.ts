@@ -458,7 +458,7 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       expect(await stateOf("w2")).toEqual({ trashed: true, deleted: false });
 
       discordDeletes.length = 0;
-      const emptied = await json(await trashRoute.DELETE(req("/", "alice", { method: "DELETE" })));
+      const emptied = await json(await trashRoute.DELETE(req("/", "alice", { method: "DELETE", body: { all: true } })));
       expect(emptied.status).toBe(200);
       expect(emptied.body.failed).toEqual([{ id: "wg", status: 409, error: expect.stringMatching(/webhook is gone/) }]);
       expect(emptied.body.deleted.files).toContain("w2");
@@ -473,10 +473,65 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       expect(trashIds(left)).toEqual(["wg"]);
     });
 
+    it("emptying Trash takes all: true; a missing, misspelled or odd body empties nothing", async () => {
+      await seedWebhookFile("w_keep", "alice", ALICE_WEBHOOK, ["900000000000000071"], { trashedAt: "2026-12-12T00:00:00.000Z" });
+      try {
+        const bodies: Array<unknown> = [undefined, {}, { fils: ["w_keep"] }, { serverId: 123 }, { serverId: G1 }, { all: "yes" },
+          { all: true, serverId: 5 }, { all: true, files: ["w_keep"] }];
+        for (const body of bodies) {
+          const r = await trashRoute.DELETE(req("/", "alice", { method: "DELETE", ...(body === undefined ? {} : { body }) }));
+          expect(r.status, JSON.stringify(body)).toBe(400);
+        }
+        expect(await stateOf("w_keep")).toEqual({ trashed: true, deleted: false });
+      } finally {
+        await sql.query(`DELETE FROM files WHERE id = 'w_keep'`);
+      }
+    });
+
+    it("a file restored after Empty Trash read it keeps its pieces, even if it is trashed again", async () => {
+      await seedWebhookFile("w_race", "alice", ALICE_WEBHOOK, ["900000000000000081"], { trashedAt: "2026-12-12T00:00:00.000Z" });
+      try {
+        const stale = (await db.getFileRow("w_race"))!; // what Empty Trash read
+        expect((await restoreRoute.POST(req("/", "alice", { method: "POST", body: { files: ["w_race"] } }))).status).toBe(200);
+        discordDeletes.length = 0;
+        const r = await trashLib.deleteFilesForever([stale], { userId: "alice", source: "web" });
+        expect(r.deleted).toEqual([]);
+        expect(r.failed).toEqual([{ id: "w_race", status: 409, error: trashLib.NO_LONGER_IN_TRASH }]);
+        expect(await stateOf("w_race")).toEqual({ trashed: false, deleted: false });
+        // trashed again: a new trashing, not the one that was read
+        await trashRoute.POST(req("/", "alice", { method: "POST", body: { files: ["w_race"] } }));
+        expect((await trashLib.deleteFilesForever([stale], { userId: "alice", source: "web" })).deleted).toEqual([]);
+        expect(await stateOf("w_race")).toEqual({ trashed: true, deleted: false });
+        await Promise.all(pending);
+        expect(discordDeletes).toEqual([]);
+      } finally {
+        await sql.query(`DELETE FROM files WHERE id = 'w_race'`);
+      }
+    });
+
+    it("someone removed from the server gets a restored file back at the top level, making no folders", async () => {
+      await sql.query(`INSERT INTO users (id, username, avatar, created_at) VALUES ('frank', 'frank', NULL, '2026-01-01T00:00:00.000Z')`);
+      await sql.query(`INSERT INTO space_members (space_id, user_id, role, status, joined_at) VALUES ($1, 'frank', 'member', 'removed', '2026-02-01T00:00:00.000Z')`, [G1]);
+      await seedSession(sql, "frank");
+      await seedWebhookFile("fr1", "frank", ALICE_WEBHOOK, ["900000000000000091"], { folder: "Frank's/Deep", trashedAt: "2026-12-12T00:00:00.000Z" });
+      try {
+        const r = await json(await restoreRoute.POST(req("/", "frank", { method: "POST", body: { files: ["fr1"] } })));
+        expect(r.body.restored.files).toEqual(["fr1"]);
+        expect(await folderOf("fr1")).toBe("");
+        expect(await all(`SELECT id FROM folders WHERE lower(path) LIKE 'frank%'`)).toEqual([]);
+      } finally {
+        await sql.query(`DELETE FROM files WHERE id = 'fr1'`);
+        await sql.query(`DELETE FROM space_members WHERE user_id = 'frank'`);
+      }
+    });
+
     it("the purge deletes what has been in Trash for 30 days, pieces first, and forgets emptied folders", async () => {
       const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
       await seedWebhookFile("w_old", "alice", ALICE_WEBHOOK, ["900000000000000051"], { trashedAt: daysAgo(40) });
       await seedWebhookFile("w_new", "alice", ALICE_WEBHOOK, ["900000000000000061"], { trashedAt: daysAgo(29) });
+      // failed before: waits until its next try
+      await seedWebhookFile("w_wait", "alice", ALICE_WEBHOOK, ["900000000000000062"], { trashedAt: daysAgo(45) });
+      await sql.query(`UPDATE files SET purge_attempts = 2, purge_next_at = $1 WHERE id = 'w_wait'`, [new Date(Date.now() + 3_600_000).toISOString()]);
       await sql.query(
         `INSERT INTO folders (id, space_id, parent_id, name, path, created_by, created_at, trashed_at, trashed_by, trashed_with)
          VALUES ('fo_oldempty', $1, NULL, 'Empty', 'Empty', 'alice', $2, $2, 'alice', 'fo_oldempty')`,
@@ -489,6 +544,8 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       expect(await stateOf("w_new")).toEqual({ trashed: true, deleted: false });
       expect(discordDeletes).toContain(`${ALICE_WEBHOOK}:900000000000000051`);
       expect(discordDeletes).not.toContain(`${ALICE_WEBHOOK}:900000000000000061`);
+      expect(await stateOf("w_wait")).toEqual({ trashed: true, deleted: false });
+      expect(discordDeletes).not.toContain(`${ALICE_WEBHOOK}:900000000000000062`);
       expect(await one(`SELECT count(*)::int AS n FROM folders WHERE id = 'fo_oldempty'`)).toEqual({ n: 0 });
     });
   });
