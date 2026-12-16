@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { file, reset, server, state, user, vault } from "./fake-servers-db";
-import type { CatalogueFile, RailServer } from "@/lib/catalogue";
 
 // Your own files in a server you left or were removed from: /api/v2/servers no
 // longer lists that server, but the library still has the files (you uploaded
-// them). The website shows them under "Other files", and download and delete
-// still work there, through your own webhook token the server keeps.
+// them). The drive shows them under "Other files" (WebBackend's OTHER_DRIVE,
+// tested in packages/drive), and download and delete still work there, through
+// your own webhook token the server keeps.
+
+interface ServerRow { id: string }
+interface LibraryFile { fileId: string; _serverId: string | null }
 
 const pending: Array<Promise<unknown>> = [];
 vi.mock("next/server", async (orig) => ({
@@ -21,7 +24,6 @@ const libraryRoute = await import("@/app/api/files/route");
 const downloadRoute = await import("@/app/api/download/[fileId]/route");
 const webDeleteRoute = await import("@/app/api/files/[fileId]/route");
 const fileRoute = await import("@/app/api/v2/files/[fileId]/route");
-const cat = await import("@/lib/catalogue");
 
 const BASE = "https://discvault.example";
 const req = (path: string, token: string, method = "GET") =>
@@ -29,10 +31,10 @@ const req = (path: string, token: string, method = "GET") =>
 const p = (fileId: string) => ({ params: Promise.resolve({ fileId }) });
 const webCalls: Array<{ method: string; url: string }> = [];
 
-/** What the website's library page loads: its rail servers and its files. */
+/** What the drive loads: the servers and the files. */
 async function library(token: string) {
-  const servers = ((await (await serversRoute.GET(req("/api/v2/servers", token))).json()) as { servers: RailServer[] }).servers;
-  const files = ((await (await libraryRoute.GET(req("/api/files", token))).json()) as { files: CatalogueFile[] }).files;
+  const servers = ((await (await serversRoute.GET(req("/api/v2/servers", token))).json()) as { servers: ServerRow[] }).servers;
+  const files = ((await (await libraryRoute.GET(req("/api/files", token))).json()) as { files: LibraryFile[] }).files;
   return { servers, files };
 }
 
@@ -71,17 +73,14 @@ describe("your files in a server you left or were removed from", () => {
   it.each([["kicked", "f_kicked"], ["leaver", "f_left"]])("%s: the server is off the rail; their file is under Other files", async (who, fileId) => {
     const { servers, files } = await library(who);
     expect(servers).toEqual([]);
-    expect(files.map((f) => [f.fileId, f._serverId])).toEqual([[fileId, "sp_1"]]); // still in that server
-    const rail = cat.railServers(servers, files);
-    expect(rail).toEqual([{ id: cat.OTHER_FILES, name: "Other files", role: "member", fileCount: 1 }]);
-    expect(cat.filesOfServer(files, cat.OTHER_FILES, servers).map((f) => f.fileId)).toEqual([fileId]);
+    // still in that server, which isn't one of theirs any more: Other files
+    expect(files.map((f) => [f.fileId, f._serverId])).toEqual([[fileId, "sp_1"]]);
   });
 
   it("the server's owner still sees them in the server, not under Other files", async () => {
     const { servers, files } = await library("owner");
-    expect(cat.railServers(servers, files).map((s) => s.id)).toEqual(["sp_1"]);
-    expect(cat.filesOfServer(files, "sp_1", servers).map((f) => f.fileId).sort()).toEqual(["f_kicked", "f_left", "f_owner"]);
-    expect(cat.filesOfServer(files, cat.OTHER_FILES, servers)).toEqual([]);
+    expect(servers.map((s) => s.id)).toEqual(["sp_1"]);
+    expect(files.filter((f) => f._serverId === "sp_1").map((f) => f.fileId).sort()).toEqual(["f_kicked", "f_left", "f_owner"]);
   });
 
   it("download works there, through the uploader's own webhook", async () => {

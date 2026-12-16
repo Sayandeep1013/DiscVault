@@ -1,0 +1,576 @@
+"use client";
+import type { Account, ConnectionState, Drive, DriveBackend, DriveItem, Transfer } from "@discvault/drive";
+import { Button, cx, DvRoot, EmptyState, formatSize, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ConfirmDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
+import { MoveDialog } from "../dialogs/MoveDialog";
+import { type Command, SearchPalette } from "../dialogs/SearchPalette";
+import { InviteDialog, MembersDialog } from "../dialogs/Sharing";
+import { UploadDialog } from "../dialogs/UploadDialog";
+import { itemsByKey } from "../lib/items";
+import { browserPickers, type Pickers } from "../lib/pick";
+import { LoadFailed } from "../parts/LoadFailed";
+import { DetailsPanel, TransfersPanel } from "../parts/Panels";
+import { Rail } from "../shell/Rail";
+import { TopBar } from "../shell/TopBar";
+import { FolderView } from "../views/FolderView";
+import { PlaceView, SharedView } from "../views/PlaceView";
+import { Welcome } from "../views/Welcome";
+import { useActions } from "./actions";
+import {
+  DriveContext,
+  type DriveContextValue,
+  type DialogState,
+  type HostLinks,
+  type Panel,
+  useDrive,
+  useListing,
+  type ViewMode,
+} from "./context";
+import { useLoc } from "./location";
+import { type DriveNav, hrefOf, type Route } from "./routes";
+import { DriveStore, LAST_DRIVE_KEY, type StorageLike, useResource } from "./store";
+
+/** Opening state for the gallery and tests: what's selected, which dialog or panel is open. */
+export interface Scene {
+  selected?: string[];
+  dialog?: DialogState;
+  panel?: Panel;
+  view?: ViewMode;
+}
+
+export interface DriveAppProps {
+  backend: DriveBackend;
+  nav: DriveNav;
+  links?: HostLinks;
+  pickers?: Pickers;
+  /** Where lists are cached between visits. Default: localStorage in a browser; null turns it off. */
+  storage?: StorageLike | null;
+  /** The theme before the person picks one (it's remembered after). */
+  theme?: Theme;
+  scene?: Scene;
+  /** The clock behind "gone in 28 days" and the date columns. Default: the real one. */
+  now?: () => Date;
+  className?: string;
+}
+
+const realNow = () => new Date();
+
+const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel" };
+
+function readPref<T extends string>(storage: StorageLike | null, key: string, ok: readonly T[], fallback: T): T {
+  try {
+    const v = storage?.getItem(key) as T | null;
+    return v && ok.includes(v) ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return typeof window !== "undefined" && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The whole drive as one client component: rail, top bar, the folder or view on screen, the details
+ * and transfers panel, and every dialog. Data comes only through `backend`; routes only through `nav`.
+ */
+export function DriveApp(props: DriveAppProps) {
+  const storage = props.storage === undefined ? defaultStorage() : props.storage;
+  const [theme, setThemeState] = useState<Theme>(() => readPref(storage, STORE_KEYS.theme, ["light", "dark", "system"], props.theme ?? "system"));
+  const setTheme = useCallback(
+    (t: Theme) => {
+      setThemeState(t);
+      try {
+        storage?.setItem(STORE_KEYS.theme, t);
+      } catch {
+        /* ignore */
+      }
+    },
+    [storage]
+  );
+  return (
+    <DvRoot theme={theme} className={cx("dv-app-root", props.className)}>
+      <ToastProvider>
+        <Shell {...props} storage={storage} theme={theme} setTheme={setTheme} />
+      </ToastProvider>
+    </DvRoot>
+  );
+}
+
+function Shell({
+  backend,
+  nav,
+  links = {},
+  pickers = browserPickers,
+  storage = null,
+  scene,
+  theme,
+  setTheme,
+  now = realNow,
+}: DriveAppProps & { theme: Theme; setTheme: (t: Theme) => void; storage: StorageLike | null }) {
+  const [store] = useState(() => new DriveStore(storage));
+  const [connection, setConnection] = useState<ConnectionState>(() => backend.connection());
+  const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [view, setViewState] = useState<ViewMode>(() => scene?.view ?? readPref(storage, STORE_KEYS.view, ["list", "grid"], "list"));
+  const [panel, setPanel] = useState<Panel>(() => scene?.panel ?? null);
+  const [dialog, setDialog] = useState<DialogState | null>(() => scene?.dialog ?? null);
+  const [drawer, setDrawer] = useState(false);
+  const [lastDrive, setLastDrive] = useState<string | null>(() => {
+    try {
+      return storage?.getItem(STORE_KEYS.lastDrive) ?? null;
+    } catch {
+      return null;
+    }
+  });
+
+  const setView = useCallback(
+    (v: ViewMode) => {
+      setViewState(v);
+      try {
+        storage?.setItem(STORE_KEYS.view, v);
+      } catch {
+        /* ignore */
+      }
+    },
+    [storage]
+  );
+
+  // Push from the backend: transfers, changes, the connection.
+  useEffect(
+    () =>
+      backend.subscribe((e) => {
+        if (e.type === "transfer") {
+          setTransfers((list) => {
+            const i = list.findIndex((t) => t.id === e.transfer.id);
+            if (i < 0) return [...list, e.transfer];
+            const next = [...list];
+            next[i] = e.transfer;
+            return next;
+          });
+        } else if (e.type === "changed") {
+          store.invalidate((k) => k !== "me" && !k.startsWith("members:") && !k.startsWith("invites:"));
+        } else if (e.type === "connection") {
+          setConnection(e.state);
+          if (e.state === "connected") store.retryFailed();
+        }
+      }),
+    [backend, store]
+  );
+
+  // Wake the server as soon as the app opens (Render's free tier sleeps). Saved lists stay on screen
+  // meanwhile, under a small "Connecting…"; never a blocking spinner.
+  useEffect(() => {
+    let live = true;
+    const started = Date.now();
+    const loop = async () => {
+      while (live) {
+        const ok = await backend.ping(8000);
+        if (!live) return;
+        if (ok) {
+          setConnection("connected");
+          store.retryFailed();
+          return;
+        }
+        setConnection(Date.now() - started > 90_000 ? "offline" : "connecting");
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    };
+    void loop();
+    return () => {
+      live = false;
+    };
+  }, [backend, store]);
+
+  const me = useResource<Account | null>(store, "me", () => backend.me());
+  const drivesRes = useResource<Drive[]>(store, "drives", () => backend.drives());
+  const drives = drivesRes.data;
+  // Someone else signed in (the store has dropped the other person's saved lists): forget their last drive too.
+  const meId = me.data === undefined ? undefined : (me.data?.id ?? null);
+  const seenMe = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (meId === undefined || me.stale) return;
+    if (seenMe.current !== undefined && seenMe.current !== meId) setLastDrive(null);
+    seenMe.current = meId;
+  }, [meId, me.stale]);
+
+  const refresh = useCallback(
+    (_driveId?: string) => store.invalidate((k) => k !== "me" && !k.startsWith("members:") && !k.startsWith("invites:")),
+    [store]
+  );
+  const absolute = useCallback((href: string) => (typeof window !== "undefined" && href.startsWith("/") ? `${window.location.origin}${href}` : href), []);
+
+  const route = nav.route;
+  const ctx: DriveContextValue = {
+    backend,
+    store,
+    nav,
+    links,
+    pickers,
+    me: me.data,
+    drives,
+    drivesError: drivesRes.data ? undefined : drivesRes.error,
+    reloadDrives: drivesRes.reload,
+    connection,
+    theme,
+    setTheme,
+    view,
+    setView,
+    panel,
+    setPanel,
+    dialog,
+    openDialog: setDialog,
+    closeDialog: () => setDialog(null),
+    transfers,
+    refresh,
+    absolute,
+    now,
+  };
+
+  return (
+    <DriveContext.Provider value={ctx}>
+      <Screen
+        route={route}
+        lastDrive={lastDrive}
+        setLastDrive={(id) => {
+          setLastDrive(id);
+          try {
+            storage?.setItem(STORE_KEYS.lastDrive, id);
+          } catch {
+            /* ignore */
+          }
+        }}
+        drivesFresh={!!drives && !drivesRes.stale}
+        meLoading={me.loading}
+        meUnreachable={!!me.error?.unreachable}
+        drawer={drawer}
+        setDrawer={setDrawer}
+        scene={scene}
+        setTransfers={setTransfers}
+      />
+    </DriveContext.Provider>
+  );
+}
+
+function Screen({
+  route,
+  lastDrive,
+  setLastDrive,
+  drivesFresh,
+  meLoading,
+  meUnreachable,
+  drawer,
+  setDrawer,
+  scene,
+  setTransfers,
+}: {
+  route: Route;
+  lastDrive: string | null;
+  setLastDrive: (id: string) => void;
+  /** The drives list came from the server, not from the saved cache. */
+  drivesFresh: boolean;
+  meLoading: boolean;
+  meUnreachable: boolean;
+  drawer: boolean;
+  setDrawer: (o: boolean) => void;
+  scene?: Scene;
+  setTransfers: (fn: (t: Transfer[]) => Transfer[]) => void;
+}) {
+  const ctx = useDrive();
+  const { nav, me, drives, panel, setPanel, dialog, openDialog, closeDialog, pickers, transfers, backend, theme, setTheme, view, setView, links } = ctx;
+  const actions = useActions();
+  const toast = useToast();
+  const loc = useLoc(route, lastDrive);
+  const listing = useListing(loc.place);
+  const trash = useListing(me ? { view: "trash" } : null);
+
+  // Selection belongs to the place on screen: it clears when you go somewhere else.
+  const placeHref = hrefOf(route.view === "drive" ? { ...route, select: undefined } : route);
+  const [selection, setSelection] = useState<{ at: string; keys: Set<string> }>(() => ({ at: placeHref, keys: new Set(scene?.selected ?? []) }));
+  const selected = selection.at === placeHref ? selection.keys : EMPTY;
+  const setSelected = useCallback((keys: Set<string>) => setSelection({ at: placeHref, keys }), [placeHref]);
+  useEffect(() => setSelection((s) => (s.at === placeHref ? s : { at: placeHref, keys: new Set() })), [placeHref]);
+
+  // A link with ?file= selects that file and opens its details once the folder is loaded.
+  const pendingSelect = route.view === "drive" ? route.select : undefined;
+  const selectDone = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingSelect || selectDone.current === pendingSelect || !listing.data) return;
+    if (listing.data.files.some((f) => f.id === pendingSelect)) {
+      selectDone.current = pendingSelect;
+      setSelection({ at: placeHref, keys: new Set([`file:${pendingSelect}`]) });
+      setPanel("details");
+    }
+  }, [pendingSelect, listing.data, placeHref, setPanel]);
+
+  // /drive with no drive: settle on one, and remember the last one opened. Only on the server's list:
+  // a saved one may be someone else's from before, and its drive may not be yours.
+  useEffect(() => {
+    if (!drivesFresh) return;
+    if (route.view === "drive" && !route.driveId && loc.drive) nav.go({ view: "drive", driveId: loc.drive.id, path: [] }, { replace: true });
+    if (route.view === "drive" && loc.drive && loc.drive.id !== lastDrive) setLastDrive(loc.drive.id);
+  }, [route, loc.drive, nav, lastDrive, setLastDrive, drivesFresh]);
+
+  const items: DriveItem[] = useMemo(() => (listing.data ? [...listing.data.folders, ...listing.data.files] : []), [listing.data]);
+  const byKey = useMemo(() => itemsByKey(items), [items]);
+  const selItems = useMemo(() => [...selected].map((k) => byKey.get(k)).filter((x): x is DriveItem => !!x), [selected, byKey]);
+
+  const here = loc.here;
+  const folderPath = loc.folder?.path ?? "";
+  const canUpload = !!loc.drive?.canUpload;
+  const noUpload = () =>
+    toast.show({
+      tone: "warn",
+      icon: "warn",
+      message: loc.drive
+        ? `You can download from ${loc.drive.name}. Uploading needs a channel of yours in its Discord server.`
+        : "Open one of your drives first, then upload.",
+    });
+  const uploadFiles = async () => {
+    if (!here || !canUpload) return noUpload();
+    const entries = await pickers.files();
+    if (entries?.length) await actions.uploadFiles(here, folderPath, entries, loc.drive);
+  };
+  const uploadFolder = async () => {
+    if (!here || !canUpload) return noUpload();
+    const entries = await pickers.folder();
+    if (entries?.length) openDialog({ kind: "upload", to: here, entries, folders: [] });
+  };
+  const newFolder = () => {
+    if (!here || !canUpload) return noUpload();
+    openDialog({ kind: "newFolder", at: here });
+  };
+
+  const noDialog = !dialog;
+  useHotkey("Ctrl+K", () => openDialog({ kind: "palette" }));
+  useHotkey("Ctrl+U", () => void uploadFiles(), noDialog);
+  useHotkey("Ctrl+Shift+U", () => void uploadFolder(), noDialog);
+  useHotkey("Ctrl+Shift+N", newFolder, noDialog);
+  useHotkey("Ctrl+I", () => setPanel(panel === "details" ? null : "details"));
+  useHotkey("Ctrl+J", () => setPanel(panel === "transfers" ? null : "transfers"));
+  useHotkey("?", () => openDialog({ kind: "keys" }), noDialog);
+  useHotkey("Ctrl+,", () => links.settings && window.location.assign(links.settings), noDialog && !!links.settings);
+
+  // The mouse's back and forward buttons, where the drive keeps its own history (desktop).
+  useEffect(() => {
+    if (!nav.back || !nav.forward) return;
+    const onUp = (e: MouseEvent) => {
+      if (e.button === 3) nav.back?.();
+      else if (e.button === 4) nav.forward?.();
+    };
+    window.addEventListener("mouseup", onUp);
+    return () => window.removeEventListener("mouseup", onUp);
+  }, [nav]);
+
+  const commands = useMemo((): Command[] => {
+    const list: Command[] = [
+      { id: "upload", label: "Upload files", icon: "upload", keys: "Ctrl+U", words: "add send put", run: () => void uploadFiles() },
+      { id: "upload-folder", label: "Upload a folder", icon: "folderUp", keys: "Ctrl+Shift+U", words: "tree directory series", run: () => void uploadFolder() },
+      { id: "new-folder", label: "New folder", icon: "folderPlus", keys: "Ctrl+Shift+N", words: "make create directory", run: newFolder },
+      { id: "join", label: "Join a drive with a link", icon: "link", words: "invite accept friend shared", run: () => openDialog({ kind: "join" }) },
+      { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: "?", words: "keys hotkeys help", run: () => openDialog({ kind: "keys" }) },
+      { id: "transfers", label: "Show transfers", icon: "transfer", keys: "Ctrl+J", words: "uploads downloads progress queue", run: () => setPanel("transfers") },
+      { id: "go-starred", label: "Starred", icon: "star", words: "favourites favorites", run: () => nav.go({ view: "starred" }) },
+      { id: "go-recent", label: "Recent", icon: "clock", words: "opened downloaded history", run: () => nav.go({ view: "recent" }) },
+      { id: "go-shared", label: "Shared with me", icon: "users", words: "friends drives", run: () => nav.go({ view: "shared" }) },
+      { id: "go-trash", label: "Trash", icon: "trash", words: "deleted bin restore", run: () => nav.go({ view: "trash" }) },
+      ...(drives ?? []).map(
+        (d): Command => ({ id: `go-drive-${d.id}`, label: d.name, icon: "drive", hint: d.role === "owner" ? "Your drive" : "Shared with you", words: "drive server", run: () => nav.go({ view: "drive", driveId: d.id, path: [] }) })
+      ),
+      ...(loc.drive && loc.drive.id !== "other"
+        ? loc.drive.role === "owner"
+          ? [{ id: "invite", label: `Invite people to ${loc.drive.name}`, icon: "userPlus" as const, words: "share friends link", run: () => loc.drive && openDialog({ kind: "invite", driveId: loc.drive.id }) }]
+          : []
+        : []),
+      ...(loc.drive && loc.drive.id !== "other"
+        ? [{ id: "people", label: `People in ${loc.drive.name}`, icon: "users" as const, words: "members share remove leave", run: () => loc.drive && openDialog({ kind: "members", driveId: loc.drive.id }) }]
+        : []),
+      { id: "set-theme-dark", label: "Dark theme", icon: "moon", words: "dark mode appearance night colours", hint: theme === "dark" ? "On" : "Appearance", run: () => setTheme("dark") },
+      { id: "set-theme-light", label: "Light theme", icon: "sun", words: "light mode appearance day colours", hint: theme === "light" ? "On" : "Appearance", run: () => setTheme("light") },
+      { id: "set-theme-system", label: "Theme: same as Windows", icon: "monitor", words: "system appearance auto", hint: theme === "system" ? "On" : "Appearance", run: () => setTheme("system") },
+      { id: "set-view-list", label: "Show as a list", icon: "list", words: "view rows details layout", hint: view === "list" ? "On" : "View", run: () => setView("list") },
+      { id: "set-view-grid", label: "Show as a grid", icon: "grid", words: "view tiles thumbnails layout", hint: view === "grid" ? "On" : "View", run: () => setView("grid") },
+      { id: "set-details", label: panel === "details" ? "Hide details" : "Show details", icon: "details", keys: "Ctrl+I", words: "info panel pieces", run: () => setPanel(panel === "details" ? null : "details") },
+      ...(links.settings ? [{ id: "set-account", label: "Account settings", icon: "settings" as const, keys: "Ctrl+,", words: "settings preferences bot channel vault", run: () => window.location.assign(links.settings as string) }] : []),
+      ...(links.help ? [{ id: "help", label: "Help: how DiscVault works", icon: "info" as const, words: "help guide pieces faq how", run: () => window.location.assign(links.help as string) }] : []),
+      ...(links.classic ? [{ id: "classic", label: "Open the classic site", icon: "external" as const, words: "old previous", run: () => window.location.assign(links.classic as string) }] : []),
+      {
+        id: "signout",
+        label: "Sign out",
+        icon: "logout",
+        words: "log out leave account",
+        run: () => void actions.signOut(),
+      },
+    ];
+    return list;
+    // biome-ignore lint/correctness/useExhaustiveDependencies: rebuilt when what it shows changes
+  }, [drives, loc.drive, theme, view, panel, links, nav, backend]);
+
+  // Signed out, or signed in with nowhere to keep files: the first-run guide.
+  const needsWelcome = me === null || (me && !me.hasVault && !me.hasDrives && drives !== undefined && drives.length === 0);
+
+  const dialogEl = (() => {
+    if (!dialog) return null;
+    switch (dialog.kind) {
+      case "newFolder":
+        return <NewFolderDialog at={dialog.at} where={loc.folder?.name ?? loc.drive?.name ?? "this drive"} onClose={closeDialog} />;
+      case "rename":
+        return <RenameDialog item={dialog.item} onClose={closeDialog} />;
+      case "move":
+        return <MoveDialog items={dialog.items} from={dialog.from} onClose={closeDialog} />;
+      case "upload":
+        return <UploadDialog to={dialog.to} entries={dialog.entries} folders={dialog.folders} onClose={closeDialog} />;
+      case "palette":
+        return <SearchPalette initial={dialog.query} commands={commands} onClose={closeDialog} />;
+      case "members":
+        return <MembersDialog driveId={dialog.driveId} onClose={closeDialog} />;
+      case "invite":
+        return <InviteDialog driveId={dialog.driveId} onClose={closeDialog} />;
+      case "join":
+        return <JoinDialog onClose={closeDialog} />;
+      case "keys":
+        return <KeysDialog onClose={closeDialog} />;
+      case "confirm":
+        return <ConfirmDialog {...dialog} onClose={closeDialog} />;
+    }
+  })();
+
+  if (needsWelcome && !meLoading) {
+    return (
+      <>
+        <Welcome me={me ?? null} />
+        {dialogEl}
+      </>
+    );
+  }
+
+  let content: ReactNode;
+  if (route.view === "shared") content = <SharedView />;
+  else if (route.view !== "drive") content = <PlaceView loc={loc} selected={selected} onSelectionChange={setSelected} />;
+  else if (loc.status === "error") {
+    content = (
+      <div className="dv-app__content">
+        <LoadFailed what={loc.drive ? `“${route.path[route.path.length - 1] ?? loc.drive.name}”` : "Your drives"} error={loc.error} onRetry={() => loc.retry?.()} />
+      </div>
+    );
+  } else if (loc.status === "no-drive") {
+    content = (
+      <div className="dv-app__content">
+        <EmptyState
+          art="lock"
+          title="You can't open this drive"
+          actions={
+            <Button variant="primary" onClick={() => nav.go({ view: "drive", path: [] })}>
+              Go to your files
+            </Button>
+          }
+        >
+          You may have left it, or the link is for a drive you're not in. Ask its owner for an invite link.
+        </EmptyState>
+      </div>
+    );
+  } else if (loc.status === "no-folder") {
+    const name = route.path[route.path.length - 1] ?? "";
+    content = (
+      <div className="dv-app__content">
+        <EmptyState
+          art="folder"
+          title={`“${name}” isn't here`}
+          actions={
+            <>
+              <Button variant="primary" onClick={() => loc.drive && nav.go({ view: "drive", driveId: loc.drive.id, path: [] })}>
+                Go to {loc.drive?.name ?? "the drive"}
+              </Button>
+              <Button icon="search" onClick={() => openDialog({ kind: "palette", query: name })}>
+                Search for it
+              </Button>
+            </>
+          }
+        >
+          It may have been moved, renamed or deleted. Deleted folders wait in Trash for 30 days.
+        </EmptyState>
+      </div>
+    );
+  } else if (loc.status === "no-drives") {
+    content = (
+      <div className="dv-app__content">
+        <EmptyState
+          title="No drives yet"
+          actions={
+            <>
+              {links.setup ? (
+                <Button variant="primary" icon="hash" onClick={() => window.location.assign(links.setup as string)}>
+                  Connect a channel
+                </Button>
+              ) : null}
+              <Button icon="link" onClick={() => openDialog({ kind: "join" })}>
+                Join with a link
+              </Button>
+            </>
+          }
+        >
+          Connect a channel in a Discord server you own to keep your files there, or join a friend's drive with their invite link.
+        </EmptyState>
+      </div>
+    );
+  } else {
+    content = (
+      <FolderView
+        loc={loc}
+        selected={selected}
+        onSelectionChange={setSelected}
+        onUploadFiles={() => void uploadFiles()}
+        onUploadFolder={() => void uploadFolder()}
+        onNewFolder={newFolder}
+      />
+    );
+  }
+
+  const trashCount = trash.data ? trash.data.files.length + trash.data.folders.length : undefined;
+  const status = meUnreachable && !me ? "connecting" : null;
+
+  return (
+    <div className={cx("dv-app", panel && "has-panel")} data-status={status ?? undefined}>
+      <Rail drive={loc.drive} folder={loc.folder} route={route} trashCount={trashCount} open={drawer} onNavigate={() => setDrawer(false)} />
+      {drawer ? <div className="dv-app__veil" aria-hidden="true" onClick={() => setDrawer(false)} /> : null}
+      <main className="dv-app__main">
+        <TopBar onMenu={() => setDrawer(!drawer)} />
+        {content}
+        <StatusLine count={items.length} selection={selItems} />
+      </main>
+      {panel === "details" ? (
+        <DetailsPanel loc={loc} selection={selItems} drives={drives} onClose={() => setPanel(null)} />
+      ) : panel === "transfers" ? (
+        <TransfersPanel
+          transfers={transfers}
+          onClose={() => setPanel(null)}
+          onClear={() => setTransfers((list) => list.filter((t) => t.status !== "done" && t.status !== "cancelled"))}
+        />
+      ) : null}
+      {dialogEl}
+    </div>
+  );
+}
+
+const EMPTY: ReadonlySet<string> = new Set();
+
+/** Explorer's quiet status line: what's here, what's selected, the next useful keys. */
+function StatusLine({ count, selection }: { count: number; selection: DriveItem[] }) {
+  const size = selection.reduce((s, i) => s + (i.kind === "file" ? i.size : (i.stats?.bytes ?? 0)), 0);
+  return (
+    <div className="dv-app__statusline" aria-hidden="true">
+      <span>{count === 1 ? "1 item" : `${count.toLocaleString("en-GB")} items`}</span>
+      {selection.length ? (
+        <span>
+          {selection.length} selected ({formatSize(size)})
+        </span>
+      ) : null}
+      <span className="dv-app__grow" />
+      {selection.length === 1 ? <span>F2 rename · Del delete · S star · Ctrl+L copy link</span> : selection.length ? <span>Del delete · S star · Esc clear</span> : <span>Ctrl+K search · Ctrl+U upload · Alt+D type a location · ? all keys</span>}
+    </div>
+  );
+}

@@ -22,6 +22,8 @@ export interface FileItem {
   /** Folders: how many files are inside (drawn as one block per file). */
   files?: number;
   modified?: Date | number | string;
+  /** Shown in the date column in place of `modified`: "Deleted 14 Dec · gone in 28 days". `modified` still sorts. */
+  dateText?: string;
   uploader?: Person;
   starred?: boolean;
   /** While uploading or downloading: the state of each piece. */

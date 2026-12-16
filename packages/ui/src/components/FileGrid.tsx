@@ -123,6 +123,21 @@ export function FileGrid(props: FileGridProps) {
         >
           <Icon name="check" size={13} />
         </span>
+        {props.rowAction ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            className="dv-tile__act"
+            aria-label={`${props.rowAction.label} ${item.name}`}
+            title={props.rowAction.label}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (props.rowAction) props.onMenuAction?.(props.rowAction.id, [item]);
+            }}
+          >
+            <Icon name={props.rowAction.icon} size={15} />
+          </button>
+        ) : null}
       </div>
     );
   };

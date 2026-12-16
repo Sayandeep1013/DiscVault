@@ -1794,6 +1794,46 @@ button.dv-crumb:active {
   background: var(--dv-press);
   color: var(--dv-text);
 }
+/* One action in plain sight on hover (Restore, in Trash). */
+.dv-row__act {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-right: 4px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--dv-line);
+  border-radius: var(--dv-r-s);
+  background: var(--dv-surface);
+  color: var(--dv-text);
+  font: 500 13px/1 var(--dv-font-display);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dv-dur),
+    background-color var(--dv-dur),
+    border-color var(--dv-dur);
+}
+.dv-row:hover .dv-row__act,
+.dv-row.is-active .dv-row__act,
+.dv-row.is-selected .dv-row__act,
+.dv-row__act:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .dv-row__act,
+  .dv-tile__act {
+    opacity: 1;
+  }
+}
+.dv-row__act:hover {
+  border-color: var(--dv-accent);
+  color: var(--dv-accent-ink);
+}
+.dv-row__act:focus-visible {
+  outline: 2px solid var(--dv-focus);
+  outline-offset: 1px;
+}
 
 /* ------------------------------------------------------------ file grid */
 .dv-filegrid__box {
@@ -1897,6 +1937,35 @@ button.dv-crumb:active {
 .dv-tile:hover .dv-tile__check,
 .dv-tile.is-selected .dv-tile__check {
   opacity: 1;
+}
+.dv-tile__act {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--dv-line);
+  border-radius: var(--dv-r-s);
+  background: var(--dv-surface);
+  color: var(--dv-text);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dv-dur);
+}
+.dv-tile.is-folder .dv-tile__act {
+  right: 40px;
+}
+.dv-tile:hover .dv-tile__act,
+.dv-tile.is-selected .dv-tile__act,
+.dv-tile__act:focus-visible {
+  opacity: 1;
+}
+.dv-tile__act:hover {
+  border-color: var(--dv-accent);
+  color: var(--dv-accent-ink);
 }
 .dv-thumb {
   position: relative;
