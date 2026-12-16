@@ -76,6 +76,8 @@ const SCENES: SceneDef[] = [
   },
   { id: "search", title: "Search everything (Ctrl+K), dark", theme: "dark", route: series(), scene: { dialog: { kind: "palette", query: "session 3" } } },
   { id: "search-actions", title: "Ctrl+K finds settings and actions", route: series(), scene: { dialog: { kind: "palette", query: "dark" } } },
+  { id: "search-empty", title: "Ctrl+K before typing: recent files and places", route: series(), scene: { dialog: { kind: "palette" } } },
+  { id: "search-results", title: "Search results: “act”, with Location", route: { view: "search", q: "act" } },
   { id: "members", title: "People in Sayan's vault", route: series(), scene: { dialog: { kind: "members", driveId: V } } },
   { id: "invite", title: "Invite people", route: series(), scene: { dialog: { kind: "invite", driveId: V } } },
   { id: "new-folder", title: "New folder", route: series("The Series"), scene: { dialog: { kind: "newFolder", at: { driveId: V, folderId: "fo_series" } } } },

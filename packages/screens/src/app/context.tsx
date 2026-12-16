@@ -5,6 +5,7 @@ import type {
   Drive,
   DriveBackend,
   DriveError,
+  DriveFile,
   DriveFolder,
   DriveItem,
   FolderRef,
@@ -15,7 +16,7 @@ import type {
 import type { SortState, Theme } from "@discvault/ui";
 import { createContext, useContext } from "react";
 import type { Pickers, UploadEntry } from "../lib/pick";
-import type { DriveNav } from "./routes";
+import type { DriveNav, SearchRoute } from "./routes";
 import { type DriveStore, useResource } from "./store";
 
 /** Links to pages the host app owns (the website's sign-in, setup, settings and help pages). */
@@ -112,4 +113,29 @@ export function useFolders(driveId: string | null | undefined) {
 export function useListing(place: Place | null) {
   const { store, backend } = useDrive();
   return useResource<Listing>(store, place ? placeKey(place) : null, () => backend.list(place as Place));
+}
+
+/**
+ * Search results as a listing (folders, files), for the results view and its selection. The server
+ * searches a drive or everywhere; a folder scope keeps what's in that folder or below it.
+ */
+export function useSearchListing(route: SearchRoute | null) {
+  const { store, backend } = useDrive();
+  const q = route?.q.trim() ?? "";
+  const key = route && (q || route.type) ? `search:${route.type ?? ""}:${route.driveId ?? ""}:${(route.path ?? []).join("/")}:${q}` : null;
+  return useResource<Listing>(store, key, async () => {
+    const r = route as SearchRoute;
+    const hits = await backend.search({ q, type: r.type, driveId: r.driveId, limit: 200 });
+    const under = (r.path ?? []).join("/");
+    const inScope = (it: DriveItem) => {
+      if (!under) return true;
+      const at = it.kind === "folder" ? it.path : it.folderPath;
+      return at === under ? it.kind !== "folder" : at.startsWith(`${under}/`) || at === under;
+    };
+    const items = hits.map((h) => h.item).filter(inScope);
+    return {
+      folders: items.filter((i): i is DriveFolder => i.kind === "folder"),
+      files: items.filter((i): i is DriveFile => i.kind === "file"),
+    };
+  });
 }

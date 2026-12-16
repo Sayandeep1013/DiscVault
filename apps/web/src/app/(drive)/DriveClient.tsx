@@ -18,7 +18,7 @@ function useUrlNav(): DriveNav {
   const params = useSearchParams();
   const router = useRouter();
   const select = params?.get("file") ?? null;
-  const route = useMemo((): Route => routeFromSegments(segmentsFromPathname(pathname), select), [pathname, select]);
+  const route = useMemo((): Route => routeFromSegments(segmentsFromPathname(pathname), select, params), [pathname, select, params]);
   const routerRef = useRef(router);
   routerRef.current = router;
   return useMemo(

@@ -15,6 +15,7 @@ import { Rail } from "../shell/Rail";
 import { TopBar } from "../shell/TopBar";
 import { FolderView } from "../views/FolderView";
 import { PlaceView, SharedView } from "../views/PlaceView";
+import { SearchView } from "../views/SearchView";
 import { Welcome } from "../views/Welcome";
 import { useActions } from "./actions";
 import {
@@ -25,6 +26,7 @@ import {
   type Panel,
   useDrive,
   useListing,
+  useSearchListing,
   type ViewMode,
 } from "./context";
 import { defaultDrive, useLoc } from "./location";
@@ -311,7 +313,9 @@ function Screen({
   const actions = useActions();
   const toast = useToast();
   const loc = useLoc(route, lastDrive);
-  const listing = useListing(loc.place);
+  const placeListing = useListing(loc.place);
+  const searchListing = useSearchListing(route.view === "search" ? route : null);
+  const listing = route.view === "search" ? searchListing : placeListing;
   const trash = useListing(me ? { view: "trash" } : null);
 
   // Selection belongs to the place on screen: it clears when you go somewhere else.
@@ -505,6 +509,7 @@ function Screen({
 
   let content: ReactNode;
   if (route.view === "shared") content = <SharedView />;
+  else if (route.view === "search") content = <SearchView route={route} selected={selected} onSelectionChange={setSelected} />;
   else if (route.view !== "drive") content = <PlaceView loc={loc} selected={selected} onSelectionChange={setSelected} />;
   else if (loc.status === "error") {
     content = (

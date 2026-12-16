@@ -3,7 +3,7 @@ import type { Drive, DriveItem, SearchHit } from "@discvault/drive";
 import { cx, formatSize, Icon, type IconName, KeyHint, kindIcon, kindOf, Portal, Spinner } from "@discvault/ui";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useActions } from "../app/actions";
-import { useDrive } from "../app/context";
+import { useDrive, useListing } from "../app/context";
 
 export interface Command {
   id: string;
@@ -16,9 +16,13 @@ export interface Command {
   run: () => void;
 }
 
+type Group = "Recent files" | "Folders" | "Files" | "Search" | "Go to" | "Actions" | "Settings";
+/** The order groups are drawn in, and so the order the arrows go through them. */
+const GROUPS: readonly Group[] = ["Recent files", "Folders", "Files", "Search", "Go to", "Actions", "Settings"];
+
 interface Option {
   id: string;
-  group: "Folders" | "Files" | "Actions" | "Settings" | "Go to";
+  group: Group;
   icon: IconName;
   label: string;
   sub?: string;
@@ -100,6 +104,8 @@ export function SearchPalette({ initial = "", commands, onClose }: { initial?: s
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [showAll, setShowAll] = useState<{ folders: boolean; files: boolean }>({ folders: false, files: false });
+  const recent = useListing({ view: "recent" });
+  const recentItems = useMemo((): DriveItem[] => recent.data?.files ?? [], [recent.data]);
   const input = useRef<HTMLInputElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
   const uid = useId();
@@ -168,13 +174,32 @@ export function SearchPalette({ initial = "", commands, onClose }: { initial?: s
     }
     if (files.length > FILES)
       out.push({ id: "more-files", group: "Files", icon: "chevDown", label: `Show ${files.length - FILES} more files`, more: true, run: () => setShowAll((s) => ({ ...s, files: true })) });
+    if (text) {
+      // The full list: select, sort, download together, filter by type and place.
+      out.push({ id: "see-all", group: "Search", icon: "search", label: `See all results for “${text}”`, run: () => nav.go({ view: "search", q: text }) });
+      const r = nav.route;
+      if (r.view === "drive" && r.driveId && r.path.length)
+        out.push({
+          id: "see-here",
+          group: "Search",
+          icon: "folder",
+          label: `Search in “${r.path[r.path.length - 1]}”`,
+          run: () => nav.go({ view: "search", q: text, driveId: r.driveId, path: r.path }),
+        });
+    } else {
+      // Nothing typed yet: what you opened lately, and where you can go. Not every command.
+      for (const it of recentItems.slice(0, 5))
+        out.push({ id: `re-${it.id}`, group: "Recent files", icon: kindIcon[kindOf(it.name)], label: it.name, sub: where(it, drives), run: () => nav.go(actions.routeOf(it)) });
+    }
     for (const c of commands) {
       if (text && !matches(text, c.label, c.words)) continue;
       const group: Option["group"] = c.id.startsWith("set-") ? "Settings" : c.id.startsWith("go-") ? "Go to" : "Actions";
+      if (!text && group !== "Go to") continue;
       out.push({ id: c.id, group, icon: c.icon, label: c.label, sub: c.hint, keys: c.keys, run: c.run });
     }
-    return out;
-  }, [q, hits, commands, drives, nav, actions, showAll]);
+    // In the order they're drawn: Down goes to the option below, Enter runs the one you see first.
+    return GROUPS.flatMap((g) => out.filter((o) => o.group === g));
+  }, [q, hits, commands, drives, nav, actions, showAll, recentItems]);
 
   useEffect(() => setActive(0), [q]);
   const cur = options[Math.min(active, options.length - 1)];
@@ -216,7 +241,7 @@ export function SearchPalette({ initial = "", commands, onClose }: { initial?: s
     }
   };
 
-  const groups: Option["group"][] = ["Folders", "Files", "Go to", "Actions", "Settings"];
+  const groups = GROUPS;
   const text = q.trim();
   const nothing = text && !busy && !options.length;
 

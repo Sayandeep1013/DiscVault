@@ -37,6 +37,15 @@ export interface ItemsViewProps {
   onUp?: () => void;
   /** The command bar (New, Share, view…). While something is selected, the selection's actions take its place. */
   commands?: ReactNode;
+  /** A Location column (drive / folder), for lists that span folders: search results. */
+  showWhere?: boolean;
+}
+
+/** "Sayan's vault / The Series / Book 1": where an item is. */
+export function whereOf(it: DriveItem, drives: readonly Drive[] | undefined): string {
+  const d = drives?.find((x) => x.id === it.driveId)?.name ?? "";
+  const folder = it.kind === "folder" ? it.path.split("/").slice(0, -1) : it.folderPath.split("/");
+  return [d, ...folder].filter(Boolean).join(" / ");
 }
 
 const NOT_YOURS = "Only the uploader or the drive's owner can change this";
@@ -122,10 +131,17 @@ export function ItemsView(p: ItemsViewProps) {
   const meId = ctx.me?.id;
   const now = ctx.now();
   const today = now.toDateString();
+  const drives = ctx.drives;
   const rows = useMemo(
-    () => [...p.items.map((i) => toFileItem(i, p.dateField, { me: meId, now })), ...(p.extraRows ?? [])],
+    () => [
+      ...p.items.map((i) => {
+        const f = toFileItem(i, p.dateField, { me: meId, now });
+        return p.showWhere ? { ...f, where: whereOf(i, drives) } : f;
+      }),
+      ...(p.extraRows ?? []),
+    ],
     // biome-ignore lint/correctness/useExhaustiveDependencies: the day, not the millisecond, changes what rows say
-    [p.items, p.extraRows, p.dateField, meId, today]
+    [p.items, p.extraRows, p.dateField, meId, today, p.showWhere, drives]
   );
   const pick = (fs: FileItem[]) => fs.map((f) => byKey.get(f.id)).filter((x): x is DriveItem => !!x);
   const sel = useMemo(() => [...p.selected].map((k) => byKey.get(k)).filter((x): x is DriveItem => !!x), [p.selected, byKey]);
@@ -318,7 +334,13 @@ export function ItemsView(p: ItemsViewProps) {
             {...common}
             now={now}
             // "Added by" only where more than one person adds things.
-            columns={p.drive && p.drive.memberCount <= 1 ? ["name", "pieces", "size", "modified", "more"] : undefined}
+            columns={
+              p.showWhere
+                ? ["name", "location", "size", "modified", "more"]
+                : p.drive && p.drive.memberCount <= 1
+                  ? ["name", "pieces", "size", "modified", "more"]
+                  : undefined
+            }
             {...(p.mode === "trash"
               ? { columnLabels: { modified: "Deleted" }, columnWidths: { pieces: "minmax(90px, 170px)", modified: "minmax(220px, 300px)" } }
               : p.dateField === "opened"
