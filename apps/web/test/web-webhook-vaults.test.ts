@@ -48,6 +48,7 @@ vi.mock("@/lib/discord-oauth", async (orig) => ({
   getDiscordUser: vi.fn(async () => ({ id: "u1", username: "tester", global_name: null, avatar: null })),
 }));
 vi.mock("@/lib/db", () => ({
+  dbQuery: vi.fn(async () => []), // Recent (drive-db): not modelled here
   getUserBySession: vi.fn(async () => session && { ...session, username: "tester", avatar: null, source: "web" }),
   upsertUser: vi.fn(async () => {}),
   createSession: vi.fn(async () => {}),
