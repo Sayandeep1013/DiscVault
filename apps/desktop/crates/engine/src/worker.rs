@@ -2747,7 +2747,7 @@ mod tests {
         }
     }
 
-    fn pending(file_id: &str) -> PendingDelete {
+    fn thrown(file_id: &str) -> PendingDelete {
         folders::pending_delete(&half_sent(file_id)).unwrap()
     }
 
@@ -2804,7 +2804,7 @@ mod tests {
         let (first, second) = (access_of(&hands, "first"), access_of(&hands, "second"));
 
         hands.state().session = Some(Session::new("first".into()));
-        folders::Host::leftovers(&host, &first, pending("vv_a")).await;
+        folders::Host::leftovers(&host, &first, thrown("vv_a")).await;
         assert_eq!(queued(dir.path()).await, ["vv_a"]);
 
         // the first sign-in ended and a second began: a batch of the first
@@ -2812,9 +2812,9 @@ mod tests {
         hands.end_sign_in().await;
         hands.halt_deletes.store(true, Ordering::SeqCst);
         hands.state().session = Some(Session::new("second".into()));
-        folders::Host::leftovers(&host, &first, pending("vv_b")).await;
+        folders::Host::leftovers(&host, &first, thrown("vv_b")).await;
         assert!(queued(dir.path()).await.is_empty());
-        folders::Host::leftovers(&host, &second, pending("vv_c")).await;
+        folders::Host::leftovers(&host, &second, thrown("vv_c")).await;
         assert_eq!(queued(dir.path()).await, ["vv_c"]);
     }
 
