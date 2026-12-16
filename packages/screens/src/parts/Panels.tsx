@@ -20,6 +20,7 @@ import {
 import { type ReactNode, useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
+import { useKeys } from "../app/keys";
 import type { Loc } from "../app/location";
 import { totals, whoCanChange } from "../lib/items";
 
@@ -72,9 +73,10 @@ export interface DetailsPanelProps {
   onClose: () => void;
 }
 
-/** Ctrl+I: what's selected (or the folder on screen), with its pieces. */
+/** Details: what's selected (or the folder on screen), with its pieces. */
 export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelProps) {
   const actions = useActions();
+  const keys = useKeys();
   const { openDialog, backend } = useDrive();
   const one = selection.length === 1 ? selection[0] : undefined;
   const driveOf = (id: string) => drives?.find((d) => d.id === id);
@@ -83,7 +85,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
       <h2 className="dv-title dv-panel__t" title={title}>
         {title}
       </h2>
-      <IconButton icon="x" label="Close details" keys="Ctrl+I" size="s" onClick={onClose} />
+      <IconButton icon="x" label="Close details" keys={keys.details} size="s" onClick={onClose} />
     </div>
   );
 
@@ -206,7 +208,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
               pressed={item.starred}
               onClick={() => void actions.star([item], !item.starred)}
             />
-            <IconButton icon="link" label="Copy link" keys="Ctrl+L" onClick={() => void actions.copyLink(item)} />
+            <IconButton icon="link" label="Copy link" keys={keys.copyLink} onClick={() => void actions.copyLink(item)} />
             <MenuButton
               iconOnly
               label="More actions"
@@ -306,8 +308,9 @@ function TransferRow({ t }: { t: Transfer }) {
   );
 }
 
-/** Ctrl+J: uploads and downloads, grouped by the folder upload they belong to. */
+/** Transfers: uploads and downloads, grouped by the folder upload they belong to. */
 export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Transfer[]; onClose: () => void; onClear: () => void }) {
+  const keys = useKeys();
   const groups = useMemo(() => {
     const m = new Map<string, Transfer[]>();
     for (const t of transfers) {
@@ -322,7 +325,7 @@ export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Tra
     <aside className="dv-panel" aria-label="Transfers">
       <div className="dv-panel__head">
         <h2 className="dv-title dv-panel__t">Transfers</h2>
-        <IconButton icon="x" label="Close transfers" keys="Ctrl+J" size="s" onClick={onClose} />
+        <IconButton icon="x" label="Close transfers" keys={keys.transfers} size="s" onClick={onClose} />
       </div>
       {groups.length ? (
         <>

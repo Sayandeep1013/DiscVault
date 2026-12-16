@@ -1,10 +1,16 @@
 "use client";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useHotkey } from "../hooks/useHotkey";
 import type { IconName } from "../icons";
 import { cx } from "../lib/cx";
+import { IconButton } from "./Button";
 import { Icon } from "./Icon";
 import { MenuPopup } from "./Menu";
+
+/** Starts path editing from outside (an "Edit path" button next to the page title). */
+export interface BreadcrumbsHandle {
+  edit(): void;
+}
 
 export interface Crumb {
   id: string;
@@ -19,10 +25,14 @@ export interface BreadcrumbsProps {
   /** More than this many crumbs: the middle ones fold into "…", which opens a menu. */
   maxVisible?: number;
   /**
-   * Explorer's address editing: Alt+D (or a click on the empty space after the last crumb) turns the
+   * Explorer's address editing: the "Type a location" button at the end (or `editKeys`) turns the
    * trail into a text field holding the path. Enter calls onSubmitPath, Escape puts the crumbs back.
    */
   editable?: boolean;
+  /** The key that starts editing. Default "Alt+D" (Explorer's); the website uses one the browser doesn't. */
+  editKeys?: string;
+  /** For a host that draws its own edit button (trail mode, where the title follows the crumbs). */
+  handle?: Ref<BreadcrumbsHandle>;
   onSubmitPath?: (path: string) => void;
   /** Joins labels in the editable path. Default " / ". */
   separator?: string;
@@ -49,6 +59,8 @@ export function Breadcrumbs({
   trail,
   editPath,
   hrefFor,
+  editKeys = "Alt+D",
+  handle,
   size = "m",
   className,
 }: BreadcrumbsProps) {
@@ -64,7 +76,8 @@ export function Breadcrumbs({
     setText(path);
     setEditing(true);
   };
-  useHotkey("Alt+D", startEdit, !!editable && !editing);
+  useHotkey(editKeys, startEdit, !!editable && !editing);
+  useImperativeHandle(handle, () => ({ edit: startEdit }));
   useEffect(() => {
     if (editing) {
       input.current?.focus();
@@ -163,11 +176,6 @@ export function Breadcrumbs({
       ref={navRef}
       aria-label="Breadcrumb"
       className={cx("dv-crumbs", size === "s" && "dv-crumbs--s", className)}
-      onClick={(e) => {
-        // Explorer habit: clicking the empty space after the trail edits the location.
-        if (editable && e.target === e.currentTarget) startEdit();
-      }}
-      title={editable ? "Alt+D to type a location" : undefined}
     >
       <ol className="dv-crumbs__ol">
         {head.map((c, i) => crumb(c, !tooMany && i === items.length - 1))}
@@ -199,6 +207,8 @@ export function Breadcrumbs({
         ) : null}
         {tail.map((c, i) => crumb(c, i === tail.length - 1))}
       </ol>
+      {/* A visible way in, as Explorer's address bar has; a stray click on blank space no longer edits. */}
+      {editable && !trail ? <IconButton icon="rename" label="Type a location" keys={editKeys} size="s" className="dv-crumbs__editbtn" onClick={startEdit} /> : null}
     </nav>
   );
 }

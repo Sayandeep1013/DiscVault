@@ -78,6 +78,9 @@ export interface DriveContextValue {
   /** The sort each kind of view keeps ("folder", "recent", "trash"…), remembered between visits. */
   sorts: Readonly<Record<string, SortState>>;
   setSort: (kind: string, s: SortState) => void;
+  /** Shortcuts without Ctrl or Alt ("Shift+F", "/", "?") are on; they can be turned off (remembered). */
+  singleKeys: boolean;
+  setSingleKeys: (on: boolean) => void;
   panel: Panel;
   setPanel: (p: Panel) => void;
   dialog: DialogState | null;

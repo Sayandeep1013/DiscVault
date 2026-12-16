@@ -10,12 +10,14 @@ import {
   SegmentedControl,
   SelectionBar,
   type SelectionAction,
+  matchKeys,
   type SortState,
   summarize,
 } from "@discvault/ui";
 import { type KeyboardEvent, type ReactNode, useMemo } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
+import { isSingleKey, useKeys } from "../app/keys";
 import type { Route } from "../app/routes";
 import { type DateField, itemsByKey, keyOf, toFileItem } from "../lib/items";
 
@@ -80,6 +82,7 @@ export function useViewSort(): [SortState, (s: SortState) => void, string] {
 /** The right end of every command bar: sort (the grid has no headers to click), list or grid, Details. */
 export function ViewControls() {
   const { view, setView, panel, setPanel } = useDrive();
+  const keys = useKeys();
   const [sort, setSort, kind] = useViewSort();
   const by = (key: SortState["key"], label: string): MenuEntry => ({
     id: `sort-${key}`,
@@ -118,7 +121,7 @@ export function ViewControls() {
           { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
         ]}
       />
-      <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
+      <IconButton icon="details" label="Details" keys={keys.details} pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
     </>
   );
 }
@@ -127,6 +130,7 @@ export function ViewControls() {
 export function ItemsView(p: ItemsViewProps) {
   const ctx = useDrive();
   const actions = useActions();
+  const keys = useKeys();
   const byKey = useMemo(() => itemsByKey(p.items), [p.items]);
   const meId = ctx.me?.id;
   const now = ctx.now();
@@ -183,8 +187,8 @@ export function ItemsView(p: ItemsViewProps) {
         : []),
       { id: "move", label: "Move…", icon: "move", disabled: !!cantMove(its), why: cantMove(its) },
       { id: "star", label: starred ? "Remove from Starred" : "Star", icon: starred ? "starFill" : "star", keys: "S" },
-      ...(one ? [{ id: "link", label: "Copy link", icon: "link" as const, keys: "Ctrl+L" }] : []),
-      { id: "details", label: "Details", icon: "info", keys: "Ctrl+I" },
+      ...(one ? [{ id: "link", label: "Copy link", icon: "link" as const, keys: keys.copyLink }] : []),
+      { id: "details", label: "Details", icon: "info", keys: keys.details },
       { type: "separator" },
       { id: "trash", label: "Move to Trash", icon: "trash", danger: true, keys: "Del", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS },
     ];
@@ -299,17 +303,22 @@ export function ItemsView(p: ItemsViewProps) {
           },
         }
       : {}),
+    // Keys that belong to the list (it has focus): Backspace or Alt+Up, S, copy link, and Details
+    // where Details is a single key ("I" on the website).
     onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
       const k = e.key.toLowerCase();
-      if (k === "backspace" && p.onUp) {
+      if ((k === "backspace" || (k === "arrowup" && e.altKey)) && p.onUp) {
         e.preventDefault();
         p.onUp();
-      } else if (k === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && sel.length && p.mode !== "trash") {
+      } else if (k === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && sel.length && p.mode !== "trash") {
         e.preventDefault();
         run("star", sel);
-      } else if (k === "l" && (e.ctrlKey || e.metaKey) && sel.length === 1) {
+      } else if (matchKeys(e, keys.copyLink) && sel.length === 1) {
         e.preventDefault();
         run("link", sel);
+      } else if (isSingleKey(keys.details) && matchKeys(e, keys.details)) {
+        e.preventDefault();
+        ctx.setPanel(ctx.panel === "details" ? null : "details");
       }
     },
   };
