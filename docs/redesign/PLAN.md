@@ -98,8 +98,8 @@ Each item is one PR with CI green, plus the live check named. The merge and rele
 
 ### Design
 - [x] **G1** Three clickable mockups → the owner picked Pieces + Drive habits (16 Dec). Reference: `design/pieces.html`, screenshots in `design/shots/`.
-- [ ] **G2** Design tokens and a component library in `packages/ui` (colours, type, spacing, icons; button, menu, dialog, tree, list, toast). Check: Vitest + Testing Library, a Storybook-like gallery page, light and dark.
-- [ ] **G3** Logo mark and app icon in the chosen direction (SVG, .ico, favicon).
+- [x] **G2** Design tokens and a component library in `packages/ui` (colours, type, spacing, icons; button, menu, dialog, tree, list, toast). Check: Vitest + Testing Library, a Storybook-like gallery page, light and dark.
+- [x] **G3** Logo mark and app icon in the chosen direction (SVG, .ico, favicon).
 
 ### Server
 - [x] **F1** `folders` table + backfill + create, rename, move, delete API. Check: Postgres integration tests (CI), then live on DV Share Test.
