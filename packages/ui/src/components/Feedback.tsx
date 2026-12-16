@@ -1,0 +1,105 @@
+"use client";
+import { type CSSProperties, isValidElement, type ReactNode } from "react";
+import type { IconName } from "../icons";
+import { cx } from "../lib/cx";
+import { DiscMark } from "./DiscMark";
+import { Icon } from "./Icon";
+import { Spinner } from "./Spinner";
+
+/* ---------------------------------------------------------------- Skeleton */
+
+export interface SkeletonProps {
+  width?: number | string;
+  height?: number | string;
+  radius?: number | string;
+  /** Position in a list, for the staggered shimmer. */
+  index?: number;
+  className?: string;
+}
+
+/** A placeholder bar that shimmers while content loads (instead of a spinner). */
+export function Skeleton({ width = "100%", height = 10, radius, index = 0, className }: SkeletonProps) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cx("dv-skel dv-loop", className)}
+      style={{ width, height, borderRadius: radius, "--i": index } as CSSProperties}
+    />
+  );
+}
+
+/** Skeleton rows shaped like the file list: icon, name, pieces, size. */
+export function SkeletonRows({ rows = 8, label = "Loading files" }: { rows?: number; label?: string }) {
+  return (
+    <div className="dv-skel-rows" role="status" aria-label={label} aria-busy="true">
+      {Array.from({ length: rows }, (_, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: static placeholder rows
+        <div key={i} className="dv-skel-row">
+          <Skeleton width={24} height={24} radius={6} index={i} />
+          <Skeleton width={`${46 + ((i * 37) % 38)}%`} index={i} />
+          <Skeleton width={120} height={8} index={i} />
+          <Skeleton width={48} index={i} className="dv-skel-row__end" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------- EmptyState */
+
+export interface EmptyStateProps {
+  /** "disc" (default): the mark with faint pieces. An icon name, or your own art. */
+  art?: "disc" | IconName | ReactNode;
+  title: ReactNode;
+  children?: ReactNode;
+  /** One clear next step (a Button), sometimes two. */
+  actions?: ReactNode;
+  size?: "s" | "m";
+  className?: string;
+}
+
+/** What an empty view says, with what to do next. */
+export function EmptyState({ art = "disc", title, children, actions, size = "m", className }: EmptyStateProps) {
+  let pic: ReactNode;
+  if (art === "disc") pic = <DiscMark size={84} variant="faint" className="dv-empty__art" />;
+  else if (typeof art === "string")
+    pic = (
+      <span className="dv-empty__icon">
+        <Icon name={art as IconName} size={30} />
+      </span>
+    );
+  else pic = isValidElement(art) ? art : null;
+  return (
+    <div className={cx("dv-empty", size === "s" && "dv-empty--s", className)}>
+      {pic}
+      <h3 className="dv-empty__title">{title}</h3>
+      {children ? <p className="dv-empty__text">{children}</p> : null}
+      {actions ? <div className="dv-empty__actions">{actions}</div> : null}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------- StatusPill */
+
+export type ConnectionStatus = "connected" | "connecting" | "offline";
+
+export interface StatusPillProps {
+  status: ConnectionStatus;
+  /** Override the words. Defaults: "Connected", "Connecting…", "Offline". */
+  label?: ReactNode;
+  /** A quieter second part: "showing saved files". */
+  detail?: ReactNode;
+  className?: string;
+}
+
+/** The connection, in words, in the top bar. A waking server says "Connecting…" while saved files stay usable. */
+export function StatusPill({ status, label, detail, className }: StatusPillProps) {
+  const words = label ?? (status === "connected" ? "Connected" : status === "connecting" ? "Connecting…" : "Offline");
+  return (
+    <span className={cx("dv-status", `is-${status}`, className)} role="status">
+      {status === "connecting" ? <Spinner size={12} /> : <span className="dv-status__dot" aria-hidden="true" />}
+      <span>{words}</span>
+      {detail ? <span className="dv-status__detail">{detail}</span> : null}
+    </span>
+  );
+}

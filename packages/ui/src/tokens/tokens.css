@@ -1,0 +1,301 @@
+/*
+ * DiscVault design tokens: the "Pieces" direction (docs/redesign/design/pieces.html, R-D2).
+ * Every value here is a CSS custom property prefixed --dv-, so nothing collides with a host app.
+ *
+ * Themes:  :root is light. Set data-theme="dark" on any ancestor (html, body or a wrapper) for dark,
+ *          data-theme="system" to follow the OS, data-theme="light" to force light inside a dark area.
+ * Motion:  prefers-reduced-motion, or data-motion="reduce" on any ancestor, cuts durations to 1 ms.
+ * Density: data-density="compact" shortens rows (42 -> 34 px) and tree items (32 -> 28 px).
+ */
+
+:root {
+  /* --- type --- */
+  --dv-font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  /* Bahnschrift ships with Windows 10/11. Elsewhere: DIN Alternate (macOS), then the bundled Barlow. */
+  --dv-font-display: "Bahnschrift", "DIN Alternate", "DV Barlow", "Segoe UI Variable Display", system-ui, sans-serif;
+  --dv-font-display-condensed: "Bahnschrift SemiBold SemiConden", "Bahnschrift SemiCondensed", "Bahnschrift",
+    "DIN Condensed", "DV Barlow Condensed", "Segoe UI Variable Display", system-ui, sans-serif;
+  --dv-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --dv-fs-xs: 11px;
+  --dv-fs-s: 12px;
+  --dv-fs-sm: 12.5px;
+  --dv-fs: 13px; /* body */
+  --dv-fs-m: 14px;
+  --dv-fs-l: 16px;
+  --dv-fs-xl: 19px; /* rail brand, details title */
+  --dv-fs-h3: 22px; /* dialog titles, empty states, settings sections */
+  --dv-fs-h2: 28px;
+  --dv-fs-h1: 36px; /* page titles */
+  --dv-fs-hero: 38px; /* folder titles */
+  --dv-lh: 1.45;
+  --dv-fw-regular: 400;
+  --dv-fw-medium: 500;
+  --dv-fw-semibold: 600;
+  --dv-icon-stroke: 1.6;
+
+  /* --- spacing (4 / 8 / 12 / 16 / 24 / 32 / 48) --- */
+  --dv-s1: 4px;
+  --dv-s2: 8px;
+  --dv-s3: 12px;
+  --dv-s4: 16px;
+  --dv-s5: 24px;
+  --dv-s6: 32px;
+  --dv-s7: 48px;
+
+  /* --- radii --- */
+  --dv-r-xs: 4px; /* kbd, tags */
+  --dv-r-s: 5px; /* small controls, menu items */
+  --dv-r-m: 7px; /* buttons, rows, inputs */
+  --dv-r-l: 10px; /* cards */
+  --dv-r-xl: 12px; /* tiles, menus, selection bar */
+  --dv-r-2xl: 16px; /* dialogs, palette */
+  --dv-r-full: 999px;
+
+  /* --- sizes --- */
+  --dv-control-h: 32px;
+  --dv-control-h-s: 28px;
+  --dv-control-h-l: 40px;
+  --dv-input-h: 36px;
+  --dv-row-h: 42px;
+  --dv-tree-h: 32px;
+  --dv-tree-indent: 14px;
+
+  /* --- motion --- */
+  --dv-ease: cubic-bezier(0.22, 1, 0.36, 1); /* "out-quint": fast start, soft landing */
+  --dv-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dv-dur-fast: 90ms; /* row hover, menu item hover */
+  --dv-dur: 150ms; /* state changes: hover, press, switch */
+  --dv-dur-menu: 140ms; /* menus pop from their origin */
+  --dv-dur-dialog: 200ms; /* dialogs scale in */
+  --dv-dur-toast: 220ms; /* toasts rise */
+  --dv-dur-tree: 220ms; /* tree children slide in */
+  --dv-dur-progress: 500ms; /* progress moves linearly */
+  --dv-dur-slow: 320ms; /* first-run card */
+
+  /* --- brand palette (fixed in both themes) --- */
+  --dv-ultramarine: #2b2bc4;
+  --dv-ultramarine-deep: #2020a0;
+  --dv-ink: #14123b;
+  --dv-marigold: #ffb627;
+  --dv-marigold-ink: #7a5200; /* marigold-coloured text on light backgrounds */
+  --dv-white: #ffffff;
+
+  /* --- layers --- */
+  --dv-z-sticky: 2;
+  --dv-z-overlay: 1000;
+  --dv-z-dialog: 1100;
+  --dv-z-menu: 1200;
+  --dv-z-toast: 1300;
+  --dv-z-tooltip: 1400;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  /* --- light theme --- */
+  --dv-bg: #f5f5fa; /* paper */
+  --dv-surface: #ffffff;
+  --dv-raised: #ffffff;
+  --dv-hover: #efeff7;
+  --dv-press: #e5e5f1;
+  --dv-track: #e6e5f0;
+  --dv-line: #e6e5f0; /* lilac hairline */
+  --dv-line-2: #d6d5e6;
+  --dv-line-3: #b5b3cc;
+  --dv-text: #14123b;
+  --dv-text-2: #5f5e85;
+  --dv-text-3: #9897b5;
+  --dv-accent: #2b2bc4;
+  --dv-accent-hover: #3535d6;
+  --dv-accent-press: #2121a8;
+  --dv-on-accent: #ffffff;
+  --dv-accent-soft: #e9e9fb;
+  --dv-accent-ink: #2b2bc4;
+  --dv-piece: #ffb627;
+  --dv-piece-ink: #7a5200;
+  --dv-piece-soft: #fff0cc;
+  --dv-sel: #ececfc;
+  --dv-sel-hover: #e4e4fa;
+  --dv-ok: #11855a;
+  --dv-ok-soft: #e1f4ec;
+  --dv-warn: #b35c00;
+  --dv-warn-soft: #fff1db;
+  --dv-danger: #d3344a;
+  --dv-danger-hover: #c02a3f;
+  --dv-danger-soft: #fdebee;
+  --dv-folder: #2b2bc4;
+  --dv-star: #f2a100;
+  --dv-focus: #2b2bc4;
+  --dv-mark-bg: #ffe3a6; /* search-hit highlight */
+  --dv-scrim: rgba(20, 18, 59, 0.36);
+  --dv-scroll: rgba(95, 94, 133, 0.35);
+  --dv-rail: #2b2bc4;
+  --dv-rail-deep: #2020a0;
+  --dv-selbar-bg: #14123b;
+  --dv-selbar-text: #ffffff;
+  --dv-toast-bg: #14123b;
+  --dv-toast-text: #ffffff;
+  --dv-toast-link: #ffb627;
+  --dv-thumb-video-from: #24227a;
+  --dv-thumb-video-to: #14123b;
+
+  /* --- elevation --- */
+  --dv-sh-1: 0 1px 2px rgba(20, 18, 59, 0.06);
+  --dv-sh-2: 0 6px 20px rgba(20, 18, 59, 0.08);
+  --dv-sh-3: 0 18px 48px rgba(20, 18, 59, 0.18), 0 2px 6px rgba(20, 18, 59, 0.08);
+  --dv-sh-primary: 0 1px 2px rgba(20, 18, 59, 0.12);
+
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --dv-bg: #0f0e28;
+  --dv-surface: #16153a;
+  --dv-raised: #1d1b48;
+  --dv-hover: #1f1d4a;
+  --dv-press: #272559;
+  --dv-track: #2a2858;
+  --dv-line: #24224d;
+  --dv-line-2: #33316a;
+  --dv-line-3: #4a4888;
+  --dv-text: #eeedff;
+  --dv-text-2: #a9a7d6;
+  --dv-text-3: #706ea3;
+  --dv-accent: #6b6bff;
+  --dv-accent-hover: #7d7dff;
+  --dv-accent-press: #5a5af0;
+  --dv-on-accent: #ffffff;
+  --dv-accent-soft: rgba(107, 107, 255, 0.16);
+  --dv-accent-ink: #a5a5ff;
+  --dv-piece-ink: #ffb627;
+  --dv-piece-soft: rgba(255, 182, 39, 0.16);
+  --dv-sel: rgba(107, 107, 255, 0.16);
+  --dv-sel-hover: rgba(107, 107, 255, 0.22);
+  --dv-ok: #43d19b;
+  --dv-ok-soft: rgba(67, 209, 155, 0.14);
+  --dv-warn: #ffb44d;
+  --dv-warn-soft: rgba(255, 180, 77, 0.14);
+  --dv-danger: #ff7389;
+  --dv-danger-hover: #ff8a9c;
+  --dv-danger-soft: rgba(255, 115, 137, 0.14);
+  --dv-folder: #a5a5ff;
+  --dv-focus: #a5a5ff;
+  --dv-mark-bg: rgba(255, 182, 39, 0.3);
+  --dv-scrim: rgba(5, 4, 20, 0.6);
+  --dv-scroll: rgba(169, 167, 214, 0.28);
+  --dv-rail: #2626b8;
+  --dv-rail-deep: #1c1c96;
+  --dv-selbar-bg: #ffb627;
+  --dv-selbar-text: #14123b;
+  --dv-toast-bg: #ffb627;
+  --dv-toast-text: #14123b;
+  --dv-toast-link: #14123b;
+  --dv-sh-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --dv-sh-2: 0 6px 20px rgba(0, 0, 0, 0.35);
+  --dv-sh-3: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --dv-sh-primary: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    color-scheme: dark;
+    --dv-bg: #0f0e28;
+    --dv-surface: #16153a;
+    --dv-raised: #1d1b48;
+    --dv-hover: #1f1d4a;
+    --dv-press: #272559;
+    --dv-track: #2a2858;
+    --dv-line: #24224d;
+    --dv-line-2: #33316a;
+    --dv-line-3: #4a4888;
+    --dv-text: #eeedff;
+    --dv-text-2: #a9a7d6;
+    --dv-text-3: #706ea3;
+    --dv-accent: #6b6bff;
+    --dv-accent-hover: #7d7dff;
+    --dv-accent-press: #5a5af0;
+    --dv-on-accent: #ffffff;
+    --dv-accent-soft: rgba(107, 107, 255, 0.16);
+    --dv-accent-ink: #a5a5ff;
+    --dv-piece-ink: #ffb627;
+    --dv-piece-soft: rgba(255, 182, 39, 0.16);
+    --dv-sel: rgba(107, 107, 255, 0.16);
+    --dv-sel-hover: rgba(107, 107, 255, 0.22);
+    --dv-ok: #43d19b;
+    --dv-ok-soft: rgba(67, 209, 155, 0.14);
+    --dv-warn: #ffb44d;
+    --dv-warn-soft: rgba(255, 180, 77, 0.14);
+    --dv-danger: #ff7389;
+    --dv-danger-hover: #ff8a9c;
+    --dv-danger-soft: rgba(255, 115, 137, 0.14);
+    --dv-folder: #a5a5ff;
+    --dv-focus: #a5a5ff;
+    --dv-mark-bg: rgba(255, 182, 39, 0.3);
+    --dv-scrim: rgba(5, 4, 20, 0.6);
+    --dv-scroll: rgba(169, 167, 214, 0.28);
+    --dv-rail: #2626b8;
+    --dv-rail-deep: #1c1c96;
+    --dv-selbar-bg: #ffb627;
+    --dv-selbar-text: #14123b;
+    --dv-toast-bg: #ffb627;
+    --dv-toast-text: #14123b;
+    --dv-toast-link: #14123b;
+    --dv-sh-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --dv-sh-2: 0 6px 20px rgba(0, 0, 0, 0.35);
+    --dv-sh-3: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
+    --dv-sh-primary: none;
+  }
+}
+
+[data-density="compact"] {
+  --dv-row-h: 34px;
+  --dv-tree-h: 28px;
+}
+
+/* Reduced motion: every duration token collapses, so components that use them stop moving. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dv-dur-fast: 1ms;
+    --dv-dur: 1ms;
+    --dv-dur-menu: 1ms;
+    --dv-dur-dialog: 1ms;
+    --dv-dur-toast: 1ms;
+    --dv-dur-tree: 1ms;
+    --dv-dur-progress: 1ms;
+    --dv-dur-slow: 1ms;
+  }
+}
+[data-motion="reduce"] {
+  --dv-dur-fast: 1ms;
+  --dv-dur: 1ms;
+  --dv-dur-menu: 1ms;
+  --dv-dur-dialog: 1ms;
+  --dv-dur-toast: 1ms;
+  --dv-dur-tree: 1ms;
+  --dv-dur-progress: 1ms;
+  --dv-dur-slow: 1ms;
+}
+
+/*
+ * Coloured surfaces re-map the neutral tokens for what sits on them, the way the mockup's rail does.
+ * data-surface="rail": the ultramarine sidebar (white text, marigold focus and current-item bar).
+ */
+[data-surface="rail"] {
+  background: var(--dv-rail);
+  color: #fff;
+  --dv-hover: rgba(255, 255, 255, 0.09);
+  --dv-press: rgba(255, 255, 255, 0.14);
+  --dv-sel: rgba(255, 255, 255, 0.16);
+  --dv-sel-hover: rgba(255, 255, 255, 0.2);
+  --dv-text: #fff;
+  --dv-text-2: rgba(255, 255, 255, 0.72);
+  --dv-text-3: rgba(255, 255, 255, 0.5);
+  --dv-folder: rgba(255, 255, 255, 0.75);
+  --dv-track: rgba(255, 255, 255, 0.2);
+  --dv-line: rgba(255, 255, 255, 0.14);
+  --dv-line-2: rgba(255, 255, 255, 0.35);
+  --dv-accent-soft: rgba(255, 255, 255, 0.16);
+  --dv-accent-ink: #fff;
+  --dv-focus: var(--dv-marigold);
+  --dv-surface: transparent;
+}

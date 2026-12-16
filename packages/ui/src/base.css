@@ -1,0 +1,205 @@
+/* Fonts, the optional root wrapper, keyframes. Nothing here styles bare elements outside .dv-root. */
+
+/* Barlow (SIL OFL, see fonts/OFL-Barlow.txt) stands in for Bahnschrift where Windows' font isn't installed.
+   Browsers download a face only when a glyph actually falls through to it, so Windows never fetches these. */
+@font-face {
+  font-family: "DV Barlow";
+  src: local("Barlow"), local("Barlow-Regular"), url("./fonts/Barlow-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DV Barlow";
+  src: local("Barlow Medium"), local("Barlow-Medium"), url("./fonts/Barlow-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DV Barlow";
+  src: local("Barlow SemiBold"), local("Barlow-SemiBold"), url("./fonts/Barlow-SemiBold.ttf") format("truetype");
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "DV Barlow Condensed";
+  src: local("Barlow Condensed Medium"), local("BarlowCondensed-Medium"),
+    url("./fonts/BarlowCondensed-Medium.ttf") format("truetype");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+
+.dv-root {
+  font-family: var(--dv-font);
+  font-size: var(--dv-fs);
+  line-height: var(--dv-lh);
+  color: var(--dv-text);
+  background: var(--dv-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+.dv-root *,
+.dv-root *::before,
+.dv-root *::after,
+.dv-layer *,
+.dv-layer *::before,
+.dv-layer *::after {
+  box-sizing: border-box;
+}
+.dv-root :where(button, input, select, textarea),
+.dv-layer :where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+
+/* Thin, quiet scrollbars, as in the mockup. */
+.dv-root,
+.dv-root *,
+.dv-layer * {
+  scrollbar-color: var(--dv-scroll) transparent;
+  scrollbar-width: thin;
+}
+
+/* The portal layer for menus, dialogs, tooltips and toasts. */
+.dv-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--dv-z-overlay);
+  font-family: var(--dv-font);
+  font-size: var(--dv-fs);
+  line-height: var(--dv-lh);
+  color: var(--dv-text);
+}
+.dv-layer > * {
+  pointer-events: auto;
+}
+
+.dv-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dv-num {
+  font-family: var(--dv-font-display);
+  font-variant-numeric: tabular-nums;
+}
+.dv-title {
+  font-family: var(--dv-font-display-condensed);
+  font-weight: 400;
+  font-stretch: semi-condensed;
+  letter-spacing: -0.005em;
+  line-height: 1.05;
+}
+.dv-dim {
+  color: var(--dv-text-2);
+}
+
+@keyframes dv-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes dv-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+@keyframes dv-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}
+@keyframes dv-menu-in-up {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+}
+@keyframes dv-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes dv-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes dv-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes dv-tree-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes dv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes dv-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes dv-bob {
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes dv-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes dv-assemble {
+  from {
+    opacity: 0;
+    transform: rotate(-40deg) scale(0.6);
+  }
+}
+@keyframes dv-lift {
+  0% {
+    opacity: 0;
+    transform: translate(10px, -10px);
+  }
+  60% {
+    opacity: 1;
+  }
+}
+
+/* Loops (spinners, shimmer, bobbing arrows) stop entirely when motion is reduced. */
+@media (prefers-reduced-motion: reduce) {
+  .dv-loop,
+  .dv-loop::before,
+  .dv-loop::after {
+    animation: none !important;
+  }
+}
+[data-motion="reduce"] .dv-loop,
+[data-motion="reduce"] .dv-loop::before,
+[data-motion="reduce"] .dv-loop::after {
+  animation: none !important;
+}
