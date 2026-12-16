@@ -42,11 +42,17 @@ export default function JoinPage() {
       const res = await fetch(`/api/v2/invites/${encodeURIComponent(code)}`).catch(() => null);
       const data = (await res?.json().catch(() => ({}))) as { server?: InviteServer; error?: string } | undefined;
       if (cancelled) return;
-      if (!res?.ok || !data?.server) {
+      if (!res || res.status >= 500) {
+        setState({ kind: "invalid", message: "DiscVault isn't answering. It may be waking up: reload this page in a minute." });
+        return;
+      }
+      if (!res.ok || !data?.server) {
         setState({ kind: "invalid", message: data?.error ?? "This invite is invalid or has expired" });
         return;
       }
-      const me = (await (await fetch("/api/auth/me")).json().catch(() => ({}))) as { authenticated?: boolean };
+      // A failed check counts as signed out: Sign in then brings you back here.
+      const meRes = await fetch("/api/auth/me").catch(() => null);
+      const me = ((await meRes?.json().catch(() => null)) ?? {}) as { authenticated?: boolean };
       if (cancelled) return;
       const signedIn = me.authenticated === true;
       const pending = window.sessionStorage.getItem(PENDING) === code;

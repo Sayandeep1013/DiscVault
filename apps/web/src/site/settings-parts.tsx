@@ -1,6 +1,6 @@
 "use client";
-import { Badge, Button, formatCount, formatSize, TextField } from "@discvault/ui";
-import { type FormEvent, useState } from "react";
+import { Badge, Button, formatCount, formatSize, Icon, TextField } from "@discvault/ui";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { botServersEmptyText } from "./links";
 
 export interface BotServer {
@@ -18,6 +18,20 @@ export interface DriveSummary {
   memberCount: number;
   fileCount: number;
   totalBytes: number;
+}
+
+/** A section whose data didn't come: say so, with Try again. */
+export function LoadFailedRow({ what, action }: { what: string; action: ReactNode }) {
+  return (
+    <div className="dv-site__row dv-site__failed" role="alert">
+      <Icon name="warn" size={18} />
+      <span className="dv-site__t dv-site__grow">
+        <b>{what} didn&apos;t load</b>
+        <span>DiscVault may be waking up, which takes up to a minute.</span>
+      </span>
+      {action}
+    </div>
+  );
 }
 
 /** Settings > Your drives: every drive you're in; the owner renames. */

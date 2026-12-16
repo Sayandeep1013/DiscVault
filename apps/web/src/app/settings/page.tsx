@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { connectMessage } from "@/lib/messages";
 import { type VaultChannelInfo, VaultChannelInfoView } from "@/site/ChannelSteps";
-import { type BotServer, BotRows, type DriveSummary, DriveRows } from "@/site/settings-parts";
+import { type BotServer, BotRows, type DriveSummary, DriveRows, LoadFailedRow } from "@/site/settings-parts";
+import { signOutHere } from "@/site/session";
 import { Section, SiteFrame } from "@/site/SiteFrame";
 
 interface Me {
@@ -33,10 +34,22 @@ export default function SettingsPage() {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<BotServer | null>(null);
   const [theme, setTheme] = useState<Theme>("system");
+  // What didn't load: shown with Try again, never a skeleton that waits forever.
+  const [failed, setFailed] = useState<{ me?: boolean; config?: boolean; drives?: boolean }>({});
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setFailed({});
     const meRes = await fetch("/api/auth/me").catch(() => null);
-    const meData = ((await meRes?.json().catch(() => null)) ?? { authenticated: false }) as Me;
+    if (meRes?.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
+    const meData = (await meRes?.json().catch(() => null)) as Me | null;
+    if (!meRes?.ok || !meData) {
+      setFailed({ me: true, config: true, drives: true });
+      return;
+    }
     if (!meData.authenticated) {
       window.location.replace("/login");
       return;
@@ -44,9 +57,11 @@ export default function SettingsPage() {
     setMe(meData);
     const [c, s] = await Promise.all([fetch("/api/user/bot-config").catch(() => null), fetch("/api/v2/servers").catch(() => null)]);
     const cd = (await c?.json().catch(() => null)) as { servers?: BotServer[]; vault?: VaultChannelInfo | null } | null;
-    if (cd && Array.isArray(cd.servers)) setConfig({ servers: cd.servers, vault: cd.vault ?? null });
+    const configOk = !!c?.ok && !!cd && Array.isArray(cd.servers);
+    if (configOk && cd?.servers) setConfig({ servers: cd.servers, vault: cd.vault ?? null });
     const sd = (await s?.json().catch(() => null)) as { servers?: DriveSummary[] } | null;
-    if (sd?.servers) setDrives(sd.servers);
+    if (s?.ok && sd?.servers) setDrives(sd.servers);
+    setFailed({ config: !configOk, drives: !(s?.ok && sd?.servers) });
   }, []);
 
   useEffect(() => {
@@ -103,9 +118,16 @@ export default function SettingsPage() {
   };
 
   const signOut = async () => {
-    await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
-    window.location.assign("/login");
+    setSignOutError(null);
+    const err = await signOutHere(window.fetch.bind(window), window.localStorage);
+    if (err) setSignOutError(err);
+    else window.location.assign("/login");
   };
+  const retry = (
+    <Button size="s" icon="refresh" onClick={() => void load()}>
+      Try again
+    </Button>
+  );
 
   return (
     <SiteFrame>
@@ -129,17 +151,37 @@ export default function SettingsPage() {
               Sign out
             </Button>
           </div>
+        ) : failed.me ? (
+          <LoadFailedRow what="Your account" action={retry} />
         ) : (
           <SkeletonRows rows={1} label="Loading your account" />
         )}
+        {signOutError ? (
+          <p className="dv-site__alert" role="alert">
+            <Icon name="warn" size={16} />
+            <span>{signOutError}</span>
+          </p>
+        ) : null}
       </Section>
 
       <Section title="Your vault channel" id="vault-channel">
-        {config ? <VaultChannelInfoView vault={config.vault} /> : <SkeletonRows rows={2} label="Loading your channel" />}
+        {config ? (
+          <VaultChannelInfoView vault={config.vault} />
+        ) : failed.config ? (
+          <LoadFailedRow what="Your channel" action={retry} />
+        ) : (
+          <SkeletonRows rows={2} label="Loading your channel" />
+        )}
       </Section>
 
       <Section title="Your drives" id="drives">
-        {drives ? <DriveRows drives={drives} onRename={rename} /> : <SkeletonRows rows={2} label="Loading your drives" />}
+        {drives ? (
+          <DriveRows drives={drives} onRename={rename} />
+        ) : failed.drives ? (
+          <LoadFailedRow what="Your drives" action={retry} />
+        ) : (
+          <SkeletonRows rows={2} label="Loading your drives" />
+        )}
         <p className="dv-site__p" style={{ marginTop: 12 }}>
           To invite people, see who&apos;s in a drive or leave one, open it and press Invite or People.
         </p>
@@ -166,6 +208,8 @@ export default function SettingsPage() {
         ) : null}
         {config ? (
           <BotRows servers={config.servers} hasVaultChannel={config.vault !== null} onSave={saveBot} onRemove={setRemoving} />
+        ) : failed.config ? (
+          <LoadFailedRow what="Your bot servers" action={retry} />
         ) : (
           <SkeletonRows rows={1} label="Loading bot servers" />
         )}

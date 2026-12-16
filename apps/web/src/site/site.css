@@ -417,3 +417,7 @@ a.dv-site__t:focus-visible {
   outline: 2px solid var(--dv-focus);
   outline-offset: 3px;
 }
+.dv-site__failed > svg {
+  flex: none;
+  color: var(--dv-marigold);
+}
