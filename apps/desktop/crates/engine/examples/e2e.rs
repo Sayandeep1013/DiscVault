@@ -140,7 +140,8 @@ fn trouble(t: &TransferRow) -> Option<String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 3 || std::env::var("DISCVAULT_PROFILE").is_err() || std::env::var("DISCVAULT_DATA_DIR").is_err() {
+    // an empty or blank value counts as unset: the run would use the real sign-in and data folder
+    if args.len() < 3 || platform::profile().is_none() || store::own_data_dir().is_none() {
         eprintln!("usage: set DISCVAULT_PROFILE, DISCVAULT_DATA_DIR, DISCVAULT_BROWSER; e2e <file> <download folder>");
         return ExitCode::from(2);
     }
@@ -794,15 +795,13 @@ fn run_two_accounts(source: PathBuf, downloads: PathBuf, keep_signed_in: bool) -
             "the other still works",
             works.map(|()| format!("{} read {drive_name}'s members", name_of(&up))),
         )?;
-        let saved = AccountStore::system().load();
         step(
             "one sign-in removed",
-            if saved.get(&other).is_some() {
-                Err("the signed-out account is still listed".to_owned())
-            } else if saved.get(&up).is_none() {
-                Err("the other account went too".to_owned())
-            } else {
-                Ok("only the signed-out account's entry and credential went".to_owned())
+            match AccountStore::system().load() {
+                Err(e) => Err(e),
+                Ok(saved) if saved.get(&other).is_some() => Err("the signed-out account is still listed".to_owned()),
+                Ok(saved) if saved.get(&up).is_none() => Err("the other account went too".to_owned()),
+                Ok(_) => Ok("only the signed-out account's entry and credential went".to_owned()),
             },
         )?;
         two.engine.ask(AccountAsk::SignOutAccount { account: up.clone() });
@@ -810,10 +809,10 @@ fn run_two_accounts(source: PathBuf, downloads: PathBuf, keep_signed_in: bool) -
         step("sign out the other", out.map(|()| name_of(&up)))?;
         step(
             "no sign-ins left",
-            if AccountStore::system().load().accounts.is_empty() {
-                Ok("accounts.json is empty".to_owned())
-            } else {
-                Err("an account is still listed".to_owned())
+            match AccountStore::system().load() {
+                Ok(left) if left.accounts.is_empty() => Ok("accounts.json is empty".to_owned()),
+                Ok(_) => Err("an account is still listed".to_owned()),
+                Err(e) => Err(e),
             },
         )?;
     }
