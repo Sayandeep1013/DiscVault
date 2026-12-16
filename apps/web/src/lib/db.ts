@@ -299,7 +299,30 @@ let _foldersBackfilled = false;
  * to run again: paths that have a live folder are skipped. It also repairs a
  * path written without its row (a file saved before its server existed).
  */
-export async function backfillFolders(p: Queryable, now = new Date().toISOString()): Promise<void> {
+export async function backfillFolders(
+  p: Queryable & { connect?: () => Promise<PoolClient> },
+  now = new Date().toISOString()
+): Promise<void> {
+  // Holds every server's share lock, as other additive folder writes do, so a
+  // rename, move or delete (which take the update lock) can't commit between
+  // reading the files' paths and writing rows: the statements below read only
+  // committed, settled paths, and never bring back a folder just sent to Trash.
+  if (!p.connect) return backfillFoldersWith(p, now); // the unit tests' stand-in pools
+  const c = await p.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query(`SELECT id FROM spaces ORDER BY id FOR SHARE`);
+    await backfillFoldersWith(c, now);
+    await c.query("COMMIT");
+  } catch (err) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
+async function backfillFoldersWith(p: Queryable, now: string): Promise<void> {
   await p.query(
     `WITH RECURSIVE prefixes AS (
        SELECT DISTINCT s.id AS space_id, lf.folder AS path
@@ -1054,7 +1077,7 @@ export async function updateFile(
   fileId: string,
   patch: { title?: string; folder?: string },
   actorId: string | null = null
-): Promise<boolean> {
+): Promise<boolean | "not-member"> {
   if (patch.folder === undefined || patch.folder === "") {
     const { rows } = await (await db()).query(UPDATE_FILE, [fileId, patch.title ?? null, patch.folder ?? null]);
     return rows.length > 0;
@@ -1068,6 +1091,24 @@ export async function updateFile(
     const guildId = (found[0] as { guild_id: string | null } | undefined)?.guild_id;
     if (guildId === undefined) return false;
     const spaceId = guildId ? await lockSpaceOfGuild(c, guildId, "share") : null;
+    if (spaceId && actorId) {
+      // Only an active member makes folders in a server. Someone removed (or
+      // gone) may still move their own file into a folder that is there.
+      const { rows: member } = await c.query(
+        `SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2 AND status = 'active'`,
+        [spaceId, actorId]
+      );
+      if (member.length === 0) {
+        const { rows: there } = await c.query(
+          `SELECT path FROM folders WHERE space_id = $1 AND trashed_at IS NULL AND lower(path) = lower($2)`,
+          [spaceId, folder]
+        );
+        const path = (there[0] as { path: string } | undefined)?.path;
+        if (path === undefined) return "not-member";
+        const { rows } = await c.query(UPDATE_FILE, [fileId, patch.title ?? null, path]);
+        return rows.length > 0;
+      }
+    }
     const stored = spaceId ? (await ensureFolderPaths(c, spaceId, [folder], actorId)).get(folder)!.path : folder;
     const { rows } = await c.query(UPDATE_FILE, [fileId, patch.title ?? null, stored]);
     return rows.length > 0;

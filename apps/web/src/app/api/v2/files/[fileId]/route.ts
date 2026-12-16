@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { getAuthContext } from "@/lib/auth";
 import { getActiveWebhookVault, getFileRow, markFileDeleted, updateFile } from "@/lib/db";
-import { NOT_UPLOADER_OR_OWNER_MESSAGE, canEditFile, canSeeFile } from "@/lib/access";
+import { NOT_MEMBER_MESSAGE, NOT_UPLOADER_OR_OWNER_MESSAGE, canEditFile, canSeeFile, uploadRefusal } from "@/lib/access";
 import { normalizeFolder, normalizeTitle } from "@/lib/folders";
 import { PieceError, deletePieces, messagesOf, reach, type Reach } from "@/lib/file-pieces";
 import { DELETE_UNREACHABLE_MESSAGE } from "@/lib/messages";
@@ -100,6 +100,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ fi
       patch.folder = folder.path;
     }
   }
-  if (!(await updateFile(fileId, patch, ctx.userId))) return NextResponse.json({ error: "File not found" }, { status: 404 });
+  const updated = await updateFile(fileId, patch, ctx.userId);
+  if (updated === "not-member") {
+    const error = (row.guildId ? await uploadRefusal(ctx.userId, row.guildId) : null) ?? NOT_MEMBER_MESSAGE;
+    return NextResponse.json({ error }, { status: 403 });
+  }
+  if (!updated) return NextResponse.json({ error: "File not found" }, { status: 404 });
   return NextResponse.json({ ok: true });
 }

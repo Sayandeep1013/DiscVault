@@ -138,6 +138,51 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       expect((await folders.GET(req(`/api/v2/folders?serverId=${G1}`, null))).status).toBe(401);
     });
 
+    it("the backfill waits for a folder delete in progress, so it never brings back a folder just sent to Trash", async () => {
+      await seedFile("ghostfile", "alice", "Ghost"); // a path with no row yet
+      const t = await sql.connect();
+      try {
+        // a delete of "Ghost" in progress: the server's update lock, the row made and trashed with its file
+        await t.query("BEGIN");
+        await t.query(`SELECT id FROM spaces WHERE id = $1 FOR UPDATE`, [G1]);
+        await t.query(`UPDATE files SET trashed_at = '2026-12-16T00:00:00.000Z', trashed_by = 'alice' WHERE id = 'ghostfile'`);
+        await t.query(
+          `INSERT INTO folders (id, space_id, parent_id, name, path, created_by, created_at, trashed_at, trashed_by, trashed_with)
+           VALUES ('fo_ghost', $1, NULL, 'Ghost', 'Ghost', 'alice', '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z', 'alice', 'fo_ghost')`,
+          [G1]
+        );
+        const backfill = db.backfillFolders(sql);
+        await new Promise((r) => setTimeout(r, 300));
+        await t.query("COMMIT");
+        await backfill;
+      } finally {
+        t.release();
+      }
+      expect(await all(`SELECT id FROM folders WHERE lower(path) = 'ghost' AND trashed_at IS NULL`)).toEqual([]);
+      await sql.query(`DELETE FROM files WHERE id = 'ghostfile'`);
+      await sql.query(`DELETE FROM folders WHERE id = 'fo_ghost'`);
+    });
+
+    it("someone removed from the server can't make folders in it by moving their own file", async () => {
+      await sql.query(`INSERT INTO users (id, username, avatar, created_at) VALUES ('erin', 'erin', NULL, '2026-01-01T00:00:00.000Z')`);
+      await sql.query(`INSERT INTO space_members (space_id, user_id, role, status, joined_at) VALUES ($1, 'erin', 'member', 'removed', '2026-02-01T00:00:00.000Z')`, [G1]);
+      await seedSession(sql, "erin");
+      await seedFile("e1", "erin", "");
+      try {
+        const r = await json(await file.PATCH(req("/", "erin", { method: "PATCH", body: { folder: "Erin's new/deep" } }), fi("e1")));
+        expect(r.status).toBe(403);
+        expect(r.body.error).toMatch(/removed/i);
+        expect(await all(`SELECT id FROM folders WHERE lower(path) LIKE 'erin%'`)).toEqual([]);
+        expect(await folderOf("e1")).toBe("");
+        // a folder that is there is fine, in its own case
+        expect((await file.PATCH(req("/", "erin", { method: "PATCH", body: { folder: "MOVIES/2024" } }), fi("e1"))).status).toBe(200);
+        expect(await folderOf("e1")).toBe("Movies/2024");
+      } finally {
+        await sql.query(`DELETE FROM files WHERE id = 'e1'`);
+        await sql.query(`DELETE FROM space_members WHERE user_id = 'erin'`);
+      }
+    });
+
     it("makes a folder; the same name in any case is a 409 with the folder; bad names are 400", async () => {
       const parentId = await folderId("bob stuff");
       const made = await json(await folders.POST(req("/api/v2/folders", "bob", { method: "POST", body: { serverId: G1, parentId, name: " New " } })));
