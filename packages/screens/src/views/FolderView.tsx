@@ -1,22 +1,6 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
-import {
-  Breadcrumbs,
-  Button,
-  type Crumb,
-  cx,
-  EmptyState,
-  formatCount,
-  formatSize,
-  Icon,
-  IconButton,
-  MenuButton,
-  piecesOf,
-  ProgressBar,
-  SegmentedControl,
-  Skeleton,
-  useToast,
-} from "@discvault/ui";
+import { Breadcrumbs, Button, type Crumb, cx, EmptyState, formatCount, formatSize, Icon, IconButton, MenuButton, piecesOf, ProgressBar, SegmentedControl, Skeleton, useToast, plural } from "@discvault/ui";
 import { type DragEvent, useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
@@ -200,8 +184,7 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
                   </span>
                   {below.length ? (
                     <span className="dv-app__uploading">
-                      <Icon name="upload" size={14} /> {formatCount(below.filter((t) => t.status !== "failed").length)} files still uploading,{" "}
-                      {formatCount(pendingPieces)} pieces to go
+                      <Icon name="upload" size={14} /> {plural(below.filter((t) => t.status !== "failed").length, "file")} still uploading, {plural(pendingPieces, "piece")} to go
                     </span>
                   ) : null}
                 </>

@@ -1,5 +1,5 @@
 "use client";
-import { type FolderRef, indexFolders } from "@discvault/drive";
+import { type FolderRef, indexFolders, OTHER_DRIVE } from "@discvault/drive";
 import { Button, Checkbox, cx, Dialog, formatCount, formatSize, Icon, piecesOf, plural, Tree, type TreeNode } from "@discvault/ui";
 import { useMemo, useState } from "react";
 import { useActions } from "../app/actions";
@@ -92,6 +92,7 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
           <Button
             variant="primary"
             icon="upload"
+            data-autofocus
             busy={busy}
             disabled={!drive || entries.length === 0}
             disabledReason={!drive ? "Pick a drive you can upload into" : undefined}
@@ -124,7 +125,7 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
               <span>pieces</span>
             </div>
             <div>
-              <b className="dv-num">{formatCount(tree.folders)}</b>
+              <b className="dv-num">{formatCount(single ? single.folders : tree.folders)}</b>
               <span>folders</span>
             </div>
           </div>
@@ -155,7 +156,16 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
           <h3 className="dv-up__h">Upload into</h3>
           <div className="dv-up__drives" role="radiogroup" aria-label="Drive">
             {targets.length ? (
-              targets.map((d) => (
+              (drives ?? []).filter((d) => d.id !== OTHER_DRIVE).map((d) =>
+                !d.canUpload ? (
+                  <div key={d.id} className="dv-up__drive is-off" aria-disabled="true">
+                    <Icon name="drive" size={17} />
+                    <span>
+                      <b>{d.name}</b>
+                      <span>Download only. Uploading needs a channel of yours in its server.</span>
+                    </span>
+                  </div>
+                ) : (
                 // biome-ignore lint/a11y/useSemanticElements: a card-shaped radio
                 <button
                   key={d.id}
@@ -174,7 +184,8 @@ export function UploadDialog({ to, entries, folders, onClose }: { to: FolderRef;
                     <span>{driveSub(d)}</span>
                   </span>
                 </button>
-              ))
+                )
+              )
             ) : (
               <p className="dv-dim">You have no drive to upload into yet. Connect a channel first.</p>
             )}

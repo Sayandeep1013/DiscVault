@@ -37,6 +37,8 @@ interface SceneDef {
   scene?: Scene;
   /** Runs before the app mounts (sign out, start uploads, fill the cache). */
   setup?: (b: FakeBackend, storage: StorageLike) => Promise<void>;
+  /** Runs once the app is on screen (uploads, so the app sees their events). */
+  afterMount?: (b: FakeBackend) => Promise<void>;
   /** The "web" capabilities (no folder download). */
   web?: boolean;
 }
@@ -84,7 +86,7 @@ const SCENES: SceneDef[] = [
     route: series("The Series"),
     backend: { uploadMsPerPiece: 250 },
     scene: { panel: "transfers" },
-    setup: async (b) => {
+    afterMount: async (b) => {
       const files: Array<{ path: string; size: number }> = [];
       for (let s = 1; s <= 3; s++) for (let a = 1; a <= 8; a++) files.push({ path: `Book 6/Session ${s}/Act ${a}.mp4`, size: (420 + s * 31 + a * 17) * MB });
       const plan = await b.planUpload({ to: { driveId: V, folderId: "fo_series" }, files });
@@ -158,6 +160,7 @@ function Frame({ def, theme }: { def: SceneDef; theme: Theme }) {
   // Let lists load and animations settle before a screenshot.
   useEffect(() => {
     if (!ready) return;
+    void def.afterMount?.(ready.backend);
     const t = setTimeout(() => {
       window.__READY = true;
       if (def.id === "context-menu") {
@@ -167,7 +170,7 @@ function Frame({ def, theme }: { def: SceneDef; theme: Theme }) {
       }
     }, 600);
     return () => clearTimeout(t);
-  }, [ready, def.id]);
+  }, [ready, def]);
   if (!ready) return null;
   return <SceneApp def={def} backend={ready.backend} storage={ready.storage} theme={theme} />;
 }
