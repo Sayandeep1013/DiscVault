@@ -14,7 +14,7 @@ Anything not confirmed in those docs is marked **(unverified)** and listed in se
 
 | Question | Answer |
 |---|---|
-| Layout | `packages/ui` (tokens + components + screens, client-only React), `packages/drive` (the `DriveBackend` interface, types, `WebBackend`, `FakeBackend`). `apps/web` (Next.js) and a new `apps/desktop/ui` (Vite + React SPA) both render the same screens. |
+| Layout | `packages/ui` (tokens + components, client-only React), `packages/screens` (the drive's screens on `packages/ui`; split out in T3.1 so the design system stays free of data), `packages/drive` (the `DriveBackend` interface, types, `WebBackend`, `FakeBackend`). `apps/web` (Next.js) and a new `apps/desktop/ui` (Vite + React SPA) both render the same screens. |
 | Rust | `crates/vault-core` unchanged. New `crates/engine`, built from `worker.rs`, `store.rs`, `platform.rs` and the data half of `model.rs`, with no UI dependency. New `crates/shell` (Tauri 2): thin commands, one event channel, tray, window, updates. `crates/app` (egui) is deleted when the Tauri app reaches parity. |
 | Updates | **Keep Velopack.** Same `packId DiscVault`, same `DiscVault.exe`, same feed (`releases/latest/download`). Add `--framework webview2`. The Tauri updater is not used. |
 | Size | Exe about 7-10 MB, against 10.93 MB today. Setup.exe about 15-18 MB (17.4 MB today). New budget: exe ≤ 12 MB, Setup ≤ 20 MB. |
@@ -29,7 +29,7 @@ Anything not confirmed in those docs is marked **(unverified)** and listed in se
 
 ```
 apps/
-  web/                         Next.js site + API (unchanged host). Renders packages/ui screens under /drive
+  web/                         Next.js site + API (unchanged host). Renders packages/screens under /drive
   desktop/
     Cargo.toml                 Rust workspace: vault-core, engine, shell (+ app until T2 is done)
     crates/
@@ -47,14 +47,16 @@ apps/
   cli/, discord-relay/         unchanged
 packages/
   core/, discord-adapter/      unchanged
-  ui/                          NEW: @discvault/ui
+  ui/                          NEW: @discvault/ui, the design system (no data, no backend)
     src/tokens/                tokens.css (CSS variables, light + dark), tailwind-preset.ts, tokens.ts
-    src/primitives/            Button, Menu, Dialog, Tree, List, Toast, ProgressBar, Icon...
-    src/screens/               DriveScreen, FolderTree, FileTable/Grid, DetailsPanel, TransfersPanel,
-                               SettingsScreen, AccountSwitcher, SearchPalette (Ctrl+K), Onboarding,
-                               DriveSharing (members, invites, join), TrashScreen, ...
-    src/app/DriveApp.tsx       the whole drive as one client component, with its own in-app router
-    gallery/                   a Vite page that renders every screen state with FakeBackend (G2, tests)
+    src/components/            Button, Menu, Dialog, Tree, FileList/Grid, Toast, ProgressBar, Icon...
+    gallery/                   every component in light and dark (G2)
+  screens/                     NEW: @discvault/screens, the drive's screens (built in T3.1)
+    src/app/DriveApp.tsx       the whole drive as one client component; routes come in as a DriveNav
+    src/shell/, src/views/     rail, top bar, folder view, Starred/Recent/Shared with me/Trash, first run
+    src/dialogs/, src/parts/   Move, Upload a folder, Search everything (Ctrl+K), People, Invite...;
+                               details and transfers panels
+    gallery/                   a Vite page that renders every screen state with FakeBackend (tests, shots)
   drive/                       NEW: @discvault/drive
     src/backend.ts             the DriveBackend interface + capabilities
     src/types.ts               Account, DriveItem, Folder, Transfer, DriveEvent... (some generated from Rust)
