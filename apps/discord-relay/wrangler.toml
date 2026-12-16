@@ -3,3 +3,7 @@ main = "worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 # RELAY_KEY is a secret: `wrangler secret put RELAY_KEY` (same value as Render's DISCORD_RELAY_KEY)
+
+# Keep-awake ping for the Render server (see scheduled() in worker.js)
+[triggers]
+crons = ["*/10 * * * *"]

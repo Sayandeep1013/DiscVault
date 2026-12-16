@@ -49,7 +49,17 @@ const WEBHOOK_NOT_FOUND: &str = "Webhook not found";
 type Later = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 /// Where Setup-installed copies look for new versions.
-const RELEASES_REPO: &str = "https://github.com/Sayandeep1013/DiscVault";
+/// Where installed copies find updates: the files of the newest GitHub
+/// release, through GitHub's "latest" links. No GitHub API call (and so no
+/// hourly limit). Only desktop versions are marked as the latest release.
+const UPDATE_FEED: &str = "https://github.com/Sayandeep1013/DiscVault/releases/latest/download";
+/// Every request of the updater ends by then, finished or not. Without it a
+/// stalled connection left "Checking…" or "Downloading…" on screen for good.
+const UPDATE_REQUEST_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Looking for a new version gives up after this.
+const UPDATE_CHECK_LIMIT: Duration = Duration::from_secs(45);
+/// A download that moves no further for this long is given up.
+const UPDATE_STALL_LIMIT: Duration = Duration::from_secs(90);
 
 /// What the window asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -500,6 +510,12 @@ impl Hands {
             // and so are its deletes, as at sign-out
             self.drop_deletes().await;
             self.gate(Gate::Welcome(Step::Idle));
+            // Wake the free server now, while the welcome screen is read, so
+            // Sign in doesn't start with a minute of "Waking up DiscVault…".
+            let me = self.clone();
+            tokio::spawn(async move {
+                let _ = me.api.wake().await;
+            });
             return;
         };
         self.state().session = Some(Session::new(token));
@@ -1950,7 +1966,13 @@ impl Hands {
         // developer build, the bare exe) is only told where to look.
         let manager = tokio::task::spawn_blocking(|| {
             velopack::UpdateManager::new(
-                velopack::sources::GithubSource::new(RELEASES_REPO, None, false),
+                velopack::sources::HttpSource::new_with_options(
+                    UPDATE_FEED,
+                    velopack::HttpOptions {
+                        TimeoutMilliseconds: UPDATE_REQUEST_LIMIT.as_millis() as u64,
+                        ..Default::default()
+                    },
+                ),
                 None,
                 None,
             )
@@ -1984,7 +2006,20 @@ impl Hands {
         self.send(Event::Update(AppUpdate::Checking));
         let check = {
             let manager = manager.clone();
-            tokio::task::spawn_blocking(move || manager.check_for_updates()).await
+            tokio::time::timeout(
+                UPDATE_CHECK_LIMIT,
+                tokio::task::spawn_blocking(move || manager.check_for_updates()),
+            )
+            .await
+        };
+        let Ok(check) = check else {
+            // GitHub didn't answer in time; the request itself ends by
+            // UPDATE_REQUEST_LIMIT and holds no lock meanwhile.
+            self.send(Event::Update(AppUpdate::Idle));
+            if asked {
+                self.problem("Couldn't reach GitHub to check for updates. Try again in a minute.");
+            }
+            return;
         };
         let info = match check {
             Ok(Ok(velopack::UpdateCheck::UpdateAvailable(info))) => info,
@@ -2016,15 +2051,27 @@ impl Hands {
             tokio::task::spawn_blocking(move || manager.download_updates(&info, Some(progress)))
         };
         let mut shown = 0u8;
+        let mut moved = Instant::now();
         while !download.is_finished() {
             while let Ok(p) = percent.try_recv() {
                 let p = p.clamp(0, 100) as u8;
                 if p != shown {
                     shown = p;
+                    moved = Instant::now();
                     self.send(Event::Update(AppUpdate::Downloading(p)));
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            if moved.elapsed() >= UPDATE_STALL_LIMIT {
+                // Leave the stuck request to its own time limit; until then
+                // it holds the packages folder, so a new try waits for the
+                // next check (at the latest, the next start).
+                self.send(Event::Update(AppUpdate::Idle));
+                self.problem(
+                    "The update download stopped moving. DiscVault tries again later; to update now, get it from the Releases page on GitHub.",
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         match download.await {
             Ok(Ok(())) => {

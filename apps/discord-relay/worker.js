@@ -46,6 +46,23 @@ export default {
     }
     return new Response(upstream.body, { status: upstream.status, headers: out });
   },
+
+  // Keeps the DiscVault server awake. Render's free instances sleep after 15
+  // minutes without traffic, and waking one takes up to a minute; a cron
+  // trigger (wrangler.toml) pings it every 10 minutes instead.
+  // Quiet hours, 02:30-06:30 India time (21:00-01:00 UTC): no pings, so the
+  // server may sleep. Render's 750 free hours a month are shared with
+  // ReelSharing-backend; DiscVault awake 20 h a day uses about 620 of them.
+  // /api/health doesn't touch the database, so Neon's compute still sleeps.
+  async scheduled(controller, env) {
+    const hour = new Date(controller.scheduledTime).getUTCHours();
+    if (hour >= 21 || hour < 1) return;
+    const res = await fetch(env.KEEP_AWAKE_URL || "https://discvault.onrender.com/api/health", {
+      headers: { "user-agent": "DiscVault-keep-awake/1" },
+      signal: AbortSignal.timeout(90_000), // a cold start takes up to a minute
+    });
+    if (!res.ok) throw new Error(`health answered ${res.status}`); // shows in the Worker's cron log
+  },
 };
 
 // Compares two secrets without leaking their length or contents through timing.
