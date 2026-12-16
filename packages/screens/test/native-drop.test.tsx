@@ -1,4 +1,4 @@
-import { FakeBackend, FIXTURE_NOW, type NativeDrop } from "@discvault/drive";
+import { type DriveBackend, FakeBackend, FIXTURE_NOW, type NativeDrop } from "@discvault/drive";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -93,9 +93,9 @@ describe("drops from Explorer (desktop: backend.onNativeDrop)", () => {
   });
 
   it("the web has no onNativeDrop: nothing listens, the page's own drop stays", async () => {
-    const backend = new FakeBackend({ now: FIXTURE_NOW });
+    const backend: DriveBackend = new FakeBackend({ now: FIXTURE_NOW });
     expect(backend.onNativeDrop).toBeUndefined();
-    renderDrive({ backend, route: { view: "drive", driveId: V, path: ["The Series"] } });
+    renderDrive({ backend: backend as FakeBackend, route: { view: "drive", driveId: V, path: ["The Series"] } });
     await findList("Files in The Series");
   });
 });
