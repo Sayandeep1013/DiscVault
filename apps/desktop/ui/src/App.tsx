@@ -168,7 +168,12 @@ function TransferItem({ row, cancelling, onCancel }: { row: TransferRow; cancell
       <span className="xfer__name" title={row.name}>
         {row.name}
       </span>
-      <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
+      {/* removal rows (`del:…`) have nothing to cancel */}
+      {/^(up|down):/.test(row.id) ? (
+        <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
+      ) : (
+        <span />
+      )}
       <ProgressBar
         className="xfer__bar"
         label={`${row.name} ${row.direction === "up" ? "upload" : "download"}`}

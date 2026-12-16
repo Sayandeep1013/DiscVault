@@ -74,12 +74,15 @@ function applyEvent(s: ViewState, e: DriveEvent): ViewState {
     case "transferGone": {
       const gone = engine.transfers.find((t) => t.id === e.data);
       const cancelled = s.cancelling.includes(e.data);
+      // Gone while running, without Cancel: it finished. A failed one stays
+      // as a row instead, and a removal row (`del:…`, the pieces of a
+      // cancelled upload leaving Discord) going away is a clean-up, not a file.
+      const done = gone !== undefined && !cancelled && gone.state.kind === "running";
       return {
         ...s,
         engine: { ...engine, transfers: engine.transfers.filter((t) => t.id !== e.data) },
         cancelling: s.cancelling.filter((id) => id !== e.data),
-        // Gone without Cancel: it finished (a failed one stays as a row instead).
-        finished: gone && !cancelled ? [{ id: gone.id, name: gone.name }, ...s.finished].slice(0, 20) : s.finished,
+        finished: done ? [{ id: gone.id, name: gone.name }, ...s.finished].slice(0, 20) : s.finished,
       };
     }
   }
