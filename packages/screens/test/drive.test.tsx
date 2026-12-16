@@ -116,13 +116,13 @@ describe("the drive", () => {
     const user = userEvent.setup();
     renderDrive();
     const grid = await findList("Files in Session 1");
-    await user.pointer({ keys: "[MouseRight]", target: within(grid).getByText("Act 2.mp4") });
+    await user.pointer({ keys: "[MouseRight]", target: within(grid).getByText("Act 3.mp4") });
     const menu = await screen.findByRole("menu");
     for (const name of [/^Download/, /^Rename/, /^Move…/, /^Star/, /^Copy link/, /^Move to Trash/]) {
       expect(within(menu).getByRole("menuitem", { name })).toBeInTheDocument();
     }
     await user.click(within(menu).getByRole("menuitem", { name: /^Star/ }));
-    expect((await screen.findAllByText(/Starred “Act 2.mp4”/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Starred “Act 3.mp4”/)).length).toBeGreaterThan(0);
   });
 
   it("Move dialog: pick a folder in the tree and move the selection there", async () => {
@@ -155,7 +155,9 @@ describe("the drive", () => {
     await findList("Files in The Series");
     await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
     const dialog = await screen.findByRole("dialog", { name: "New folder" });
-    await user.type(within(dialog).getByLabelText("Name"), "Book 6{Enter}");
+    const name = within(dialog).getByLabelText("Name");
+    await user.clear(name);
+    await user.type(name, "Book 6{Enter}");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "New folder" })).not.toBeInTheDocument());
     expect(backend.snapshot().folders.some((f) => f.parentId === "fo_series" && f.name === "Book 6")).toBe(true);
     // the list shows it: 5 books and the new one (plus the header row)
@@ -186,8 +188,8 @@ describe("upload a folder", () => {
     const dialog = await screen.findByRole("dialog", { name: "Upload “Book 6”" });
     expect(within(dialog).getAllByText(/6 files/).length).toBeGreaterThan(0);
     const tree = within(dialog).getByRole("tree", { name: "What will go up" });
-    expect(within(tree).getByRole("treeitem", { name: /Session 1/ })).toBeInTheDocument();
-    expect(within(tree).getByRole("treeitem", { name: /Session 2/ })).toBeInTheDocument();
+    expect(within(tree).getByRole("treeitem", { name: /^Session 1/ })).toBeInTheDocument();
+    expect(within(tree).getByRole("treeitem", { name: /^Session 2/ })).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Upload 6 files" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Upload “Book 6”" })).not.toBeInTheDocument());
     await act(() => backend.whenIdle());

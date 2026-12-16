@@ -133,7 +133,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
             stats ? ["Contains", plural(stats.files, "file")] : !loc.folder && ["Contains", plural(d.fileCount, "file")],
             stats ? ["Pieces", `${formatCount(stats.pieces)} of up to 9 MB each`] : null,
             !loc.folder && ["People", plural(d.memberCount, "person", "people")],
-            ["Stored in", `Your Discord server “${d.name}”`],
+            ["Stored in", storedIn(d)],
             loc.folder?.createdBy ? ["Made by", loc.folder.createdBy.name] : null,
           ]}
         />
@@ -226,7 +226,7 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
           !isFolder && item.uploader ? ["Uploaded by", item.uploader.name] : null,
           isFolder && item.createdBy ? ["Made by", item.createdBy.name] : null,
           where ? ["Folder", where] : null,
-          d ? ["Stored in", `Your Discord server “${d.name}”`] : null,
+          d ? ["Stored in", storedIn(d)] : null,
           !isFolder ? ["SHA-256", <code key="sha" className="dv-panel__sha" title={item.sha256}>{item.sha256.slice(0, 16)}…</code>] : null,
         ]}
       />
@@ -336,4 +336,9 @@ export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Tra
       )}
     </aside>
   );
+}
+
+/** Whose Discord server the pieces are in. */
+function storedIn(d: { name: string; role: string }): string {
+  return d.role === "owner" ? `Your Discord server “${d.name}”` : `“${d.name}”, a friend's Discord server`;
 }
