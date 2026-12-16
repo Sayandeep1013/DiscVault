@@ -321,7 +321,7 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       await sql.query(
         `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
            owner_id, guild_id, manifest_channel_id, webhook_id, folder, trashed_at, trashed_by)
-         VALUES ($1, $1, $1, $2, 'video/mp4', $2, '', '2026-12-01T00:00:00.000Z', $3, $4, $5, $6, $7, $8, $9, $10)`,
+         VALUES ($1, $1, $1, $2::int, 'video/mp4', $2::int, '', '2026-12-01T00:00:00.000Z', $3, $4, $5, $6, $7, $8, $9, $10)`,
         [id, messageIds.length, JSON.stringify(m), owner, G1_GUILD, G1_CHANNEL, webhookId, opts.folder ?? "",
          opts.trashedAt ?? null, opts.trashedAt ? (opts.trashedBy ?? owner) : null]
       );
