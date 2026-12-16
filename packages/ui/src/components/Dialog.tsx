@@ -115,6 +115,9 @@ export function Dialog({
   const before = useRef<HTMLElement | null>(null);
   const key = useRef(Symbol("dialog"));
   const pressedOnScrim = useRef(false);
+  // The focus trap is on only while the dialog is open. Closing turns it off before focus goes
+  // back; otherwise the trap (whose effect cleanup runs later) would pull focus back inside.
+  const trapping = useRef(false);
   const titleId = useId();
   const descId = useId();
   const closeRef = useRef(onClose);
@@ -137,6 +140,7 @@ export function Dialog({
   }, [open]);
 
   function restoreFocus() {
+    trapping.current = false;
     const target = returnFocus ?? before.current;
     const active = document.activeElement;
     const inside = !active || active === document.body || (panel.current?.contains(active) ?? false);
@@ -160,6 +164,7 @@ export function Dialog({
       root.querySelector<HTMLElement>(".dv-dialog__foot .dv-btn--primary:not([disabled])") ??
       tabbables(root)[0] ??
       root;
+    trapping.current = true;
     pick.focus({ preventScroll: true });
     if (pick instanceof HTMLInputElement && pick.dataset.selectStem !== undefined) {
       const dot = pick.value.lastIndexOf(".");
@@ -167,7 +172,7 @@ export function Dialog({
     }
     // Keep focus inside: if it lands anywhere outside the dialog and the overlay layer, pull it back.
     const onFocusIn = (e: FocusEvent) => {
-      if (stack[stack.length - 1] !== key.current) return;
+      if (!trapping.current || stack[stack.length - 1] !== key.current) return;
       const t = e.target as HTMLElement;
       if (root.contains(t) || t.closest?.(".dv-layer")) return;
       (tabbables(root)[0] ?? root).focus({ preventScroll: true });
@@ -175,6 +180,7 @@ export function Dialog({
     document.addEventListener("focusin", onFocusIn);
     return () => {
       document.removeEventListener("focusin", onFocusIn);
+      trapping.current = false;
       const i = stack.indexOf(key.current);
       if (i >= 0) stack.splice(i, 1);
     };
