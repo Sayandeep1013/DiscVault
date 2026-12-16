@@ -29,6 +29,7 @@ The case to design for: a recorded series in five layers, `The Series / Book 1..
 | R-D8 | Updates must never look stuck: time limits, a visible percentage, Retry (shipped in 0.1.4) | Claude |
 | R-D9 | **Polish is a requirement, not a finish.** The owner: today's app "feels like I made it on a weekend". Every screen needs consistent spacing and type, hover, pressed and focus states, purposeful motion (with reduced-motion respected), skeletons instead of spinners, designed empty states, keyboard shortcuts. A screen isn't done until it passes a design review against the chosen mockup | Owner |
 | R-D10 | **The server should feel always on.** The relay Worker pings it every 10 min, except 02:30-06:30 IST (Render's free hours are shared with ReelSharing-backend). The app starts waking the server when it opens, and shows cached files at once, with a small "Connecting…" instead of a blocking screen | Owner |
+- **R-D11** (16 Dec) The look changes to **Pieces**: monochrome after the owner's reference tastecode.dev, Geist and Geist Mono, flat with small radii, quiet motion, and the piece reel strip as the one signature. The indigo Pieces look of G1 is replaced. Usability follows a UX audit (Nielsen, WCAG 2.2 AA, WAI-ARIA APG, Drive/OneDrive/Explorer conventions).
 
 ## What a drive needs (feature list)
 
