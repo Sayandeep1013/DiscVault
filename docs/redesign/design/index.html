@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DiscVault redesign: three directions</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  :root{--bg:#F4F5F7;--card:#FFFFFF;--text:#1C1E23;--text-2:#5C6170;--line:#E2E4EA;--link:#2F5BEA}
+  @media (prefers-color-scheme:dark){:root{--bg:#14161A;--card:#1C1F25;--text:#E9EBF0;--text-2:#A1A7B4;--line:#2C3038;--link:#8EA8FF}}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+  main{max-width:1480px;margin:0 auto;padding:40px 32px 64px}
+  header{max-width:760px;margin-bottom:32px}
+  h1{margin:0 0 10px;font:600 30px/1.2 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;letter-spacing:-.01em}
+  header p{margin:0 0 8px;color:var(--text-2)}
+  .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+  article{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .shot{position:relative;display:block;aspect-ratio:1280/800;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg)}
+  .shot iframe{position:absolute;top:0;left:0;width:1280px;height:800px;border:0;transform-origin:0 0;pointer-events:none}
+  .shot::after{content:"Open the mockup";position:absolute;right:12px;bottom:12px;padding:7px 12px;border-radius:8px;background:rgba(20,22,30,.82);color:#fff;font-size:12.5px;font-weight:600;opacity:0;transform:translateY(4px);transition:opacity .15s,transform .15s}
+  .shot:hover::after,.shot:focus-visible::after{opacity:1;transform:none}
+  .shot:focus-visible{outline:3px solid var(--link);outline-offset:-3px}
+  .body{padding:20px 22px 22px;display:flex;flex-direction:column;gap:12px;flex:1}
+  h2{margin:0;font:600 20px/1.25 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif}
+  h2 span{font-weight:400;color:var(--text-2);font-size:14px;margin-left:6px}
+  .body p{margin:0}
+  .jump{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:6px}
+  .jump a{padding:5px 10px;border-radius:7px;border:1px solid var(--line);color:var(--text);text-decoration:none;font-size:12.5px;transition:background .12s,border-color .12s}
+  .jump a:hover{background:var(--bg);border-color:var(--text-2)}
+  .jump a:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+  .same{margin-top:40px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;max-width:1180px}
+  .same h3{margin:0 0 8px;font-size:15px}
+  .same ul{margin:0;padding-left:18px;color:var(--text-2)}
+  .same li{margin-bottom:4px}
+  .rec{margin-top:36px;max-width:760px;padding:20px 22px;border-radius:14px;border:1px solid var(--line);background:var(--card)}
+  .rec h3{margin:0 0 8px;font-size:16px}
+  .rec p{margin:0 0 8px}
+  a{color:var(--link)}
+  @media (max-width:1100px){.cols{grid-template-columns:1fr}.same{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>DiscVault redesign: three directions</h1>
+    <p>Each mockup is a clickable 1280 × 800 window with the same content and the same flows, so you can compare them side by side. Open one, then use the dark strip at the top to jump to any screen, or just use it: right-click files, press Ctrl+K, drag a file from Windows onto it.</p>
+    <p>Nothing here talks to the internet. Every file is self-contained.</p>
+  </header>
+
+  <div class="cols">
+    <article>
+      <a class="shot" href="drive.html" aria-label="Open the Drive mockup"><iframe src="drive.html#embed=1&scene=drive" title="Drive preview" tabindex="-1"></iframe></a>
+      <div class="body">
+        <h2>Drive<span>familiar</span></h2>
+        <p>Looks and behaves like Google Drive or OneDrive, so nobody has to learn anything: a big New button, a folder tree, breadcrumbs, one large list in a white card, and a details panel. It is the calmest of the three and the easiest to hand to a friend who has never heard of DiscVault. The cost is personality: apart from the cobalt mark and amber folders, it could be any cloud drive.</p>
+        <div class="jump"><a href="drive.html#scene=firstrun">First run</a><a href="drive.html#scene=upload">Upload a folder</a><a href="drive.html#scene=transfers">Transfers</a><a href="drive.html#scene=search">Search</a><a href="drive.html#scene=settings">Settings</a><a href="drive.html#scene=accounts">Accounts</a><a href="drive.html#scene=sharing">Sharing</a><a href="drive.html#scene=trash">Trash</a><a href="drive.html#scene=drive&theme=dark">Dark</a></div>
+      </div>
+    </article>
+    <article>
+      <a class="shot" href="explorer.html" aria-label="Open the Explorer mockup"><iframe src="explorer.html#embed=1&scene=drive" title="Explorer preview" tabindex="-1"></iframe></a>
+      <div class="body">
+        <h2>Explorer<span>dense, keyboard-first</span></h2>
+        <p>Feels like part of Windows 11: a tab, an address bar you can type into (Alt+D), a command bar, a navigation pane with servers listed like drives, details columns and a status bar that always shows the next useful keys. It fits the most files on screen and is the fastest for someone who lives on the keyboard. It is also the least distinctive, and it would look out of place on the website or on a Mac.</p>
+        <div class="jump"><a href="explorer.html#scene=firstrun">First run</a><a href="explorer.html#scene=upload">Upload a folder</a><a href="explorer.html#scene=transfers">Transfers</a><a href="explorer.html#scene=search">Search</a><a href="explorer.html#scene=settings">Settings</a><a href="explorer.html#scene=accounts">Accounts</a><a href="explorer.html#scene=sharing">Sharing</a><a href="explorer.html#scene=trash">Trash</a><a href="explorer.html#scene=drive&theme=dark">Dark</a></div>
+      </div>
+    </article>
+    <article>
+      <a class="shot" href="pieces.html" aria-label="Open the Pieces mockup"><iframe src="pieces.html#embed=1&scene=drive" title="Pieces preview" tabindex="-1"></iframe></a>
+      <div class="body">
+        <h2>Pieces<span>DiscVault's own identity</span></h2>
+        <p>Built around the one thing only DiscVault does: every file is a run of 9 MB pieces. The mark is a disc cut into eight pieces with one lifted out, every row shows its pieces as a strip, folders show a band of what is already on Discord, and progress fills piece by piece in marigold on an ultramarine rail. Under the identity it is still a drive: same tree, list, details and menus. It is the most memorable and explains the product without words.</p>
+        <div class="jump"><a href="pieces.html#scene=firstrun">First run</a><a href="pieces.html#scene=upload">Upload a folder</a><a href="pieces.html#scene=transfers">Transfers</a><a href="pieces.html#scene=search">Search</a><a href="pieces.html#scene=settings">Settings</a><a href="pieces.html#scene=accounts">Accounts</a><a href="pieces.html#scene=sharing">Sharing</a><a href="pieces.html#scene=trash">Trash</a><a href="pieces.html#scene=drive&theme=dark">Dark</a></div>
+      </div>
+    </article>
+  </div>
+
+  <section class="same">
+    <div>
+      <h3>The same in all three</h3>
+      <ul>
+        <li>Content: <i>The Series</i> (5 books, 8 sessions each, 8 acts each), Goa photos, a 3.08 GB wedding film (351 pieces), backups, three servers and two of your own accounts.</li>
+        <li>A first run that walks through sign in, connect a channel and first upload, with a way in for people who were sent an invite link.</li>
+        <li>Folder upload with a confirm step: the whole tree, totals, files already uploaded skipped, and a destination picker that explains which servers you can't upload to.</li>
+        <li>Transfers grouped by folder, with the file uploading now, what comes next, pause, resume, cancel and a failed upload that says what happened and where it carries on.</li>
+        <li>Ctrl+K finds files, folders, settings and actions, grouped by type.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Also in all three</h3>
+      <ul>
+        <li>Account switcher with an All accounts view, plus “Test sharing between my accounts” and “See what members see”.</li>
+        <li>Invite links with expiry and a use limit, members with who can upload, removal with confirmation, joining by link with a preview.</li>
+        <li>Recent, Starred, Shared with me, Trash (restore, deleted for good after 30 days), storage per server.</li>
+        <li>The update downloads quietly with a percentage; if it stalls it says so and offers Retry. A waking server shows “Connecting” in place while the saved list stays usable.</li>
+        <li>Light and dark, keyboard shortcuts in menus and tooltips, focus rings, reduced motion respected.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="rec">
+    <h3>Recommendation</h3>
+    <p>Go with <b>Pieces</b> for the look, and keep Drive's habits underneath: the prominent New button, selection checkboxes and the details panel. Borrow Explorer's keyboard layer (status-bar key hints, Alt+D to type a location).</p>
+    <p>Pieces is the only direction that couldn't be mistaken for another app, it shows people what DiscVault is doing with their files (which builds trust during a seven-hour upload), and its rail-plus-content layout works on the website as well as on Windows. More detail is in NOTES.md next to this file.</p>
+  </section>
+</main>
+<script>
+  // scale each live preview to its card
+  function fit() { document.querySelectorAll(".shot").forEach((s) => { const f = s.querySelector("iframe"); f.style.transform = "scale(" + s.clientWidth / 1280 + ")"; }); }
+  addEventListener("resize", fit); fit();
+</script>
+</body>
+</html>

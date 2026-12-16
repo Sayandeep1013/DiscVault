@@ -20,7 +20,7 @@ The case to design for: a recorded series in five layers, `The Series / Book 1..
 | # | Decision | By |
 |---|---|---|
 | R-D1 | Name stays **DiscVault**. Logo mark, colours, type and layout are new | Owner |
-| R-D2 | The look is chosen from 3 clickable mockups (drive, explorer, own identity) | Owner picks |
+| R-D2 | **Look: "Pieces" with Drive's habits.** Chosen by the owner on 16 Dec from 3 clickable mockups (`design/index.html`). Pieces gives the identity: a disc cut into eight pieces, ultramarine `#2B2BC4`, marigold `#FFB627`, ink `#14123B`, Bahnschrift for headings and numbers, and every file showing its 9 MB pieces. Drive's habits add a prominent Upload button and row checkboxes; Explorer's add the keyboard layer (Alt+D, key hints). Tokens and components: `design/NOTES.md` | Owner |
 | R-D3 | The desktop UI moves to **Tauri 2 with React screens shared with the website**. The Rust engine (`vault-core`, worker logic) stays | Owner |
 | R-D4 | Multiple accounts, all three: switch accounts, see all accounts' files together, easy two-account testing | Owner |
 | R-D5 | "Servers" become **drives** in the UI: My drive (each of your Discord servers), and drives shared with you. The word "server" remains only where Discord is meant | Claude |
@@ -93,11 +93,11 @@ New, all additive. Old clients (0.1.x) keep working: they read and write `files.
 Each item is one PR with CI green, plus the live check named. The merge and release rule is the same as for shared servers: merge once CI is green and the live check passes, then record it in `LOG.md`.
 
 ### Now
-- [ ] **U1** 0.1.4: updates can't hang (#38). Check: CI, then the installed copy updates to 0.1.4 by itself.
-- [ ] **U2** Keep-awake: relay cron and wake-on-open (#38). Check: after the Worker deploy, the Worker's cron log shows 200s; `/api/health` answers in under 1 s at random times of day for 2 days; Render's free hours stay on course (under 750 by 31 Dec).
+- [x] **U1** 0.1.4: updates can't hang (#38). Check: CI, then the installed copy updates to 0.1.4 by itself.
+- [x] **U2** Keep-awake: relay cron and wake-on-open (#38). Check: after the Worker deploy, the Worker's cron log shows 200s; `/api/health` answers in under 1 s at random times of day for 2 days; Render's free hours stay on course (under 750 by 31 Dec).
 
 ### Design
-- [ ] **G1** Three clickable mockups (in progress) → the owner picks one.
+- [x] **G1** Three clickable mockups → the owner picked Pieces + Drive habits (16 Dec). Reference: `design/pieces.html`, screenshots in `design/shots/`.
 - [ ] **G2** Design tokens and a component library in `packages/ui` (colours, type, spacing, icons; button, menu, dialog, tree, list, toast). Check: Vitest + Testing Library, a Storybook-like gallery page, light and dark.
 - [ ] **G3** Logo mark and app icon in the chosen direction (SVG, .ico, favicon).
 
