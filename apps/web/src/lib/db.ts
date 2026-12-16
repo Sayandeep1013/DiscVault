@@ -249,6 +249,24 @@ async function db(): Promise<Pool> {
       ALTER TABLE files ADD COLUMN IF NOT EXISTS purge_attempts INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE files ADD COLUMN IF NOT EXISTS purge_next_at TEXT;
     `));
+    // Starred and Recent (F4). A star names a file or a folder; a recent is a
+    // file the user opened or downloaded, the last 200 per user.
+    await withRetry(() => pool().query(`
+      CREATE TABLE IF NOT EXISTS stars (
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        item_kind   TEXT NOT NULL,
+        item_id     TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (user_id, item_kind, item_id)
+      );
+      CREATE TABLE IF NOT EXISTS recents (
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        file_id     TEXT NOT NULL,
+        opened_at   TEXT NOT NULL,
+        PRIMARY KEY (user_id, file_id)
+      );
+      CREATE INDEX IF NOT EXISTS recents_user_idx ON recents (user_id, opened_at DESC);
+    `));
     // Backfill: a server for every guild that has a vault, owned by the user who
     // connected first, and an active member row for everyone with a vault there.
     // Idempotent; existing rows (a removed member, a renamed server) are kept.
@@ -880,6 +898,8 @@ export interface VaultFileEntry {
   uploaderName?: string | null;
   /** The live folder row of `folder` (null at the top level, or in a guild with no server) */
   folderId?: string | null;
+  /** The caller starred it */
+  starred?: boolean;
 }
 
 /**
@@ -888,7 +908,7 @@ export interface VaultFileEntry {
  * here as SQL and through userHasGuild / memberSpaceIds in code. `user` and
  * `guild` are SQL expressions (a parameter or a column).
  */
-function activeMemberOfGuild(user: string, guild: string): string {
+export function activeMemberOfGuild(user: string, guild: string): string {
   return `EXISTS (SELECT 1 FROM space_members am JOIN spaces asp ON asp.id = am.space_id
     WHERE asp.guild_id = ${guild} AND am.user_id = ${user} AND am.status = 'active')`;
 }
@@ -900,7 +920,8 @@ function activeMemberOfGuild(user: string, guild: string): string {
 export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> {
   const { rows } = await (await db()).query(
     `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at, f.folder,
-            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name, fo.id AS folder_id
+            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name, fo.id AS folder_id,
+            EXISTS (SELECT 1 FROM stars st WHERE st.user_id = $1 AND st.item_kind = 'file' AND st.item_id = f.id) AS starred
      FROM files f
      LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
      LEFT JOIN users u ON u.id = f.owner_id
@@ -913,7 +934,7 @@ export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> 
   return (rows as Array<{
     manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string;
     folder?: string | null; space_id?: string | null; space_owner_id?: string | null; uploader_name?: string | null;
-    folder_id?: string | null;
+    folder_id?: string | null; starred?: boolean;
   }>).map((r) => ({
     manifest: JSON.parse(r.manifest_json) as Manifest,
     ownerId: r.owner_id,
@@ -925,6 +946,7 @@ export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> 
     spaceOwnerId: r.space_owner_id ?? null,
     uploaderName: r.uploader_name ?? null,
     folderId: r.folder_id ?? null,
+    starred: r.starred === true,
   }));
 }
 

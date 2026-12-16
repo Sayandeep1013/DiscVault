@@ -7,7 +7,8 @@
 import type { PoolClient } from "pg";
 import type { Manifest } from "@discvault/core";
 import {
-  dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, withTx, type Queryable, type VaultFileEntry,
+  activeMemberOfGuild, dbQuery, ensureFolderPaths, getMembership, lockSpaceOfGuild, newFolderId, withTx, type Queryable,
+  type VaultFileEntry,
 } from "./db";
 import { MAX_FOLDER_PATH, parentPath, pathLength, pathPrefixes } from "./folders";
 
@@ -28,6 +29,8 @@ export interface Folder {
   trashedWith: string | null;
   /** May rename, move and delete it: the server's owner, or anyone whose own things are all that's in it */
   canEdit: boolean;
+  /** The caller starred it (only filled in by the lists that know the caller) */
+  starred?: boolean;
 }
 
 /** A folder row with its server, for the routes' checks. */
@@ -163,13 +166,16 @@ async function ownsEverythingIn(c: Queryable, f: FolderInfo, userId: string): Pr
  * else's is in it or below it.
  */
 export async function listFolders(userId: string, spaceId: string, spaceOwnerId: string): Promise<Folder[]> {
-  const rows = await dbQuery<RawFolder & { lp: string }>(
-    `SELECT ${FOLDER_COLS}, lower(fo.path) AS lp FROM ${FOLDER_FROM}
+  const rows = await dbQuery<RawFolder & { lp: string; starred: boolean }>(
+    `SELECT ${FOLDER_COLS}, lower(fo.path) AS lp,
+            EXISTS (SELECT 1 FROM stars st WHERE st.user_id = $2 AND st.item_kind = 'folder' AND st.item_id = fo.id) AS starred
+     FROM ${FOLDER_FROM}
      WHERE fo.space_id = $1 AND fo.trashed_at IS NULL
      ORDER BY lower(fo.path), fo.path`,
-    [spaceId]
+    [spaceId, userId]
   );
-  if (spaceOwnerId === userId) return rows.map((r) => toFolder(r, true));
+  const out = (r: RawFolder & { starred: boolean }, canEdit: boolean): Folder => ({ ...toFolder(r, canEdit), starred: r.starred === true });
+  if (spaceOwnerId === userId) return rows.map((r) => out(r, true));
   const others = await dbQuery<{ lp: string }>(
     `SELECT DISTINCT lower(f.folder) AS lp FROM files f JOIN spaces s ON s.guild_id = f.guild_id
      WHERE s.id = $1 AND f.deleted_at IS NULL AND f.trashed_at IS NULL AND f.folder <> ''
@@ -182,7 +188,7 @@ export async function listFolders(userId: string, spaceId: string, spaceOwnerId:
   };
   for (const o of others) block(o.lp);
   for (const r of rows) if (r.created_by && r.created_by !== userId) block(r.lp);
-  return rows.map((r) => toFolder(r, !blocked.has(r.lp)));
+  return rows.map((r) => out(r, !blocked.has(r.lp)));
 }
 
 export type FolderResult<T> = { ok: true; value: T } | { ok: false; status: number; error: string; folder?: Folder };
@@ -629,4 +635,143 @@ export async function forgetExpiredFolders(cutoff: string): Promise<number> {
     [cutoff]
   );
   return rows.length;
+}
+
+// ── Files in the drive's own lists (starred, recent, search) ─────────────────
+// The same columns and access rule as listVaultFiles: live files the user can
+// see (their own, or in a server where they are an active member).
+
+type RawEntry = {
+  manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string;
+  folder: string | null; space_id: string | null; space_owner_id: string | null; uploader_name: string | null;
+  folder_id: string | null; starred: boolean;
+};
+
+/** Columns for toEntry. $1 must be the user. */
+export const ENTRY_COLS = `f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at, f.folder,
+  sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name, efo.id AS folder_id,
+  EXISTS (SELECT 1 FROM stars est WHERE est.user_id = $1 AND est.item_kind = 'file' AND est.item_id = f.id) AS starred`;
+export const ENTRY_FROM = `files f
+  LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
+  LEFT JOIN users u ON u.id = f.owner_id
+  LEFT JOIN folders efo ON efo.space_id = sp.id AND efo.trashed_at IS NULL AND f.folder <> '' AND lower(efo.path) = lower(f.folder)`;
+/** SQL: a live file $1 may see (a function: db.ts is only read when a query runs). */
+export function liveVisibleFile(): string {
+  return `f.deleted_at IS NULL AND f.trashed_at IS NULL AND (f.owner_id = $1 OR ${activeMemberOfGuild("$1", "f.guild_id")})`;
+}
+
+export function toEntry(r: RawEntry): VaultFileEntry {
+  return {
+    manifest: JSON.parse(r.manifest_json) as Manifest,
+    ownerId: r.owner_id,
+    guildId: r.guild_id,
+    webhookId: r.webhook_id,
+    createdAt: r.created_at,
+    folder: r.folder ?? "",
+    serverId: r.space_id ?? null,
+    spaceOwnerId: r.space_owner_id ?? null,
+    uploaderName: r.uploader_name ?? null,
+    folderId: r.folder_id ?? null,
+    starred: r.starred === true,
+  };
+}
+
+/** Live folders in servers where $1 is an active member. */
+const LIVE_VISIBLE_FOLDER = `fo.trashed_at IS NULL AND EXISTS (
+  SELECT 1 FROM space_members vm WHERE vm.space_id = fo.space_id AND vm.user_id = $1 AND vm.status = 'active')`;
+
+// ── Starred (F4) ─────────────────────────────────────────────────────────────
+
+/**
+ * Stars or unstars files and folders for this user. Only things they can see
+ * (live, and theirs or in a server they're an active member of) get a star;
+ * the others are returned as not found. Unstarring never needs access.
+ */
+export async function setStars(
+  userId: string,
+  items: { files: string[]; folders: string[] },
+  on: boolean,
+  now = new Date().toISOString()
+): Promise<{ files: string[]; folders: string[]; missing: { files: string[]; folders: string[] } }> {
+  if (!on) {
+    await dbQuery(
+      `DELETE FROM stars WHERE user_id = $1 AND (
+         (item_kind = 'file' AND item_id = ANY($2::text[])) OR (item_kind = 'folder' AND item_id = ANY($3::text[])))`,
+      [userId, items.files, items.folders]
+    );
+    return { files: items.files, folders: items.folders, missing: { files: [], folders: [] } };
+  }
+  const files = await dbQuery<{ id: string }>(
+    `SELECT f.id FROM files f WHERE f.id = ANY($2::text[]) AND ${liveVisibleFile()}`,
+    [userId, items.files]
+  );
+  const folders = await dbQuery<{ id: string }>(
+    `SELECT fo.id FROM folders fo WHERE fo.id = ANY($2::text[]) AND ${LIVE_VISIBLE_FOLDER}`,
+    [userId, items.folders]
+  );
+  const okFiles = new Set(files.map((r) => r.id));
+  const okFolders = new Set(folders.map((r) => r.id));
+  const kinds = [...[...okFiles].map(() => "file"), ...[...okFolders].map(() => "folder")];
+  const ids = [...okFiles, ...okFolders];
+  if (ids.length > 0) {
+    await dbQuery(
+      `INSERT INTO stars (user_id, item_kind, item_id, created_at)
+       SELECT $1::text, k, i, $4::text FROM unnest($2::text[], $3::text[]) AS x(k, i)
+       ON CONFLICT (user_id, item_kind, item_id) DO NOTHING`,
+      [userId, kinds, ids, now]
+    );
+  }
+  return {
+    files: items.files.filter((id) => okFiles.has(id)),
+    folders: items.folders.filter((id) => okFolders.has(id)),
+    missing: { files: items.files.filter((id) => !okFiles.has(id)), folders: items.folders.filter((id) => !okFolders.has(id)) },
+  };
+}
+
+/** What the user starred that they can still see, newest star first. Trashed things wait in Trash, unstarred-looking. */
+export async function listStarred(userId: string): Promise<{ files: VaultFileEntry[]; folders: Folder[] }> {
+  const files = await dbQuery<RawEntry>(
+    `SELECT ${ENTRY_COLS} FROM ${ENTRY_FROM} JOIN stars s ON s.item_id = f.id AND s.user_id = $1 AND s.item_kind = 'file'
+     WHERE ${liveVisibleFile()}
+     ORDER BY s.created_at DESC, f.id`,
+    [userId]
+  );
+  const folders = await dbQuery<RawFolder>(
+    `SELECT ${FOLDER_COLS} FROM ${FOLDER_FROM} JOIN stars s ON s.item_id = fo.id AND s.user_id = $1 AND s.item_kind = 'folder'
+     WHERE ${LIVE_VISIBLE_FOLDER}
+     ORDER BY s.created_at DESC, fo.id`,
+    [userId]
+  );
+  // canEdit isn't worked out here (it needs the folder's contents); GET /api/v2/folders has it
+  return { files: files.map(toEntry), folders: folders.map((r) => ({ ...toFolder(r, false), starred: true })) };
+}
+
+// ── Recent (F4) ──────────────────────────────────────────────────────────────
+
+/** How many recent files are kept per user. */
+export const MAX_RECENTS = 200;
+
+/** Notes that the user opened or downloaded a file (the caller checked they may see it). Keeps the newest 200. */
+export async function recordRecent(userId: string, fileId: string, now = new Date().toISOString()): Promise<void> {
+  await dbQuery(
+    `INSERT INTO recents (user_id, file_id, opened_at) VALUES ($1, $2, $3)
+     ON CONFLICT (user_id, file_id) DO UPDATE SET opened_at = EXCLUDED.opened_at`,
+    [userId, fileId, now]
+  );
+  await dbQuery(
+    `DELETE FROM recents WHERE user_id = $1 AND file_id NOT IN (
+       SELECT file_id FROM recents WHERE user_id = $1 ORDER BY opened_at DESC, file_id LIMIT ${MAX_RECENTS})`,
+    [userId]
+  );
+}
+
+/** The files the user opened lately that they can still see, newest first. */
+export async function listRecent(userId: string, limit = 50): Promise<Array<VaultFileEntry & { openedAt: string }>> {
+  const rows = await dbQuery<RawEntry & { opened_at: string }>(
+    `SELECT ${ENTRY_COLS}, r.opened_at FROM ${ENTRY_FROM} JOIN recents r ON r.file_id = f.id AND r.user_id = $1
+     WHERE ${liveVisibleFile()}
+     ORDER BY r.opened_at DESC, f.id LIMIT $2`,
+    [userId, Math.max(1, Math.min(MAX_RECENTS, Math.floor(limit)))]
+  );
+  return rows.map((r) => ({ ...toEntry(r), openedAt: r.opened_at }));
 }

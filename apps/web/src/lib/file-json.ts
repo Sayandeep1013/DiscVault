@@ -22,5 +22,6 @@ export function fileJson(f: VaultFileEntry, userId: string, currentWebhookId: st
     uploader: f.ownerId ? { id: f.ownerId, name: f.uploaderName ?? "Unknown" } : null,
     webhookId: f.webhookId ?? null,
     canEdit,
+    starred: f.starred === true,
   };
 }

@@ -549,4 +549,74 @@ describe.skipIf(!LOCAL)("the drive on a real Postgres", () => {
       expect(await one(`SELECT count(*)::int AS n FROM folders WHERE id = 'fo_oldempty'`)).toEqual({ n: 0 });
     });
   });
+
+  describe("F4 Starred and Recent", () => {
+    let stars: typeof import("@/app/api/v2/stars/route");
+    let recents: typeof import("@/app/api/v2/recents/route");
+    let trashRoute: typeof import("@/app/api/v2/trash/route");
+    let restoreRoute: typeof import("@/app/api/v2/trash/restore/route");
+    const ids = (list: Array<{ manifest: Manifest }>) => list.map((f) => f.manifest.fileId);
+
+    beforeAll(async () => {
+      stars = await import("@/app/api/v2/stars/route");
+      recents = await import("@/app/api/v2/recents/route");
+      trashRoute = await import("@/app/api/v2/trash/route");
+      restoreRoute = await import("@/app/api/v2/trash/restore/route");
+    });
+
+    it("stars are each user's own, only on what they can see, and show in the lists", async () => {
+      const films2 = await folderId("Films (2)");
+      const r = await json(await stars.POST(req("/", "bob", { method: "POST", body: { files: ["a1", "nope"], folders: [films2] } })));
+      expect(r.body).toEqual({
+        on: true, files: ["a1"], folders: [films2],
+        refused: [{ kind: "file", id: "nope", status: 404, error: "File not found" }],
+      });
+      expect((await json(await stars.POST(req("/", "dave", { method: "POST", body: { files: ["a1"] } })))).body.refused).toHaveLength(1);
+      const mine = (await json(await stars.GET(req("/api/v2/stars", "bob")))).body;
+      expect(ids(mine.files)).toEqual(["a1"]);
+      expect(mine.files[0]).toMatchObject({ starred: true, folder: "Films (2)/2024" });
+      expect((mine.folders as Array<{ id: string; starred: boolean }>)).toEqual([expect.objectContaining({ id: films2, starred: true })]);
+      expect((await json(await stars.GET(req("/api/v2/stars", "alice")))).body).toEqual({ files: [], folders: [] });
+      // the flags on the normal lists
+      const listed = (await json(await files.GET(req("/api/v2/files", "bob")))).body.files as Array<{ manifest: Manifest; starred: boolean }>;
+      expect(listed.filter((f) => f.starred).map((f) => f.manifest.fileId)).toEqual(["a1"]);
+      const fl = (await json(await folders.GET(req(`/api/v2/folders?serverId=${G1}`, "bob")))).body.folders as Array<{ id: string; starred: boolean }>;
+      expect(fl.filter((f) => f.starred).map((f) => f.id)).toEqual([films2]);
+      // starring twice is fine
+      expect((await stars.POST(req("/", "bob", { method: "POST", body: { files: ["a1"] } }))).status).toBe(200);
+    });
+
+    it("a starred file in Trash drops out of Starred and comes back with it; unstarring removes it", async () => {
+      await trashRoute.POST(req("/", "alice", { method: "POST", body: { files: ["a1"] } }));
+      expect(ids((await json(await stars.GET(req("/api/v2/stars", "bob")))).body.files)).toEqual([]);
+      await restoreRoute.POST(req("/", "alice", { method: "POST", body: { files: ["a1"] } }));
+      expect(ids((await json(await stars.GET(req("/api/v2/stars", "bob")))).body.files)).toEqual(["a1"]);
+      await stars.POST(req("/", "bob", { method: "POST", body: { files: ["a1"], on: false } }));
+      expect(ids((await json(await stars.GET(req("/api/v2/stars", "bob")))).body.files)).toEqual([]);
+      expect((await stars.POST(req("/", "bob", { method: "POST", body: { files: ["a1"], on: "yes" } }))).status).toBe(400);
+    });
+
+    it("Recent lists what was opened, newest first, only what the user can still see", async () => {
+      expect((await recents.POST(req("/", "bob", { method: "POST", body: { fileId: "b1" } }))).status).toBe(200);
+      await new Promise((r) => setTimeout(r, 5));
+      expect((await recents.POST(req("/", "bob", { method: "POST", body: { fileId: "a2" } }))).status).toBe(200);
+      expect((await recents.POST(req("/", "dave", { method: "POST", body: { fileId: "b1" } }))).status).toBe(404);
+      expect((await recents.POST(req("/", "bob", { method: "POST", body: { fileId: "wg" } }))).status).toBe(404); // in Trash
+      const r = (await json(await recents.GET(req("/api/v2/recents", "bob")))).body.files as Array<{ manifest: Manifest; openedAt: string }>;
+      expect(ids(r)).toEqual(["a2", "b1"]);
+      expect(r[0]!.openedAt > r[1]!.openedAt).toBe(true);
+      await trashRoute.POST(req("/", "alice", { method: "POST", body: { files: ["a2"] } }));
+      expect(ids((await json(await recents.GET(req("/api/v2/recents", "bob")))).body.files)).toEqual(["b1"]);
+      await restoreRoute.POST(req("/", "alice", { method: "POST", body: { files: ["a2"] } }));
+      expect((await recents.GET(req("/api/v2/recents?limit=0", "bob"))).status).toBe(400);
+    });
+
+    it("keeps the last 200 per user", async () => {
+      const { recordRecent } = await import("@/lib/drive-db");
+      for (let i = 0; i < 205; i++) {
+        await recordRecent("dave", `x${String(i).padStart(3, "0")}`, new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString());
+      }
+      expect(await one(`SELECT count(*)::int AS n, min(file_id) AS oldest FROM recents WHERE user_id = 'dave'`)).toEqual({ n: 200, oldest: "x005" });
+    });
+  });
 });
