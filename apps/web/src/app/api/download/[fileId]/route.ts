@@ -7,9 +7,10 @@ import { DiscordBusyError } from "@/lib/discord-http";
 import { busyMessage } from "@/lib/messages";
 import { redact } from "@/lib/webhook";
 import { createDiscordClient } from "@discvault/discord-adapter";
-import { parseManifest, hashBuffer } from "@discvault/core";
+import { parseManifest } from "@discvault/core";
 import type { ChunkMeta, Manifest } from "@discvault/core";
 import { noteOpened } from "@/lib/recent";
+import { pieceStream } from "@/lib/piece-stream";
 import { Routes } from "discord-api-types/v10";
 
 export const dynamic = "force-dynamic";
@@ -123,37 +124,13 @@ export async function GET(
   if (req.nextUrl.searchParams.has("check")) return NextResponse.json({ ok: true });
   if (row) noteOpened(ctx.userId, row.id); // Recent
 
-  // Stream chunks one by one directly to the browser.
-  // This keeps server RAM usage at ~1 chunk (9 MB) at a time regardless of file size.
-  // The browser receives data progressively and streams it to disk via native download manager.
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      try {
-        for (const [i, chunk] of chunks.entries()) {
-          // A fresh link right before use: links expire (the first was just fetched)
-          const url = i === 0 && firstUrl ? firstUrl : await pieceUrl(r, chunk);
-          const res = await fetch(url);
-          if (!res.ok) throw new Error(`HTTP ${res.status} fetching chunk ${chunk.index}`);
-
-          const data = Buffer.from(await res.arrayBuffer());
-
-          // Verify chunk integrity
-          if (chunk.chunkSha256) {
-            const actual = hashBuffer(data);
-            if (actual !== chunk.chunkSha256) {
-              throw new Error(`SHA-256 mismatch on chunk ${chunk.index}`);
-            }
-          }
-
-          controller.enqueue(data);
-        }
-        controller.close();
-      } catch (err) {
-        const message = redact(err instanceof Error ? err.message : String(err));
-        console.error(`[download] ${fileId} stopped:`, message);
-        controller.error(new Error(message));
-      }
-    },
+  // Stream the pieces to the browser only as fast as it reads them (backpressure): server RAM
+  // stays at about two pieces (9 MB each) whatever the file's size or the client's speed.
+  const stream = pieceStream({
+    chunks,
+    firstUrl,
+    urlOf: (chunk) => pieceUrl(r, chunk),
+    onStop: (message) => console.error(`[download] ${fileId} stopped:`, message),
   });
 
   // RFC 5987 filename encoding — works for any Unicode filename in Chrome, Firefox, Safari
