@@ -111,4 +111,14 @@ jobs:
           $body = (Get-Content -Raw $env:NOTES) + "`n## SHA-256`n`n``````text`n" + ($sums -join "`n") + "`n```````n"
           $body | Set-Content -Encoding utf8NoBOM notes-with-sums.md
           gh release upload "desktop-v$env:VERSION" SHA256SUMS.txt --clobber --repo ${{ github.repository }}
-          gh release edit "desktop-v$env:VERSION" --notes-file notes-with-sums.md --repo ${{ github.repository }}
+          gh release edit "desktop-v$env:VERSION" --latest --notes-file notes-with-sums.md --repo ${{ github.repository }}
+
+      # Installed copies (0.1.4 on) read their updates from
+      # releases/latest/download, so this release must be the Latest one.
+      - name: Check installed copies can see this version
+        run: |
+          $feed = "https://github.com/${{ github.repository }}/releases/latest/download/releases.win.json"
+          $json = Invoke-RestMethod -Uri $feed -TimeoutSec 60
+          $versions = $json.Assets | ForEach-Object { $_.Version }
+          Write-Host "Latest feed lists: $($versions -join ', ')"
+          if ($versions -notcontains $env:VERSION) { throw "releases/latest does not serve $env:VERSION" }
