@@ -173,6 +173,7 @@ pub fn run(edition: Edition) {
             commands::upload,
             commands::cancel,
             commands::diag,
+            commands::retry,
             commands::about,
             commands::pick_channel,
             commands::check_for_updates,

@@ -39,7 +39,8 @@ export type Action =
   | { type: "cancel"; id: string }
   | { type: "drag"; over: boolean }
   | { type: "dropped"; paths: string[] }
-  | { type: "problem"; message: string | null };
+  | { type: "problem"; message: string | null }
+  | { type: "clearFinished" };
 
 export function reduce(s: ViewState, a: Action): ViewState {
   switch (a.type) {
@@ -55,6 +56,8 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...s, dragging: false, lastDrop: a.paths };
     case "problem":
       return { ...s, problem: a.message };
+    case "clearFinished":
+      return { ...s, finished: [] };
     case "drive":
       return a.event.type === "transfer" ? onTransfer(s, a.event.transfer) : s;
   }

@@ -88,6 +88,10 @@ body,
   gap: var(--dv-s1) var(--dv-s2);
   font-size: 13px;
 }
+.xfer__actions {
+  display: flex;
+  gap: var(--dv-s1);
+}
 .xfer__name {
   overflow: hidden;
   text-overflow: ellipsis;
