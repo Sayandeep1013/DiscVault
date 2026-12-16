@@ -294,6 +294,9 @@ function Screen({
   const selected = selection.at === placeHref ? selection.keys : EMPTY;
   const setSelected = useCallback((keys: Set<string>) => setSelection({ at: placeHref, keys }), [placeHref]);
   useEffect(() => setSelection((s) => (s.at === placeHref ? s : { at: placeHref, keys: new Set() })), [placeHref]);
+  // Going somewhere (from the drawer's drive menu too) closes the phone drawer.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on a new place only
+  useEffect(() => setDrawer(false), [placeHref]);
 
   // A link with ?file= selects that file and opens its details once the folder is loaded.
   const pendingSelect = route.view === "drive" ? route.select : undefined;
@@ -354,6 +357,32 @@ function Screen({
   useHotkey("Ctrl+J", () => setPanel(panel === "transfers" ? null : "transfers"));
   useHotkey("?", () => openDialog({ kind: "keys" }), noDialog);
   useHotkey("Ctrl+,", () => links.settings && window.location.assign(links.settings), noDialog && !!links.settings);
+
+  // The phone drawer: closing it gives focus back to the menu button. A window widened past the
+  // drawer's breakpoint closes it, so nothing stays inert behind a rail that isn't a drawer anymore.
+  const menuBtn = useRef<HTMLButtonElement | null>(null);
+  const closeDrawer = useCallback(() => setDrawer(false), [setDrawer]);
+  const drawerWasOpen = useRef(false);
+  useEffect(() => {
+    if (drawer) {
+      drawerWasOpen.current = true;
+      return;
+    }
+    if (!drawerWasOpen.current) return;
+    drawerWasOpen.current = false;
+    // After the render that lifts `inert` from the page, or the focus call would be refused.
+    const at = document.activeElement;
+    if (!at || at === document.body || at.closest(".dv-app__rail")) menuBtn.current?.focus({ preventScroll: true });
+  }, [drawer]);
+  useEffect(() => {
+    if (!drawer || typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 820px)");
+    const onChange = () => {
+      if (!mq.matches) setDrawer(false);
+    };
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, [drawer, setDrawer]);
 
   // The mouse's back and forward buttons, where the drive keeps its own history (desktop).
   useEffect(() => {
@@ -538,10 +567,11 @@ function Screen({
 
   return (
     <div className={cx("dv-app", panel && "has-panel")} data-status={status ?? undefined}>
-      <Rail drive={railDrive} folder={loc.folder} route={route} trashCount={trashCount} open={drawer} onNavigate={() => setDrawer(false)} />
-      {drawer ? <div className="dv-app__veil" aria-hidden="true" onClick={() => setDrawer(false)} /> : null}
-      <main className="dv-app__main">
-        <TopBar onMenu={() => setDrawer(!drawer)} />
+      <Rail drive={railDrive} folder={loc.folder} route={route} trashCount={trashCount} open={drawer} onNavigate={closeDrawer} onClose={closeDrawer} />
+      {drawer ? <div className="dv-app__veil" aria-hidden="true" onClick={closeDrawer} /> : null}
+      {/* While the phone drawer is open, the page behind it can't be reached (it's modal). */}
+      <main className="dv-app__main" inert={drawer || undefined}>
+        <TopBar onMenu={() => setDrawer(!drawer)} menuOpen={drawer} menuRef={menuBtn} />
         {content}
         <StatusLine count={items.length} selection={selItems} />
       </main>

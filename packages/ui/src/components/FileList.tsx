@@ -3,6 +3,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
   useId,
@@ -103,6 +104,8 @@ export interface FileListProps extends FileCollectionProps {
 }
 
 const HEADER_H = 34;
+/** Lists narrower than this (phones) draw one stacked line per item instead of columns. */
+const STACK_BELOW = 600;
 
 /** Internal: sorting, selection, menus and keys shared by the list and the grid. */
 export function useFileCollection(p: FileCollectionProps) {
@@ -137,9 +140,73 @@ export function useFileCollection(p: FileCollectionProps) {
     setMenu({ anchor, items: targets, kb });
   };
 
+  // Touch works like Drive and Files on a phone: a tap opens, a long-press (or the checkbox) selects,
+  // and while anything is selected a tap adds or removes. A mouse click still selects.
+  const press = useRef<{ type: string; timer: ReturnType<typeof setTimeout> | null; long: boolean; x: number; y: number }>({
+    type: "mouse",
+    timer: null,
+    long: false,
+    x: 0,
+    y: 0,
+  });
+  const stopPress = () => {
+    if (press.current.timer) clearTimeout(press.current.timer);
+    press.current.timer = null;
+  };
+  useEffect(() => stopPress, []);
+  const longPress = (item: FileItem) => {
+    stopPress();
+    if (press.current.long) return;
+    press.current.long = true;
+    if (!sel.selected.has(item.id)) sel.dispatch({ type: "toggle", id: item.id });
+  };
+
   const onClickItem = (e: ReactMouseEvent, item: FileItem) => {
+    if (press.current.type === "touch") {
+      if (press.current.long) {
+        press.current.long = false;
+        return;
+      }
+      if (sel.selected.size) sel.dispatch({ type: "toggle", id: item.id });
+      else p.onOpen?.(item);
+      return;
+    }
     sel.dispatch({ type: "click", id: item.id, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
   };
+
+  /** Pointer handlers for a row or a tile: click, double-click, touch, long-press and right-click. */
+  const itemProps = (item: FileItem) => ({
+    onPointerDown: (e: ReactPointerEvent) => {
+      press.current.type = e.pointerType || "mouse";
+      press.current.long = false;
+      stopPress();
+      if (press.current.type !== "touch") return;
+      press.current.x = e.clientX;
+      press.current.y = e.clientY;
+      press.current.timer = setTimeout(() => longPress(item), 500);
+    },
+    onPointerMove: (e: ReactPointerEvent) => {
+      if (press.current.timer && Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 10) stopPress();
+    },
+    onPointerUp: stopPress,
+    onPointerCancel: stopPress,
+    onClick: (e: ReactMouseEvent) => onClickItem(e, item),
+    onDoubleClick: () => {
+      // A tap already opened it.
+      if (press.current.type !== "touch") p.onOpen?.(item);
+    },
+    onContextMenu: (e: ReactMouseEvent) => {
+      if (press.current.type === "touch") {
+        // Android's long-press: select, as the timer would (iOS never sends this).
+        e.preventDefault();
+        longPress(item);
+        return;
+      }
+      if (!p.menu) return;
+      e.preventDefault();
+      openMenuFor(item, { x: e.clientX, y: e.clientY }, false);
+    },
+  });
 
   /** Keys common to both views. `step` maps a key to the index to move to (or null). */
   const onKey = (e: ReactKeyboardEvent<HTMLDivElement>, step: (key: string, i: number) => number | null, rowEl: () => HTMLElement | null) => {
@@ -194,7 +261,7 @@ export function useFileCollection(p: FileCollectionProps) {
     />
   );
 
-  return { rows, order, byId, sort, setSort, sel, active, onClickItem, onKey, openMenuFor, menuPopup };
+  return { rows, order, byId, sort, setSort, sel, active, onClickItem, itemProps, onKey, openMenuFor, menuPopup };
 }
 
 /**
@@ -205,8 +272,8 @@ export function useFileCollection(p: FileCollectionProps) {
 export function FileList(props: FileListProps) {
   const {
     label,
-    columns = ["name", "pieces", "size", "modified", "uploader", "more"],
-    rowHeight = 42,
+    columns: wanted = ["name", "pieces", "size", "modified", "uploader", "more"],
+    rowHeight: tableRowHeight = 42,
     overscan = 8,
     initialHeight = 560,
     stripMax,
@@ -223,6 +290,12 @@ export function FileList(props: FileListProps) {
   const uid = useId();
   const scroller = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ top: 0, height: initialHeight });
+  // 0 until measured (and in tests): the full table.
+  const [width, setWidth] = useState(0);
+  // A phone-width list: one line per item, the name over "size · date", and "…". No sideways scroll.
+  const stacked = width > 0 && width < STACK_BELOW;
+  const columns = stacked ? wanted.filter((c) => c === "name" || c === "more") : wanted;
+  const rowHeight = stacked ? Math.max(tableRowHeight, 56) : tableRowHeight;
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -230,13 +303,16 @@ export function FileList(props: FileListProps) {
     const measure = () => {
       const h = el.clientHeight;
       if (h > 0) setView((v) => (v.height === h ? v : { ...v, height: h }));
+      const w = el.clientWidth;
+      if (w > 0) setWidth((old) => (old === w ? old : w));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // The scroller only exists once loaded.
+  }, [loading]);
 
   const n = c.rows.length;
   const first = Math.max(0, Math.floor(view.top / rowHeight) - overscan);
@@ -377,13 +453,7 @@ export function FileList(props: FileListProps) {
                   aria-selected={isSel}
                   className={cx("dv-row", isSel && "is-selected", c.active === item.id && "is-active")}
                   style={{ gridTemplateColumns: template, height: rowHeight, transform: `translateY(${i * rowHeight}px)` }}
-                  onClick={(e) => c.onClickItem(e, item)}
-                  onDoubleClick={() => props.onOpen?.(item)}
-                  onContextMenu={(e) => {
-                    if (!props.menu) return;
-                    e.preventDefault();
-                    c.openMenuFor(item, { x: e.clientX, y: e.clientY }, false);
-                  }}
+                  {...c.itemProps(item)}
                 >
                   <div role="gridcell" className="dv-row__check">
                     {/* biome-ignore lint/a11y/useKeyWithClickEvents: Space toggles from the keyboard */}
@@ -404,6 +474,7 @@ export function FileList(props: FileListProps) {
                       {cell(col, item, pieces, {
                         stripMax,
                         now,
+                        stacked,
                         hasMenu: !!props.menu,
                         onMore: (e) => {
                           e.stopPropagation();
@@ -431,13 +502,21 @@ export function FileList(props: FileListProps) {
 interface CellOpts {
   stripMax: number | undefined;
   now: Date | undefined;
+  /** Phone width: the size and date go under the name. */
+  stacked: boolean;
   hasMenu: boolean;
   onMore: (e: ReactMouseEvent<HTMLElement>) => void;
   rowAction: RowAction | undefined;
   onRowAction: (e: ReactMouseEvent<HTMLElement>) => void;
 }
 
-function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, hasMenu, onMore, rowAction, onRowAction }: CellOpts): ReactNode {
+/** "2.8 GB · 14 Dec", the second line of a stacked row. */
+function subLine(item: FileItem, now: Date | undefined): string {
+  const date = item.dateText ?? (item.modified != null ? formatDate(item.modified, now) : "");
+  return [item.size != null ? formatSize(item.size) : "", date].filter(Boolean).join(" · ");
+}
+
+function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, stacked, hasMenu, onMore, rowAction, onRowAction }: CellOpts): ReactNode {
   switch (col) {
     case "name":
       return (
@@ -445,9 +524,18 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
           <span className={cx("dv-ti", `dv-ti--${item.kind}`)}>
             <Icon name={kindIcon[item.kind]} size={item.kind === "folder" ? 19 : 16} />
           </span>
-          <span className="dv-row__nm" title={item.name}>
-            {item.name}
-          </span>
+          {stacked ? (
+            <span className="dv-row__two">
+              <span className="dv-row__nm" title={item.name}>
+                {item.name}
+              </span>
+              <span className="dv-row__sub">{subLine(item, now)}</span>
+            </span>
+          ) : (
+            <span className="dv-row__nm" title={item.name}>
+              {item.name}
+            </span>
+          )}
           {item.starred ? (
             <span className="dv-row__star" role="img" aria-label="Starred">
               <Icon name="starFill" size={14} />
@@ -496,8 +584,9 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
             </button>
           ) : null}
           {hasMenu ? (
-            // Pointer shortcut only; keyboard users open the same menu with Shift+F10 on the row.
-            <button type="button" tabIndex={-1} aria-hidden="true" className="dv-row__more" onClick={onMore}>
+            // Not a tab stop (the list is one); keyboard users press Shift+F10 on the row. Touch and
+            // screen readers reach it, and it's always drawn where there's no hover.
+            <button type="button" tabIndex={-1} aria-label={`More actions for ${item.name}`} className="dv-row__more" onClick={onMore}>
               <Icon name="more" size={16} />
             </button>
           ) : null}

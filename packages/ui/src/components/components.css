@@ -1557,6 +1557,24 @@ button.dv-crumb:active {
 .dv-selbar__btn.is-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dv-danger) 30%, transparent);
 }
+/* A phone: the actions keep their names for screen readers but show as icons, on one line. */
+@media (max-width: 600px) {
+  .dv-selbar__size {
+    display: none;
+  }
+  .dv-selbar__actions {
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+  .dv-selbar__btn .dv-btn__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
 
 /* ------------------------------------------------------------ type icon tiles */
 .dv-ti {
@@ -1672,6 +1690,11 @@ button.dv-crumb:active {
 }
 .dv-filelist__empty {
   padding: 8px 0;
+}
+.dv-row,
+.dv-tile {
+  /* A tap opens at once: no double-tap zoom to wait for. */
+  touch-action: manipulation;
 }
 .dv-row {
   position: absolute;
@@ -1821,10 +1844,37 @@ button.dv-crumb:active {
   opacity: 1;
 }
 @media (hover: none) {
+  /* Touch has no hover: what hover reveals is always there. */
   .dv-row__act,
-  .dv-tile__act {
+  .dv-tile__act,
+  .dv-row__more,
+  .dv-tile__more,
+  .dv-row__check,
+  .dv-tile__check,
+  .dv-filelist__hcheck {
     opacity: 1;
   }
+}
+@media (pointer: coarse) {
+  .dv-row__more,
+  .dv-tile__more {
+    width: 40px;
+    height: 40px;
+  }
+}
+/* A phone-width list: the name over "size · date". */
+.dv-row__two {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.dv-row__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/1.2 var(--dv-font-display);
+  color: var(--dv-text-2);
 }
 .dv-row__act:hover {
   border-color: var(--dv-accent);
@@ -1937,6 +1987,34 @@ button.dv-crumb:active {
 .dv-tile:hover .dv-tile__check,
 .dv-tile.is-selected .dv-tile__check {
   opacity: 1;
+}
+.dv-tile__more {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dv-r-s);
+  background: transparent;
+  color: var(--dv-text-2);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dv-dur),
+    background-color var(--dv-dur);
+}
+.dv-tile:hover .dv-tile__more,
+.dv-tile.is-selected .dv-tile__more {
+  opacity: 1;
+}
+.dv-tile__more:hover {
+  background: var(--dv-press);
+  color: var(--dv-text);
+}
+.dv-tile.is-folder.has-more .dv-tile__meta {
+  padding-right: 34px;
 }
 .dv-tile__act {
   position: absolute;

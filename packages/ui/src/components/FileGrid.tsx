@@ -83,14 +83,8 @@ export function FileGrid(props: FileGridProps) {
         id={tileId(item.id)}
         role="option"
         aria-selected={isSel}
-        className={cx("dv-tile", folder && "is-folder", isSel && "is-selected", c.active === item.id && "is-active")}
-        onClick={(e) => c.onClickItem(e, item)}
-        onDoubleClick={() => props.onOpen?.(item)}
-        onContextMenu={(e) => {
-          if (!props.menu) return;
-          e.preventDefault();
-          c.openMenuFor(item, { x: e.clientX, y: e.clientY }, false);
-        }}
+        className={cx("dv-tile", folder && "is-folder", isSel && "is-selected", c.active === item.id && "is-active", props.menu && "has-more")}
+        {...c.itemProps(item)}
       >
         {folder ? null : <Thumb item={item} />}
         <span className="dv-tile__meta">
@@ -104,6 +98,21 @@ export function FileGrid(props: FileGridProps) {
             <span className="dv-row__star" role="img" aria-label="Starred">
               <Icon name="starFill" size={13} />
             </span>
+          ) : null}
+          {props.menu ? (
+            // The same menu as a right-click, in plain sight (always drawn where there's no hover).
+            <button
+              type="button"
+              tabIndex={-1}
+              className="dv-tile__more"
+              aria-label={`More actions for ${item.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                c.openMenuFor(item, e.currentTarget, false);
+              }}
+            >
+              <Icon name="more" size={16} />
+            </button>
           ) : null}
         </span>
         {folder ? null : (

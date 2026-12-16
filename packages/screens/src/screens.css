@@ -274,6 +274,10 @@
 }
 .dv-app__menu {
   display: none;
+  flex: none;
+}
+.dv-app__search {
+  min-width: 0;
 }
 .dv-app__content {
   position: relative;
@@ -1243,7 +1247,7 @@
   .dv-app__statusline {
     display: none;
   }
-  .dv-app__status {
+  .dv-app__status .dv-status__detail {
     display: none;
   }
   .dv-welcome {
@@ -1257,5 +1261,43 @@
   }
   .dv-keys {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ------------------------------------------------------------ phones (web) */
+
+@media (max-width: 600px) {
+  .dv-app__top {
+    gap: 4px;
+    padding: 0 8px;
+  }
+  .dv-app__search {
+    flex: 1;
+  }
+  .dv-app__search .dv-keyhint {
+    display: none;
+  }
+  .dv-app__content {
+    padding: 0 8px;
+  }
+}
+
+/* Touch: every control at least 44 px (WCAG 2.5.8; Apple and Material ask for 44 and 48). */
+@media (pointer: coarse) {
+  .dv-app__top .dv-iconbtn,
+  .dv-app__actions .dv-iconbtn,
+  .dv-panel__head .dv-iconbtn {
+    width: 44px;
+    height: 44px;
+  }
+  .dv-app__top .dv-search-trigger {
+    height: 44px;
+  }
+  .dv-nav-item {
+    height: 44px;
+  }
+  .dv-app__actions .dv-btn,
+  .dv-app__actions .dv-seg__opt {
+    min-height: 44px;
   }
 }
