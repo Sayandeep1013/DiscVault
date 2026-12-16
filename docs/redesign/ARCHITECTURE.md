@@ -587,16 +587,23 @@ Confirmed in the docs (Context7, 16 Dec 2026):
 - `mockIPC` for Vitest.
 - `tauri-driver` + `msedgedriver` on `windows-latest`.
 
-Not confirmed: check during the step named.
+Settled in T1.4 (PR #51; Context7 on 16 Dec 2026 plus CI runs on `windows-latest`):
+
+| Item | Answer |
+|---|---|
+| Plain `cargo build` vs the Tauri CLI | **Works, with one feature.** Without `tauri/custom-protocol`, tauri's build script reports dev mode, `tauri-build` sets `cfg(dev)`, and `generate_context!` embeds nothing and points the window at `devUrl`. The Tauri CLI turns the feature on for `tauri build`. So `crates/shell` has `default = ["custom-protocol"]` with `custom-protocol = ["tauri/custom-protocol"]`, and CI builds it with `cargo build --release -p discvault-shell`. Checked: the exe holds the asset keys (`/index.html`, `/assets/index-….js`), and the page's URL is `http://tauri.localhost/index.html`, not the dev server. `release.yml` doesn't need the Tauri CLI. |
+| What `publish/` needs besides the exe | **Nothing.** `dumpbin /dependents DiscVaultNext.exe` lists only Windows DLLs (kernel32, user32, ole32, combase, shell32, dwmapi, the UCRT `api-ms-win-crt-*`, …). There is no `WebView2Loader.dll`: webview2-com links the loader statically. |
+| `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` with wry's own arguments | **Not usable here.** Microsoft's docs say the variable's arguments are appended to the app's. But on `windows-latest` (WebView2 158.0.4370.61, wry 0.58.2) the browser process started with only wry's `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, and no port opened in 45 s. Tauri's own `WebviewWindowBuilder::additional_browser_args` works. Setting it replaces wry's defaults, so the shell repeats them. The CI build (feature `test-hooks`) takes the port from `DISCVAULT_CDP_PORT`. `e2e-ui` tries the variable first and logs the command lines if it fails. |
+| WebView2's memory usage target | **Tauri 2 has no setting for it.** wry has `WebViewExtWindows::set_memory_usage_level`, but Tauri doesn't expose it. The shell reaches WebView2 itself: `with_webview` → `controller().CoreWebView2()` → `cast::<ICoreWebView2_19>()` → `SetMemoryUsageTargetLevel(LOW)` when hidden and `NORMAL` when shown. This needs WebView2 Runtime ≥ 114.0.1823.32; the cast fails quietly on older runtimes. Done in T1.4 (`crates/shell/src/window.rs`), not T2.3. |
+| `tauri::async_runtime::set` | **Works.** It takes a Tokio `Handle` and must be called before `Builder::build` (it panics if a runtime is already set). The shell passes the engine's own runtime (`Worker::handle()`), so there is one Tokio runtime. |
+| `tauri-plugin-single-instance` per profile | **No.** On Windows its mutex and window names come from the app identifier (`{identifier}-sim`, `-sic`, `-siw`, plus an optional semver suffix). There's no per-profile option; `DBUS_ID` is Linux only. Keep the engine's `platform::single_instance` (`Local\DiscVault.running{.profile}`). The preview runs as profile `next`. |
+| `ts-rs` vs `tauri-specta` | **ts-rs 12.** It's stable and needs only a derive on the engine's own types (feature `ts`; the engine has no Tauri). tauri-specta for Tauri 2 is still a release candidate (`2.0.0-rc.*`, pinned to exact `specta` RCs). The six commands stay hand-typed in `TauriBackend.ts`. CI regenerates the types (`cargo test -p discvault-engine --features ts export_bindings`) and fails on a diff. `TS_RS_LARGE_INT=number` makes `u64` a `number`; sizes stay far below 2^53. |
+| App command permissions | Registered app commands are allowed for the app's own (local) origin unless `AppManifest::commands` narrows them. Remote origins go through the ACL. The preview's capability is `core:default` only. |
+
+Still not confirmed: check during the step named.
 
 | Item | Step |
 |---|---|
-| Exact exe size and memory of this app on Tauri; estimates only | T1.5 |
-| `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` together with wry's own browser args | T1.4 |
-| Building with bare `cargo build` vs the `custom-protocol` feature; whether `publish/` needs anything beyond the exe (WebView2Loader is expected to be static) | T1.4 |
-| How Tauri 2 exposes WebView2's memory usage target (wry has `set_memory_usage_level`) | T2.3 |
-| `tauri::async_runtime::set` (engine on our own runtime) | T1.4 |
+| Memory and CPU of this app on the owner's AMD laptop (CI numbers: `evidence/2026-12-16-t15-measurements.md`) | T1.5 owner run |
 | Velopack Rust hook method names (`on_after_install_fast_callback`, `on_before_uninstall_fast_callback`; seen in the Python and C++ references), Setup's silent-install flag, and the `current\DiscVault.exe` path staying put | T2.4 |
-| Whether `tauri-plugin-single-instance` can take a per-profile identity on Windows (else keep our own, as recommended) | T2.3 |
-| `ts-rs` vs `tauri-specta` for generated types | T1.3 |
 | Discord's account switch in the browser for "Add account" (`prompt=consent`?) | T4.1 |

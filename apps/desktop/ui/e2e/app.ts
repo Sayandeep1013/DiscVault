@@ -20,24 +20,36 @@ export function exePath(): string {
 }
 
 export type CdpRoute = "env" | "tauri-args";
+/** "shared": Tauri runs on the engine's Tokio runtime (async_runtime::set), as shipped. "own": Tauri's default runtime (test-hooks builds, DISCVAULT_TAURI_RUNTIME=own). */
+export type TauriRuntime = "shared" | "own";
+
+const ATTEMPTS: { route: CdpRoute; runtime: TauriRuntime }[] = [
+  { route: "env", runtime: "shared" },
+  { route: "tauri-args", runtime: "shared" },
+  { route: "tauri-args", runtime: "own" },
+];
 
 /**
  * Starts the app against the fake server with its own profile and data
- * folder, with WebView2's remote debugging on `cdpPort`, then connects
- * Playwright to the app's page.
+ * folder, with WebView2's remote debugging on, then connects Playwright to
+ * the app's page and waits for it to draw.
  *
- * Route "env" is Playwright's WebView2 guide: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS,
- * which WebView2 appends to wry's own arguments. Route "tauri-args" sets the
- * port through Tauri's additional_browser_args (the shell's test-hooks build
- * reads DISCVAULT_CDP_PORT). The env route is tried first; if no port opens,
- * what the WebView2 processes were started with is logged and the app is
- * started again the other way.
+ * Route "env" is Playwright's WebView2 guide: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
+ * Route "tauri-args" sets the port through Tauri's additional_browser_args
+ * (the shell's test-hooks build reads DISCVAULT_CDP_PORT). Each attempt that
+ * fails is logged (process command lines, or why the page didn't draw) and
+ * the next is tried; `notes` says what happened, for the report.
  */
-export async function launchApp(server: string, cdpPort: number): Promise<RunningApp & { route: CdpRoute; notes: string[] }> {
+export async function launchApp(
+  server: string,
+  cdpPort: number,
+): Promise<RunningApp & { route: CdpRoute; runtime: TauriRuntime; notes: string[] }> {
   const notes: string[] = [];
   const dataDir = mkdtempSync(join(tmpdir(), "dvnext-e2e-"));
-  for (const route of ["env", "tauri-args"] as const) {
-    const port = route === "env" ? cdpPort : cdpPort + 1;
+  for (const [i, { route, runtime }] of ATTEMPTS.entries()) {
+    const last = i === ATTEMPTS.length - 1;
+    const port = cdpPort + i;
+    const what = `${route}/${runtime}`;
     const child = spawn(exePath(), [], {
       env: {
         ...process.env,
@@ -49,44 +61,59 @@ export async function launchApp(server: string, cdpPort: number): Promise<Runnin
         ...(route === "env"
           ? { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` }
           : { DISCVAULT_CDP_PORT: String(port) }),
+        ...(runtime === "own" ? { DISCVAULT_TAURI_RUNTIME: "own" } : {}),
       },
       stdio: "ignore",
     });
     const endpoint = `http://127.0.0.1:${port}`;
-    try {
-      await waitFor(async () => (await fetch(`${endpoint}/json/version`)).ok, 45_000, `WebView2's debugging port (${route})`);
-    } catch (e) {
-      notes.push(`${route}: no debugging port after 45 s; app running: ${child.exitCode === null}`);
-      notes.push(diagnose(child.pid));
-      console.warn(notes.join("\n"));
+    const giveUp = async (why: string) => {
+      notes.push(`${what}: ${why}`);
+      console.warn(`${what}: ${why}`);
       killTree(child.pid);
       await new Promise((r) => setTimeout(r, 2000));
-      if (route === "tauri-args") throw e;
+      if (last) throw new Error(notes.join("\n"));
+    };
+    try {
+      await waitFor(async () => (await fetch(`${endpoint}/json/version`)).ok, 45_000, `WebView2's debugging port (${what})`);
+    } catch {
+      await giveUp(`no debugging port after 45 s; app running: ${child.exitCode === null}\n${diagnose(child.pid)}`);
       continue;
     }
-    notes.push(`${route}: debugging port open`);
-    console.log(notes.join("\n"));
     const browser = await chromium.connectOverCDP(endpoint);
     let page: Page | undefined;
-    await waitFor(
-      async () => {
-        page = browser
-          .contexts()
-          .flatMap((c) => c.pages())
-          .find((p) => p.url().startsWith("http://tauri.localhost"));
-        return page !== undefined;
-      },
-      30_000,
-      "the app's page",
-    );
+    try {
+      await waitFor(
+        async () => {
+          page = browser
+            .contexts()
+            .flatMap((c) => c.pages())
+            .find((p) => p.url().startsWith("http://tauri.localhost"));
+          return page !== undefined;
+        },
+        30_000,
+        "the app's page",
+      );
+    } catch {
+      await browser.close().catch(() => {});
+      await giveUp("debugging port open, but no page at http://tauri.localhost");
+      continue;
+    }
     if (!page) throw new Error("no app page");
-    await rendered(page);
+    const problem = await rendered(page);
+    if (problem) {
+      await browser.close().catch(() => {});
+      await giveUp(`debugging port open, page did not draw\n${problem}\n${diagnose(child.pid)}`);
+      continue;
+    }
+    notes.push(`${what}: debugging port open, page drew`);
+    console.log(notes.join("\n"));
     return {
       child,
       browser,
       page,
       dataDir,
       route,
+      runtime,
       notes,
       async close() {
         await browser.close().catch(() => {});
@@ -94,18 +121,18 @@ export async function launchApp(server: string, cdpPort: number): Promise<Runnin
       },
     };
   }
-  throw new Error("unreachable");
+  throw new Error(notes.join("\n"));
 }
 
 /**
- * Waits for the React root to draw. If it never does, throws with what the
- * page recorded while loading (the test-hooks init script collects errors and
- * CSP violations), the DOM, and the console of one reload.
+ * Waits for the React root to draw. If it never does, returns what the page
+ * recorded while loading (the test-hooks init script collects errors and CSP
+ * violations), the DOM, HTTP probes, and the console of one fresh load.
  */
-async function rendered(page: Page): Promise<void> {
+async function rendered(page: Page): Promise<string | null> {
   try {
     await page.locator('[data-testid="app"]').waitFor({ state: "attached", timeout: 20_000 });
-    return;
+    return null;
   } catch {
     // fall through to the diagnosis
   }
@@ -157,8 +184,7 @@ async function rendered(page: Page): Promise<void> {
     `console after loading again:\n${console.join("\n")}`,
     `html after loading again:\n${after}`,
   ].join("\n");
-  process.stderr.write(`${message}\n`);
-  throw new Error(message);
+  return message;
 }
 
 /** The WebView2 processes under the app, their command lines, and the TCP ports they listen on. */
@@ -169,6 +195,7 @@ $all = Get-CimInstance Win32_Process
 $ids = @(${pid}); $i = 0
 while ($i -lt $ids.Count) { $ids += @($all | Where-Object ParentProcessId -eq $ids[$i] | ForEach-Object ProcessId); $i++ }
 $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { "$($_.ProcessId) $($_.Name): $($_.CommandLine)" }
+Get-NetTCPConnection -State Listen -LocalPort 80 -ErrorAction SilentlyContinue | ForEach-Object { "port 80 is taken: pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" }
 Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess } | ForEach-Object { "listening: $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess)" }
 `;
   try {

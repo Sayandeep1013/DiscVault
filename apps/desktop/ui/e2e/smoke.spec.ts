@@ -45,7 +45,7 @@ async function drop(paths: string[]) {
 }
 
 test("the page is served from the exe, not a dev server", async () => {
-  test.info().annotations.push({ type: "cdp-route", description: `${app.route}: ${app.notes.join(" | ")}` });
+  test.info().annotations.push({ type: "launch", description: `${app.route}/${app.runtime}: ${app.notes.join(" | ")}` });
   expect(app.page.url()).toMatch(/^http:\/\/tauri\.localhost\//);
 });
 
