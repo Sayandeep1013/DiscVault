@@ -1,156 +1,77 @@
-# Next session: where the redesign stands (written 16 Dec 2026, end of day)
+# Next session: where the redesign stands (written 17 Dec 2026, ~04:30)
 
-Read this first. Then `docs/redesign/LOG.md` (what merged and how it was checked) and `PLAN.md`.
+Read this first, then `docs/redesign/LOG.md` (every merge with its CI and live check) and `PLAN.md`.
 
 ## Owner's rules for this work
-- **One helper agent at a time** (two at most if both are short). Parallel helpers used too much of the owner's usage. Finish, review and merge one piece before starting the next.
-- **Merge without asking** once CI is green and the live check on the test account passes. Log every merge in `LOG.md` (a small docs PR).
-- **No heavy local runs.** CI (GitHub Actions) does builds and tests. Read results with `gh pr checks` and `gh run view --log-failed`.
-- **Only the owner and 2 friends use DiscVault.** Old UI may be scrapped. Until 0.2 ships, keep every `/api/*` route and response shape that desktop 0.1.4 uses unchanged.
-- **Test account:** Discord saiyaan1013 (full permission), drive "DV Share Test" `sp_JpNM9ZwFyWfZ`. The main account rein1013 is only for what's necessary.
-- **The look is "Pieces"** (R-D11), now live. New UI must use the Pieces tokens and components in `packages/ui`. `packages/ui/test/tokens.test.ts` checks contrast.
+- **Helpers:** one at a time by default. On 17 Dec the owner asked for all of them at once, for that session only. Parallel helpers use a lot of the owner's quota.
+- **Usage cap:** the owner shares a weekly Claude quota with other work. On 17 Dec: "don't spend over 65% of weekly". Ask for `/usage` before a long unattended run.
+- **Merge without asking** once CI is green and the live check on the test account passes. Log every merge in `LOG.md`.
+- **No heavy local runs.** CI (GitHub Actions) does builds and tests. Since #86, CI runs once per PR push (`pull_request`); `push` runs only on `main`.
+- **Only the owner and 2 friends use DiscVault.** Until 0.2 ships, keep every `/api/*` route and response that desktop 0.1.4 uses unchanged.
+- **Test account:** Discord saiyaan1013, drive "DV Share Test" `sp_JpNM9ZwFyWfZ`. The owner's rein1013 only for what's necessary (it signed in once on 17 Dec for the two-account check).
+- **The look is "Pieces".** New UI uses the tokens and components in `packages/ui`.
 
-## Live on main and production (discvault.onrender.com)
-| Commit | What |
-|---|---|
-| `ef5d7ff` | Website v2: the drive is the website (`packages/drive`, `packages/screens`) |
-| `e582003` | #55: menus open at their button; the rail keeps All files |
-| `f7c1e84` | #51: Tauri 2 shell preview `DiscVaultNext` (not released) |
-| `03d08a7` | #70 (+ #72 #74 #76 #79 #81): UX audit fixes; 21 of 30 fixed, 8 partial, contrast done by the restyle. Live-checked |
-| `ee91a8d` | #71 (+ #73 #75 #78): the Pieces restyle. Live: Geist font and monochrome tokens served. **Its live check is unfinished**, see step 0 |
+## Done on 17 Dec (all on main and production, details in LOG.md)
+- **Restyle checklist (step 0):** done. Found that no favicon was served; fixed in #84.
+- **Website:** #56 (return path, `/codes`), #64 (native drop), #59 (accounts UI), #77 (download backpressure), #80 (per-server bot), #67 (Settings), #62 (folder download), #88 (status-line keys; "your device" wording).
+- **Engine:** #57 (multiple accounts; #61 and #65 folded in) and #58 (whole folders; #60 and #63 folded in). Both had two independent reviews, and both passed their live drivers against production.
+- **CI:**
+  - #85: Postgres from ECR Public, because Docker Hub returned 429.
+  - #86: one run per push.
+  - #89: Next.js pinned to 15.5.29, because 15.5.31 broke `/join/<code>`. No lockfile is committed: worth adding one.
+- **Owner's idle measure** of the Tauri preview, window open: CPU 0.104 %, memory 100.4 MiB (budget ≤ 0.5 %, ≤ 220 MB).
 
 ## The queue, in order
 
-### 0. Finish the restyle's live check (15 min)
-As saiyaan1013, in a background browser page:
-- [ ] Drive page in light and dark. The theme menu opens under its button.
-- [ ] A long name on a 390 px phone viewport: the mid-cut has no gap before the ending (it had one before the restyle).
-- [ ] `/login` signed out: the dither image shows, and is inverted in dark mode.
-- [ ] Favicon and theme-color meta in light and dark.
-- [ ] A slow load (throttle to Slow 4G): skeleton rows and shimmer, nothing jumps.
+### 1. Desktop 0.2: #66 (T2 cut-over), then #68 (tray and transfers, stacked on it)
+- **State:**
+  - #66 `redesign/t2-cutover` at `ebbda63`, #68 at `b0683a9`. Both are based on main `fdfd40d`, so they need a rebase onto main `42cf01c` or later.
+  - Desktop CI was green on both, including measure: open 0.36 %, hidden 0.10 %, tray 0.05 %.
+  - Explorer drops are wired: a `walk_paths` shell command plus `fromPaths` in TauriBackend.
+- **Still to wire into `TauriBackend`** (plan from the 17 Dec helper):
+  1. **Accounts (#57's engine + #59's UI):**
+     - `accounts()`, `addAccount`, `switchAccount`, `signOutAccount`, `allAccounts` (via `mergeAccounts`).
+     - Map the engine's account events to `{type: "account", accountId}`.
+     - Set `capabilities.multiAccount: true`.
+     - Transfer buttons must call `send_to(account, …)`. A row that two accounts both hold is refused by plain `send`.
+  2. **Settings (#67):**
+     - `updates()`, `checkForUpdates()` and `installUpdate()` on the existing update commands.
+     - `settings()`, `setSettings()` and `pickDownloadFolder()` need shell commands.
+     - Leave the server-API parts (`channels`, bot servers, `renameDrive`) until the engine proxies them.
+  3. **Folders (#58):** expose `Engine::folders(account)` to the UI for whole-folder upload and download.
+  4. **DriveApp:** the desktop `App.tsx` is still the T1.4 preview and doesn't use `@discvault/screens` DriveApp yet. Move it over, with native `Pickers.files()` / `folder()`.
+- **Release 0.2 only after:**
+  - #66 and #68 are green and merged;
+  - a fresh preview has been checked by the owner: run `measure-idle.ps1` with the window open, hidden and in the tray;
+  - the 0.1.4 → 0.2 upgrade has been checked on a profile that has a real 0.1.x sign-in.
+- Don't add to `crates/app`: the egui exe is 14.85 MB of its 15 MB budget.
 
-Then add the #71 row to `LOG.md`. That row is not written yet.
+### 2. Small follow-ups (each a short PR)
+- The folder-download dialog says "1 files" (#62).
+- A sign-in started on `/settings/<section>` returns to `/`. #56's return-path rules allow only `/settings` itself.
+- Optional: record "sign-in ended" explicitly on a 401, instead of inferring it from a missing credential (accounts review, low).
+- Optional: after a duplicate account is merged, its running transfers are lost (accounts review, design note).
+- Not checked live: Firefox's one-by-one fallback for folder download (#62). Its unit tests cover it.
+- Commit a pnpm lockfile, so CI and Render stop picking up new releases by surprise.
 
-### 1. Website features: #56, #64, #59, #62, #67, #77, #80
-All review fixes are on the branches. A reviewer agent read #56, #59, #62, #64 and #67; its findings were sent to the helper, which fixed nearly all of them.
-
-| PR | Branch → base | Head | State |
-|---|---|---|---|
-| #56 return path + `/codes` | `web/return-path-and-codes` → main | `fcf6a0e` | Rebased on `ee91a8d`, fixes done. CI was pending at day's end |
-| #64 native drop | `drive/native-drop` → main | `c7fa889` | Rebased, fixes done. CI pending |
-| #59 accounts UI | `drive/accounts` → main | `36fff98` | Rebased (squashed), fixes done. CI pending |
-| #62 web folder download | `web/folder-download` → `drive/accounts` | `8428956` | Rebased, **blocker fixed** (never overwrites; Cancel removes only files it created). CI had 2 failures at day's end, unread. Still open: each file adds a Recent entry (needs a server flag that 0.1.4 ignores) |
-| #67 Settings | `drive/settings` → `drive/accounts` | `a3091f7` | Fixes 1, 2 and 4 done, but **not rebased**. A half-done rebase is on `wip/drive-settings-rebase` (`dbf56a8`), with conflict markers in `packages/screens/src/app/DriveApp.tsx` (5 hunks) and `apps/web/src/app/(drive)/DriveClient.tsx` (1). How to resolve each is in that commit's message and below |
-| #77 download backpressure | `web/download-backpressure` → main | `640482b` | Green. Rebase onto main is clean |
-| #80 bot-config per server | `web/bot-config-per-guild` → main | `0110250` | Green. Rebase onto main is clean |
-
-**Resolving #67's conflicts:**
-- **DriveApp `STORE_KEYS`:** keep both: main's `sort`, `singleKeys` and `readSorts()`, plus #67's `density`/`motion` and the `Look` interface.
-- **Hotkeys:** keep main's `useKeys()`. `Ctrl+,` → `nav.go({ view: "settings" })` with `noDialog`.
-- **Palette:** `set-details` uses `keys.details`. Replace `set-account` with `go-settings` plus `...settingCommands`, and add `settingCommands` to the useMemo deps.
-- **StatusLine:** hide it on the settings view.
-- **DriveClient:** use `webRoute(pathname, select)` and pass main's search `params` through.
-- **Keyboard shortcuts section in Settings:** check that it matches main's key list and single-key toggle, not the old fixed Ctrl+ list.
-- **Push and tidy up:** `git push --force-with-lease=drive/settings:a3091f7 origin HEAD:drive/settings`, then delete `wip/drive-settings-rebase`.
-
-**Merge order:**
-1. #56. Then add `codes: CODES_HREF` to `LINKS` in `DriveClient.tsx` and use `signInHrefFor` for `LINKS.signIn` (on #67).
-2. #64.
-3. #59. Then `gh pr edit 62 --base main` and `gh pr edit 67 --base main`.
-4. #62, then #67.
-5. #77 and #80, after rebasing them.
-
-Whichever of two PRs touching the same file merges second needs a rebase. These are side-by-side additions, so keep both sides.
-
-**Live checks on production, as saiyaan1013, after each merge:**
-- #56: open a deep folder link while signed out, sign in, and land back there. An invite still returns to `/join/<code>`. `/codes` works with an old `DISCVAULT:` code.
-- #62:
-  - a real folder download in Chrome or Edge;
-  - a folder that already exists becomes "Name (2)", and existing files are never touched;
-  - Cancel in the middle of a file;
-  - the one-by-one fallback in Firefox.
-- #67:
-  - `/settings` shows the `connect_error` notice: cancel the "Pick the channel" Discord screen to trigger it;
-  - rename a drive;
-  - edit and remove a bot server;
-  - theme, row height and reduce motion stay after a reload;
-  - signed out, `/settings` shows the sign-in.
-- #77: a large download still works in desktop 0.1.4 (`claude-workspace/e2e` driver pattern) and in the browser.
-- #80: edit a second bot server.
-
-### 2. Engine: whole folders, #58 → #60 → #63 (stacked)
-CI is green and the live driver passed against production on 16 Dec (`claude-workspace/redesign/live/e2e-folders-run1.log`: 9 files, re-upload skipped all, SHA-256 9/9, cleanup ok). **None of the review fixes have started.** These must be fixed before merge, each with a test that fails without it:
-1. `pick_local` (`folders.rs:838-860`) can send two drive files to the same local path, and one is lost. Track names handed out per batch with NTFS case folding, and avoid an existing `<name>.part`.
-2. Cancel after Stop, or of a batch with failed files, does nothing, and pieces stay in Discord forever. Also, `end_sign_in` wipes `folder-transfers/` without queueing their deletes.
-3. Two batches resuming the same saved job: the file-id clash leads to `drop_job`, which deletes pieces a saved file uses. Refuse overlapping batches, and claim saved jobs exclusively.
-4. `remove_empty_folder` (`folders.rs:359-377`) can purge files that arrive after its check. Read the trash response's moved count, and don't purge if it isn't zero.
-5. The download skip compares size only. The spec wants SHA-256: when there's no whole-file hash, don't skip; keep both.
-6. Nits:
-   - `pick_local` past 999 must never return an existing name;
-   - don't reuse a user's `.part` (use `.dvpart`);
-   - at sign-out, a cancelled file's deletes go to the right account's queue;
-   - a signed-out download stops the batch once;
-   - the path limit includes the target folder;
-   - `e2e_folders.rs:216` refuses an empty `DISCVAULT_PROFILE` or `DISCVAULT_DATA_DIR`.
-
-Then rebase onto main, re-run the live driver (artifact `e2e-folders-driver`; how to run it is in the PR #63 body), merge bottom-up, and retarget each base to main as the one below lands.
-
-### 3. Engine: multiple accounts, #57 → #61 → #65 (stacked)
-CI is green. **The review fixes have barely started:** the helper's local commits were saved to `wip/t4-accounts-store-fixes` (`b3600d6`), which is #57 rebased onto `87ff9cb` plus a profile-data-dir change. Check that branch before starting. Must fix, each with a test:
-1. A failed read or parse of `accounts.json` (Defender lock, corrupt file) leads to re-adopting 0.1.x, saving over the file, and `sweep` deleting every account folder. Fix: tell "missing" apart from "unreadable", never save or sweep after an error, write atomically, keep a `.bak`, and sweep only proven orphans.
-2. An expired 0.1.x sign-in leaves a ghost `0.1.x` account that stays active. Signing in again must replace it, `settle_active` must move off a signed-out account, and "already signed in here" must not fire for it. **This affects the 3 real users. Test exactly this path.**
-3. Pause, Cancel and Retry can reach the wrong account when both accounts have the row `down:<fileId>`. Fix: account-prefixed row ids, or route by the row's owner.
-4. A profile without its own data folder shares the real account's files (`accounts.rs:260-263`). An empty `DISCVAULT_DATA_DIR=` counts as unset.
-5. Nits:
-   - `e2e.rs:143` refuses empty env values;
-   - in `learn`, delete the duplicate's credential before saving the list;
-   - `open_as` waits for the drives list;
-   - `MemoryCredentials` must not print tokens through `Debug`.
-
-The live check is the two-account driver `e2e --accounts`. It needs both rein1013 and saiyaan1013 signed in to Discord in the browser, so arrange it with the owner.
-
-### 4. Desktop 0.2: #66 (T2 cut-over) and #68 (tray and transfers, stacked on #66)
-- **CI:** 2 jobs fail on each. Read them with `gh run view --log-failed`.
-- **#66 includes the idle-CPU fixes:**
-  - Tauri `hide()` now calls `SetIsVisible(false)`;
-  - no spinner on background refresh;
-  - identical events are deduplicated;
-  - an `events.log` at `%APPDATA%\DiscVault\profiles\next\events.log`;
-  - the e2e-ui "owner's state" check;
-  - an "after-upload" measure state.
-- **The owner measured** 11.7–12.3 % CPU and 130–138 MiB with the old preview, against a budget of ≤ 0.5 % with the window open.
-- **Next:**
-  1. Get #66 green.
-  2. Put the new preview exe in `claude-workspace/preview/`.
-  3. Ask the owner to run `powershell -ExecutionPolicy Bypass -File D:/Projects/DiscValut/claude-workspace/preview/measure-idle.ps1` (forward slashes; backslashes break in their `!` shell) and paste the output plus the tail of `events.log`.
-- **Rebase onto main.** The desktop UI now gets the UX and Pieces changes through `packages/screens`, and needs the new optional `DriveBackend` methods from #59, #62, #64 and #67 wired into `TauriBackend`. `fromPaths` is required when `onNativeDrop` is present.
-- **Release 0.2 only after** steps 2 and 3 have merged and the owner's measurement passes. The egui exe is 14.85 MB against its 15 MB budget, so don't add to `crates/app`.
-
-### 5. Later
+### 3. Later
 - V1/V2 release notes.
 - Render free hours: 354 of 750 used on 16 Dec, shared with ReelSharing-backend. Check around 24 Dec.
-- Audit partials left on purpose (the reasons are in PR #70):
-  - Recent including uploads (needs a server change);
+- Audit partials left on purpose (reasons in PR #70):
+  - Recent including uploads;
   - rubber-band selection;
   - the top bar as a real text field;
   - every drive as a root in the rail;
   - Revoke undo.
-- Speed kit and Telegram (shared-vaults ideas) are still open.
+- Speed kit and Telegram (shared-vaults ideas).
+- The middle-cut file name keeps the ellipsis's own gap, up to one letter wide. Cosmetic.
 
 ## Housekeeping
-- **Worktrees** in `.claude/worktrees/`, one per helper. Remove each once its PRs merge (`git worktree remove`, then delete the branch):
-
-  | Worktree | Branch |
-  |---|---|
-  | `agent-a0cdb6ff…` | #68 |
-  | `agent-a1526d2e…` | old #56 |
-  | `agent-a4046a9f…` | #80 |
-  | `agent-a4d41919…` | #63 |
-  | `agent-a72fbf0c…` | #77 |
-  | `agent-a818b10f…` | old #62 |
-  | `agent-adff5c61…` | #57 |
-
-  Branches marked "old" are pre-rebase local copies, and the remote is newer, so don't push from them.
-- **Helper agents from this session can't be resumed** in a new session. Start a fresh helper per step, and give it this file plus the PR numbers.
-- **Browser:** chrome-devtools is signed into Discord as saiyaan1013. Leave pages on `about:blank`, and open pages in the background (never take focus).
-- **Local e2e runs** use `claude-workspace/e2e*/browser.cmd`, which writes sign-in URLs to `urls.txt`. Open the URL in chrome-devtools; Discord's authorize dialog needs scrolling before Authorize is enabled. Always set `DISCVAULT_PROFILE=e2e` and `DISCVAULT_DATA_DIR` (never empty). Delete `data/`, `work/` and `urls.txt` afterwards.
+- **Worktrees left in `.claude/worktrees/`:**
+  - `agent-aa8e498…`: the desktop helper, detached at #66's head.
+  - `agent-a0cdb6ff…`: an old copy of #68.
+  - Remove both once #66 and #68 merge.
+- **Helper agents can't be resumed** in a new session. Start a fresh one for step 1, and give it this file plus the PR numbers.
+- **Browser:** chrome-devtools (profile `G:\CDriveOffload\chrome-devtools-profile`) is signed in to Discord and DiscVault as saiyaan1013. Leave pages on `about:blank`.
+- **Live drivers:** `claude-workspace/e2e-accounts` and `claude-workspace/e2e-folders` hold a `browser.cmd` that writes sign-in URLs to `urls.txt`. Always set `DISCVAULT_PROFILE=e2e` and `DISCVAULT_DATA_DIR` (never empty). Delete `data/`, `work/` and `urls.txt` afterwards.
+- **Website live checks without native dialogs:** point `window.showDirectoryPicker` at `navigator.storage.getDirectory()` (OPFS, stored on G:). Script: `claude-workspace/redesign/live/opfs-hash.js`.
