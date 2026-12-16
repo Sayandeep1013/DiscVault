@@ -120,7 +120,7 @@ describe("accounts (T4)", () => {
     const grid = await findList("Files in The Series");
     await user.click(within(grid).getByText("Book 1"));
     const bar = await screen.findByRole("toolbar", { name: "Selection" });
-    expect(within(bar).getByRole("button", { name: /Delete/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(bar).getByRole("button", { name: /Move to Trash/ })).toHaveAttribute("aria-disabled", "true");
     await user.click(within(banner).getByRole("button", { name: "Back to Sayan" }));
     await waitFor(() => expect(screen.queryByText(/You're seeing/)).not.toBeInTheDocument());
     expect((await backend.me())?.name).toBe("Sayan");
