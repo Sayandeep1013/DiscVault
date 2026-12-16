@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -320,8 +320,8 @@ struct TestHost {
     told: Mutex<Vec<String>>,
     /// `access` says to sign in.
     signed_out: AtomicBool,
-    /// This many summaries panic instead of going out.
-    panics: AtomicUsize,
+    /// The next summary panics instead of going out.
+    panic_next: AtomicBool,
 }
 
 impl TestHost {
@@ -333,7 +333,7 @@ impl TestHost {
             listed: Mutex::new(Vec::new()),
             told: Mutex::new(Vec::new()),
             signed_out: AtomicBool::new(false),
-            panics: AtomicUsize::new(0),
+            panic_next: AtomicBool::new(false),
         }
     }
 }
@@ -346,12 +346,7 @@ impl Host for TestHost {
         Ok(self.access.clone())
     }
     fn emit(&self, event: FolderEvent) {
-        if matches!(event, FolderEvent::Summary(_))
-            && self
-                .panics
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-        {
+        if matches!(event, FolderEvent::Summary(_)) && self.panic_next.swap(false, Ordering::SeqCst) {
             panic!("a summary that never goes out");
         }
         self.events.lock().unwrap().push(event);
@@ -889,7 +884,7 @@ async fn a_batch_whose_task_died_still_ends() {
     write(&top.join("a.bin"), &bytes(2_500, 1));
 
     // its end panics on the way out
-    b.host.panics.store(1, Ordering::SeqCst);
+    b.host.panic_next.store(true, Ordering::SeqCst);
     let id = b.upload(&top);
     let s = b.summary(&id).await;
     assert_eq!(s.state, BatchState::Done, "{s:?}");
