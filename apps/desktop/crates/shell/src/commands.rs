@@ -159,6 +159,17 @@ pub fn restart_to_update(shell: State<'_, Arc<Shell>>) {
     shell.commands.send(Cmd::RestartToUpdate);
 }
 
+/// Explorer drops as a tree (`Pickers.fromPaths` in the screens): every
+/// file with its size and its path relative to the drop, and every folder,
+/// empty ones too. Read off the main thread: a big folder takes a while.
+#[tauri::command]
+pub async fn walk_paths(paths: Vec<PathBuf>) -> Result<crate::walk::DroppedTree, CmdError> {
+    check_paths(&paths)?;
+    tauri::async_runtime::spawn_blocking(move || crate::walk::walk(&paths))
+        .await
+        .map_err(|e| CmdError::new("walk", e.to_string()))?
+}
+
 /// Only full paths come from Explorer and the pickers; anything else is a bug
 /// in the page, never a file to read.
 fn check_paths(paths: &[PathBuf]) -> Result<(), CmdError> {
