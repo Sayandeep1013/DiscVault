@@ -15,30 +15,9 @@ use std::sync::Arc;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme,
 };
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum Skin {
-    Blueprint,
-    Discord,
-    Midnight,
-    #[default]
-    Graphite,
-}
-
-impl Skin {
-    /// In the order Settings shows them.
-    pub const ALL: [Skin; 4] = [Skin::Graphite, Skin::Blueprint, Skin::Midnight, Skin::Discord];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Skin::Blueprint => "Blueprint",
-            Skin::Discord => "Discord",
-            Skin::Midnight => "Midnight",
-            Skin::Graphite => "Graphite",
-        }
-    }
-}
+/// The looks themselves (a saved preference) live in the engine.
+pub use discvault_engine::model::Skin;
 
 /// How a look draws things: outlines in ink, or filled surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,13 +419,6 @@ mod tests {
                 assert!(contrast(p.muted, bg) >= 4.5, "{skin:?} muted on {bg:?}");
             }
             assert!(contrast(p.on_accent, p.accent) >= 4.5, "{skin:?} label on accent");
-        }
-    }
-
-    #[test]
-    fn settings_from_older_versions_keep_their_look() {
-        for (saved, skin) in [("\"Blueprint\"", Skin::Blueprint), ("\"Discord\"", Skin::Discord)] {
-            assert_eq!(serde_json::from_str::<Skin>(saved).unwrap(), skin);
         }
     }
 }

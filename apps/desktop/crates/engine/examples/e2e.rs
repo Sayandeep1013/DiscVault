@@ -17,15 +17,15 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use discvault::{
+use discvault_engine::{
     model::{FileRow, Gate, Step, TransferRow, TransferState},
     platform, store,
     worker::{Cmd, Event, Worker},
 };
-use eframe::egui;
 
 struct Seen {
     gate: Option<Gate>,
@@ -150,7 +150,7 @@ fn run(source: PathBuf, downloads: PathBuf, keep_signed_in: bool) -> Result<(), 
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let worker = Worker::start(egui::Context::default(), store::data_dir(), 2).map_err(|e| {
+    let worker = Worker::start(Arc::new(|| {}), store::data_dir(), 2).map_err(|e| {
         println!("STEP start FAIL {e}");
     })?;
     worker.send(Cmd::Start);

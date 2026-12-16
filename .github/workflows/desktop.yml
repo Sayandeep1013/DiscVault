@@ -79,7 +79,7 @@ jobs:
 
       # The headless live-test driver (plan E1); never shipped
       - name: Build the live-test driver
-        run: cargo build --release --locked -p discvault --example e2e
+        run: cargo build --release --locked -p discvault-engine --example e2e
 
       - uses: actions/upload-artifact@v4
         with:
@@ -89,7 +89,7 @@ jobs:
 
       # The headless limits-test driver (sizes, names, many files, big file); never shipped
       - name: Build the limits-test driver
-        run: cargo build --release --locked -p discvault --example limits
+        run: cargo build --release --locked -p discvault-engine --example limits
 
       - uses: actions/upload-artifact@v4
         with:

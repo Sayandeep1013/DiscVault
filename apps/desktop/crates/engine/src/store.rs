@@ -141,7 +141,7 @@ fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skin::Skin;
+    use crate::model::Skin;
 
     #[test]
     fn settings_survive_a_restart() {

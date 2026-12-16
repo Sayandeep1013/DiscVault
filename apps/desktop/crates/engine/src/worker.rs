@@ -15,7 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui;
 use vault_core::{
     api::{
         direct_webhook, vault_for_guild, ApiClient, ApiError, Invite, LibraryFile, Member, PostedBy, Removal, Role,
@@ -60,6 +59,10 @@ const UPDATE_REQUEST_LIMIT: Duration = Duration::from_secs(10 * 60);
 const UPDATE_CHECK_LIMIT: Duration = Duration::from_secs(45);
 /// A download that moves no further for this long is given up.
 const UPDATE_STALL_LIMIT: Duration = Duration::from_secs(90);
+
+/// Called after each event is sent, so the window shows it (the egui app
+/// asks for a repaint). Tests and the headless drivers pass `Arc::new(|| {})`.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// What the window asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,7 +178,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(ctx: egui::Context, dir: PathBuf, pieces_at_once: u8) -> std::io::Result<Self> {
+    pub fn start(wake: Waker, dir: PathBuf, pieces_at_once: u8) -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("discvault-worker")
@@ -183,7 +186,7 @@ impl Worker {
             .build()?;
         let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel();
         let (out, events) = mpsc::channel();
-        let hands = Arc::new(Hands::new(ctx, out, dir, pieces_at_once));
+        let hands = Arc::new(Hands::new(wake, out, dir, pieces_at_once));
         runtime.spawn(async move {
             while let Some(cmd) = inbox.recv().await {
                 let hands = hands.clone();
@@ -259,7 +262,7 @@ struct State {
 }
 
 struct Hands {
-    ctx: egui::Context,
+    wake: Waker,
     out: Mutex<mpsc::Sender<Event>>,
     dir: PathBuf,
     api: Arc<ApiClient>,
@@ -285,17 +288,17 @@ struct Downloaded {
 }
 
 impl Hands {
-    fn new(ctx: egui::Context, out: mpsc::Sender<Event>, dir: PathBuf, pieces_at_once: u8) -> Self {
+    fn new(wake: Waker, out: mpsc::Sender<Event>, dir: PathBuf, pieces_at_once: u8) -> Self {
         Self {
             keyring: true,
-            ..Self::with(ctx, out, dir, pieces_at_once, ApiClient::new(), None)
+            ..Self::with(wake, out, dir, pieces_at_once, ApiClient::new(), None)
         }
     }
 
     /// `discord_api`: another Discord API base (tests); the saved sign-in
     /// isn't touched.
     fn with(
-        ctx: egui::Context,
+        wake: Waker,
         out: mpsc::Sender<Event>,
         dir: PathBuf,
         pieces_at_once: u8,
@@ -303,7 +306,7 @@ impl Hands {
         discord_api: Option<String>,
     ) -> Self {
         Self {
-            ctx,
+            wake,
             out: Mutex::new(out),
             dir,
             api: Arc::new(api),
@@ -327,7 +330,7 @@ impl Hands {
     fn send(&self, e: Event) {
         let sent = self.out.lock().map(|out| out.send(e).is_ok()).unwrap_or(false);
         if sent {
-            self.ctx.request_repaint();
+            (self.wake)();
         }
     }
 
@@ -2811,7 +2814,7 @@ mod tests {
         let keep = tempfile::tempdir().unwrap();
         let (out, events) = mpsc::channel();
         let hands = Arc::new(Hands::with(
-            egui::Context::default(),
+            Arc::new(|| {}),
             out,
             keep.path().to_owned(),
             2,

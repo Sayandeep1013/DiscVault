@@ -108,7 +108,12 @@ impl Window {
             // first run: motion follows Windows' own setting
             None => model.prefs.reduce_motion = !platform::windows_animates(),
         }
-        let worker = Worker::start(ctx.clone(), dir.clone(), model.prefs.pieces_at_once)?;
+        let repaint = ctx.clone();
+        let worker = Worker::start(
+            Arc::new(move || repaint.request_repaint()),
+            dir.clone(),
+            model.prefs.pieces_at_once,
+        )?;
         worker.send(Cmd::Start);
         let last_update_check = saved.map(|s| s.last_update_check).unwrap_or(0);
         let mut window = Self {
