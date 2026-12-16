@@ -349,6 +349,9 @@ export function useFileCollection(p: FileCollectionProps) {
  * virtualised rows so thousands of files scroll smoothly. One tab stop; the active row is announced
  * with aria-activedescendant.
  */
+/** The page entrance plays once per page load, on the first list that shows rows. */
+let entrancePlayed = false;
+
 export function FileList(props: FileListProps) {
   const {
     label,
@@ -397,6 +400,21 @@ export function FileList(props: FileListProps) {
   }, [loading]);
 
   const n = c.rows.length;
+  // Rows that replace skeletons crossfade in (120 ms, no movement).
+  const sawLoading = useRef(false);
+  if (loading) sawLoading.current = true;
+  // The first rows of the session rise 6 px and fade in (280 ms, 24 ms apart, at most 8 rows). Never again:
+  // moving between folders doesn't animate rows. Set before paint so nothing flashes.
+  const [entering, setEntering] = useState(false);
+  const ready = !loading && n > 0;
+  useLayoutEffect(() => {
+    if (!ready || entrancePlayed) return;
+    entrancePlayed = true;
+    setEntering(true);
+    // Not cleared on unmount: a late set on an unmounted list is a no-op.
+    setTimeout(() => setEntering(false), 700);
+  }, [ready]);
+
   const first = Math.max(0, Math.floor(view.top / rowHeight) - overscan);
   const last = Math.min(n, Math.ceil((view.top + view.height) / rowHeight) + overscan);
   const rowId = (id: string) => `${uid}-r-${id}`;
@@ -490,14 +508,14 @@ export function FileList(props: FileListProps) {
             </span>
           ))}
         </div>
-        <SkeletonRows rows={Math.min(12, Math.ceil(initialHeight / rowHeight))} label={`Loading ${label}`} />
+        <SkeletonRows rows={7} label={`Loading ${label}`} template={template} columns={columns} />
       </div>
     );
   }
 
   const visible = c.rows.slice(first, last);
   return (
-    <div className={cx("dv-filelist", className)} style={style}>
+    <div className={cx("dv-filelist", sawLoading.current && "is-revealed", entering && "is-entering", className)} style={style}>
       <div
         ref={scroller}
         // Empty: no grid (a grid needs rows), only the empty state, in a group with the same name.
