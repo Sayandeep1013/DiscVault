@@ -1,10 +1,11 @@
 "use client";
 import { type DriveItem, folderAt } from "@discvault/drive";
-import { Breadcrumbs, Button, type Crumb, cx, EmptyState, formatCount, formatSize, Icon, IconButton, MenuButton, piecesOf, ProgressBar, SegmentedControl, Skeleton, useToast, plural } from "@discvault/ui";
+import { Breadcrumbs, Button, type Crumb, cx, EmptyState, formatSize, Icon, IconButton, MenuButton, piecesOf, SegmentedControl, Skeleton, useToast, plural } from "@discvault/ui";
 import { type DragEvent, useMemo, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive, useListing } from "../app/context";
 import type { Loc } from "../app/location";
+import type { Route } from "../app/routes";
 import { totals, uploadRow } from "../lib/items";
 import { entriesFromDrop } from "../lib/pick";
 import { ItemsView } from "../parts/ItemsView";
@@ -20,6 +21,25 @@ export function SizeNum({ bytes }: { bytes: number }) {
   );
 }
 
+/** The right end of every command bar: list or grid, and Details. */
+export function ViewControls() {
+  const { view, setView, panel, setPanel } = useDrive();
+  return (
+    <>
+      <SegmentedControl
+        label="View"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "list", label: "List", icon: "list", iconOnly: true },
+          { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
+        ]}
+      />
+      <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
+    </>
+  );
+}
+
 export interface FolderViewProps {
   loc: Loc;
   selected: ReadonlySet<string>;
@@ -31,7 +51,7 @@ export interface FolderViewProps {
 
 export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, onUploadFolder, onNewFolder }: FolderViewProps) {
   const ctx = useDrive();
-  const { nav, transfers, panel, setPanel, view, setView, openDialog, drives } = ctx;
+  const { nav, transfers, openDialog, drives } = ctx;
   const actions = useActions();
   const toast = useToast();
   const listing = useListing(loc.place);
@@ -59,17 +79,23 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
   const below = ups.filter((t) => (folderPath === "" ? true : t.folder.toLowerCase().startsWith(`${folderPath.toLowerCase()}/`) || t.folder.toLowerCase() === folderPath.toLowerCase()));
   const sum = loc.folder?.stats ?? totals(items);
   const pendingPieces = below.reduce((s, t) => s + Math.max(0, (t.pieces || piecesOf(t.size)) - t.piecesDone), 0);
-  const allPieces = sum.pieces + pendingPieces;
-  const band = allPieces ? Math.round((96 * sum.pieces) / allPieces) : 96;
+  const subfolders = items.filter((i) => i.kind === "folder").length;
 
+  // The location is one row: the folders above as links, then this folder's name as the page title.
+  // The drive's name shows once (as the title at its top, as the first crumb below that).
   const crumbs: Crumb[] = drive
     ? [{ id: "", label: drive.name, icon: "drive" }, ...loc.crumbs.map((f) => ({ id: f.id, label: f.name }))]
     : [];
-  const goCrumb = (id: string) => {
-    if (!drive) return;
-    if (!id) return nav.go({ view: "drive", driveId: drive.id, path: [] });
+  const above = crumbs.slice(0, -1);
+  const crumbRoute = (id: string): Route | undefined => {
+    if (!drive) return undefined;
+    if (!id) return { view: "drive", driveId: drive.id, path: [] };
     const f = loc.index?.byId.get(id);
-    if (f) nav.go({ view: "drive", driveId: drive.id, path: f.path.split("/") });
+    return f ? { view: "drive", driveId: drive.id, path: f.path.split("/") } : undefined;
+  };
+  const goCrumb = (id: string) => {
+    const r = crumbRoute(id);
+    if (r) nav.go(r);
   };
   // Alt+D: type a location ("Sayan's vault / The Series / Book 2", or just "The Series/Book 2").
   const submitPath = (text: string) => {
@@ -143,6 +169,9 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
               <Button icon="folderUp" onClick={onUploadFolder}>
                 Upload a folder
               </Button>
+              <Button icon="folderPlus" onClick={onNewFolder}>
+                New folder
+              </Button>
             </>
           ) : undefined
         }
@@ -168,86 +197,77 @@ export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, on
       onDrop={(e) => void onDrop(e)}
     >
       <header className="dv-app__head">
-        {drive ? (
-          <Breadcrumbs size="s" items={crumbs} onNavigate={goCrumb} editable onSubmitPath={submitPath} maxVisible={4} />
-        ) : (
-          <Skeleton width={180} height={10} />
-        )}
-        <div className="dv-app__titlerow">
-          <div className="dv-app__titles">
-            <h1 className="dv-title dv-app__h1">{title}</h1>
-            <div className="dv-app__nums">
-              {failed ? null : (!loc.place || listing.loading) && !loc.folder?.stats ? (
-                <Skeleton width={260} height={12} />
-              ) : (
-                <>
-                  <span>
-                    <b className="dv-num">{formatCount(sum.files)}</b> {sum.files === 1 ? "file" : "files"}
-                  </span>
-                  <SizeNum bytes={sum.bytes} />
-                  <span>
-                    <b className="dv-num">{formatCount(sum.pieces)}</b> pieces on Discord
-                  </span>
-                  {below.length ? (
-                    <span className="dv-app__uploading">
-                      <Icon name="upload" size={14} /> {plural(below.filter((t) => t.status !== "failed").length, "file")} still uploading, {plural(pendingPieces, "piece")} to go
-                    </span>
-                  ) : null}
-                </>
-              )}
-            </div>
-            <ProgressBar
-              label={`Pieces in ${title}`}
-              done={band}
-              total={96}
-              tone={below.length ? "piece" : "accent"}
-              valueText={below.length ? `${formatCount(sum.pieces)} of ${formatCount(allPieces)} pieces on Discord` : `${formatCount(sum.pieces)} pieces on Discord`}
-              className="dv-app__band"
+        <div className="dv-app__loc">
+          {drive ? (
+            <Breadcrumbs
+              size="s"
+              items={above}
+              trail
+              onNavigate={goCrumb}
+              hrefFor={(id) => {
+                const r = crumbRoute(id);
+                return r ? nav.href(r) : undefined;
+              }}
+              editable
+              editPath={crumbs.map((c) => c.label).join(" / ")}
+              onSubmitPath={submitPath}
+              maxVisible={4}
+              className="dv-app__crumbs"
             />
-          </div>
-          <div className="dv-app__actions">
-            {canUpload ? (
-              <MenuButton
-                variant="primary"
-                icon="upload"
-                label="Upload"
-                items={[
-                  { id: "files", label: "Upload files", icon: "upload", keys: "Ctrl+U", onSelect: onUploadFiles },
-                  { id: "folder", label: "Upload a folder", icon: "folderUp", keys: "Ctrl+Shift+U", onSelect: onUploadFolder },
-                  { type: "separator" },
-                  { id: "new", label: "New folder", icon: "folderPlus", keys: "Ctrl+Shift+N", onSelect: onNewFolder },
-                ]}
-              />
-            ) : (
-              <Button variant="primary" icon="upload" disabled disabledReason={noUpload}>
-                Upload
-              </Button>
-            )}
-            {drive && drive.id !== "other" ? (
-              drive.role === "owner" ? (
-                <Button icon="userPlus" onClick={() => openDialog({ kind: "invite", driveId: drive.id })}>
-                  Invite
-                </Button>
-              ) : (
-                <Button icon="users" onClick={() => openDialog({ kind: "members", driveId: drive.id })}>
-                  People
-                </Button>
-              )
-            ) : null}
-            <SegmentedControl
-              label="View"
-              value={view}
-              onChange={setView}
-              options={[
-                { value: "list", label: "List", icon: "list", iconOnly: true },
-                { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
-              ]}
-            />
-            <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
-          </div>
+          ) : (
+            <Skeleton width={120} height={10} />
+          )}
+          <h1 className="dv-title dv-app__h1" title={title}>
+            {title}
+          </h1>
         </div>
+        <p className="dv-app__meta">
+          {failed ? null : (!loc.place || listing.loading) && !loc.folder?.stats ? (
+            <Skeleton width={160} height={10} />
+          ) : (
+            <>
+              {sum.files ? (
+                <span>
+                  {plural(sum.files, "file")} · {formatSize(sum.bytes)}
+                </span>
+              ) : subfolders ? (
+                <span>{plural(subfolders, "folder")}</span>
+              ) : null}
+              {below.length ? (
+                <span className="dv-app__uploading">
+                  <Icon name="upload" size={14} /> {plural(below.filter((t) => t.status !== "failed").length, "file")} still uploading,{" "}
+                  {plural(pendingPieces, "piece")} to go
+                </span>
+              ) : null}
+            </>
+          )}
+        </p>
       </header>
       <ItemsView
+        commands={
+          <>
+            <MenuButton
+              variant="primary"
+              icon="plus"
+              label="New"
+              disabled={!canUpload}
+              disabledReason={canUpload ? undefined : noUpload}
+              items={[
+                { id: "new", label: "New folder", icon: "folderPlus", keys: "Ctrl+Shift+N", onSelect: onNewFolder },
+                { type: "separator" },
+                { id: "files", label: "Upload files", icon: "upload", keys: "Ctrl+U", onSelect: onUploadFiles },
+                { id: "folder", label: "Upload a folder", icon: "folderUp", keys: "Ctrl+Shift+U", onSelect: onUploadFolder },
+              ]}
+            />
+            {drive && drive.id !== "other" ? (
+              <Button icon="share" onClick={() => openDialog({ kind: "members", driveId: drive.id })}>
+                Share
+              </Button>
+            ) : null}
+            <span className="dv-app__grow" />
+            <ViewControls />
+          </>
+        }
         items={items}
         label={`Files in ${title}`}
         mode="drive"

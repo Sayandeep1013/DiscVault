@@ -93,15 +93,15 @@ describe("the drive", () => {
     expect(backend.snapshot().files.find((f) => f.id === "vv_b1s1a6")?.trashedAt ?? null).toBeNull();
   });
 
-  it("Delete for good asks first; Empty Trash empties it", async () => {
+  it("Delete forever asks first; Empty Trash empties it", async () => {
     const user = userEvent.setup();
     const { backend } = renderDrive({ route: { view: "trash" } });
     const trash = await findList(/Trash/);
     await user.click(await within(trash).findByText("Old draft.docx"));
     const bar = screen.getByRole("toolbar", { name: "Selection" });
-    await user.click(within(bar).getByRole("button", { name: /Delete for good/ }));
+    await user.click(within(bar).getByRole("button", { name: /Delete forever/ }));
     const ask = await screen.findByRole("alertdialog");
-    await user.click(within(ask).getByRole("button", { name: /Delete for good/ }));
+    await user.click(within(ask).getByRole("button", { name: /Delete forever/ }));
     await waitFor(() => expect(within(trash).queryByText("Old draft.docx")).not.toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: /Empty Trash/ }));

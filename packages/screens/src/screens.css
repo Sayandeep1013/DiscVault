@@ -289,9 +289,61 @@
 }
 .dv-app__head {
   flex: none;
-  padding: 4px 0 16px;
+  padding: 4px 0 2px;
+}
+/* The location in one row: the folders above as links, then this folder's name as the H1. */
+.dv-app__loc {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 40px;
+}
+.dv-app__loc .dv-crumbs {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: -8px;
+}
+.dv-app__loc .dv-crumbs__ol:empty {
+  display: none;
+}
+.dv-app__loc .dv-app__h1 {
+  flex: 0 1 auto;
+  min-width: 48px;
+  margin: 0;
+  font-size: var(--dv-fs-h3);
+  line-height: 1.2;
+}
+/* One quiet line: "7 files · 3.28 GB". */
+.dv-app__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 16px;
+  min-height: 18px;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--dv-text-2);
+}
+/* The command bar, at a fixed height. A selection swaps its own actions into the same row. */
+.dv-app__bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding: 6px 0;
   border-bottom: 1px solid var(--dv-line);
-  margin-bottom: 6px;
+}
+.dv-app__bar > .dv-selbar {
+  flex: 1;
+  min-width: 0;
+}
+.dv-app__cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
 }
 .dv-app__head .dv-crumbs {
   margin-left: -8px;
@@ -350,7 +402,6 @@
 }
 .dv-app__selbar {
   flex: none;
-  margin: 8px 0;
 }
 .dv-app__list {
   flex: 1;
@@ -1267,6 +1318,12 @@
 /* ------------------------------------------------------------ phones (web) */
 
 @media (max-width: 600px) {
+  .dv-app__meta {
+    display: none;
+  }
+  .dv-app__cmd {
+    gap: 4px;
+  }
   .dv-app__top {
     gap: 4px;
     padding: 0 8px;

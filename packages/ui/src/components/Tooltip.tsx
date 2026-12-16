@@ -48,13 +48,18 @@ export interface TooltipProps {
    */
   describe?: boolean;
   disabled?: boolean;
+  /**
+   * A tap on touch shows it for a few seconds: for a reason that must reach people without hover
+   * (why a button is disabled).
+   */
+  showOnTap?: boolean;
   children: ReactElement;
 }
 
 let lastHidden = 0;
 
 /** A hint on hover and keyboard focus. Escape hides it. The trigger must be focusable. */
-export function Tooltip({ content, keys, placement = "bottom", delay = 450, describe = true, disabled, children }: TooltipProps) {
+export function Tooltip({ content, keys, placement = "bottom", delay = 450, describe = true, disabled, showOnTap, children }: TooltipProps) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -120,10 +125,18 @@ export function Tooltip({ content, keys, placement = "bottom", delay = 450, desc
     },
     onPointerLeave: (e: unknown) => {
       call("onPointerLeave", e);
+      // A finger "leaves" as it lifts: a tooltip shown by the tap stays until its timer ends.
+      if (showOnTap && (e as { pointerType?: string }).pointerType === "touch") return;
       hide();
     },
     onPointerDown: (e: unknown) => {
       call("onPointerDown", e);
+      if (showOnTap && (e as { pointerType?: string }).pointerType === "touch") {
+        show(true);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(hide, 3500);
+        return;
+      }
       hide();
     },
     onFocus: (e: unknown) => {

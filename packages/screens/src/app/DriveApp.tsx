@@ -494,7 +494,7 @@ function Screen({
           title="You can't open this drive"
           actions={
             <Button variant="primary" onClick={() => nav.go({ view: "drive", path: [] })}>
-              Go to your files
+              Go to My files
             </Button>
           }
         >

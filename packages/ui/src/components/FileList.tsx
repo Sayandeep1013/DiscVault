@@ -416,11 +416,12 @@ export function FileList(props: FileListProps) {
     <div className={cx("dv-filelist", className)} style={style}>
       <div
         ref={scroller}
-        role="grid"
+        // Empty: no grid (a grid needs rows), only the empty state, in a group with the same name.
+        role={n ? "grid" : "group"}
         aria-label={label}
-        aria-multiselectable="true"
-        aria-rowcount={n + 1}
-        aria-colcount={columns.length + 1}
+        aria-multiselectable={n ? "true" : undefined}
+        aria-rowcount={n ? n + 1 : undefined}
+        aria-colcount={n ? columns.length + 1 : undefined}
         aria-activedescendant={c.active && activeIndex >= first && activeIndex < last ? rowId(c.active) : undefined}
         tabIndex={0}
         className="dv-filelist__scroller"
@@ -435,7 +436,8 @@ export function FileList(props: FileListProps) {
           c.onKey(e, step, () => (c.active ? document.getElementById(rowId(c.active)) : null))
         }
       >
-        {header}
+        {/* Column headers over nothing are noise: an empty list shows only its empty state. */}
+        {n === 0 ? null : header}
         {n === 0 ? (
           <div className="dv-filelist__empty">{empty}</div>
         ) : (

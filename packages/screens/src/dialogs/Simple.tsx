@@ -32,7 +32,7 @@ export function NewFolderDialog({ at, where, onClose }: { at: FolderRef; where: 
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} onClick={() => void submit()}>
-            Make folder
+            Create
           </Button>
         </>
       }

@@ -138,3 +138,20 @@ describe("phone widths", () => {
     expect(heads).toEqual(expect.arrayContaining(["Name", "Size", "Added"]));
   });
 });
+
+describe("a disabled button's reason on touch", () => {
+  it("shows when tapped, where there's no hover", async () => {
+    const { Button } = await import("../src");
+    render(
+      <Button disabled disabledReason="Download only: you have no channel in this server">
+        Upload
+      </Button>
+    );
+    const btn = screen.getByRole("button", { name: "Upload" });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    fireEvent.pointerDown(btn, { pointerType: "touch" });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Download only: you have no channel in this server");
+    fireEvent.pointerLeave(btn, { pointerType: "touch" });
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+  });
+});

@@ -306,6 +306,7 @@ export function MenuButton({
       setOpen((o) => (o ? false : e.detail === 0 ? "first" : "menu"));
     },
     onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (button.disabled) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setOpen("first");

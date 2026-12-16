@@ -22,6 +22,8 @@ export interface ItemsViewProps {
   onSelectionChange: (s: Set<string>) => void;
   /** Backspace: up one folder. */
   onUp?: () => void;
+  /** The command bar (New, Share, view…). While something is selected, the selection's actions take its place. */
+  commands?: ReactNode;
 }
 
 const NOT_YOURS = "Only the uploader or the drive's owner can change this";
@@ -63,7 +65,7 @@ export function ItemsView(p: ItemsViewProps) {
       return [
         { id: "restore", label: "Restore", icon: "restore", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS },
         { type: "separator" },
-        { id: "forever", label: "Delete for good", icon: "trash", danger: true, keys: "Del", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS },
+        { id: "forever", label: "Delete forever", icon: "trash", danger: true, keys: "Del", disabled: !canEdit, why: canEdit ? undefined : NOT_YOURS },
       ];
     }
     const starred = its.every((i) => i.starred);
@@ -137,7 +139,7 @@ export function ItemsView(p: ItemsViewProps) {
     p.mode === "trash"
       ? [
           { id: "restore", label: "Restore", icon: "restore", onClick: () => run("restore", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
-          { id: "forever", label: "Delete for good", icon: "trash", danger: true, onClick: () => run("forever", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
+          { id: "forever", label: "Delete forever", icon: "trash", danger: true, onClick: () => run("forever", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
         ]
       : [
           {
@@ -148,10 +150,10 @@ export function ItemsView(p: ItemsViewProps) {
             disabled: files.length < sel.length && !ctx.backend.capabilities.folderDownload,
             disabledReason: files.length < sel.length && !ctx.backend.capabilities.folderDownload ? "Folders download in the desktop app" : undefined,
           },
-          { id: "star", label: allStarred ? "Unstar" : "Star", icon: allStarred ? "starFill" : "star", onClick: () => run("star", sel) },
+          { id: "star", label: allStarred ? "Remove from Starred" : "Star", icon: allStarred ? "starFill" : "star", onClick: () => run("star", sel) },
           { id: "move", label: "Move", icon: "move", onClick: () => run("move", sel), disabled: !!cantMove(sel), disabledReason: cantMove(sel) },
           ...(sel.length === 1 ? [{ id: "link", label: "Copy link", icon: "link" as const, onClick: () => run("link", sel) }] : []),
-          { id: "trash", label: "Delete", icon: "trash", danger: true, onClick: () => run("trash", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
+          { id: "trash", label: "Move to Trash", icon: "trash", danger: true, onClick: () => run("trash", sel), disabled: !editable, disabledReason: editable ? undefined : NOT_YOURS },
         ];
 
   const common = {
@@ -198,7 +200,16 @@ export function ItemsView(p: ItemsViewProps) {
 
   return (
     <>
-      <SelectionBar count={sel.length} size={sum.size} onClear={() => p.onSelectionChange(new Set())} actions={barActions} className="dv-app__selbar" />
+      {/* One row of fixed height: the commands, or the selection's actions in their place. Nothing below moves. */}
+      <div className="dv-app__bar">
+        {sel.length ? (
+          <SelectionBar count={sel.length} size={sum.size} onClear={() => p.onSelectionChange(new Set())} actions={barActions} className="dv-app__selbar" />
+        ) : (
+          <div className="dv-app__cmd" role="toolbar" aria-label="Commands">
+            {p.commands}
+          </div>
+        )}
+      </div>
       <div className="dv-app__list">
         {ctx.view === "grid" ? (
           <FileGrid {...common} />
