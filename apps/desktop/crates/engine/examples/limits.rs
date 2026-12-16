@@ -33,12 +33,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use discvault::{
+use discvault_engine::{
     model::{FileRow, Gate, Status, Step, TransferRow, TransferState},
     platform, store,
     worker::{Cmd, Event, Worker},
 };
-use eframe::egui;
 
 const MIB: u64 = 1024 * 1024;
 const PIECE: u64 = vault_core::PIECE_SIZE;
@@ -963,7 +962,7 @@ fn main() -> ExitCode {
         rng,
     };
 
-    let worker = match Worker::start(egui::Context::default(), store::data_dir(), opts.pieces) {
+    let worker = match Worker::start(Arc::new(|| {}), store::data_dir(), opts.pieces) {
         Ok(w) => w,
         Err(e) => {
             println!("STEP start FAIL {e}");

@@ -899,22 +899,32 @@ dependencies = [
 name = "discvault"
 version = "0.1.4"
 dependencies = [
+ "discvault-engine",
  "eframe",
  "egui_kittest",
  "egui_system_font_provider",
  "open",
  "rfd",
+ "tray-icon",
+ "vault-core",
+ "velopack",
+ "wgpu",
+ "winresource",
+]
+
+[[package]]
+name = "discvault-engine"
+version = "0.1.4"
+dependencies = [
+ "open",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
- "tray-icon",
  "vault-core",
  "velopack",
- "wgpu",
  "windows-sys 0.61.2",
- "winresource",
  "wiremock",
 ]
 

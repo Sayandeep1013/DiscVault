@@ -21,6 +21,8 @@ LegalCopyright = "MIT licence"
 
 [dependencies]
 vault-core = { path = "../vault-core" }
+# The worker, what is kept on disk, and the Windows bits: no UI in there
+discvault-engine = { path = "../engine" }
 # Drawn with wgpu on Direct3D 12, not OpenGL: AMD's OpenGL driver made the
 # whole screen flicker on a 144 Hz Radeon laptop (see README, "Known issues").
 eframe = { version = "0.38", default-features = false, features = [
@@ -30,29 +32,16 @@ eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
     "clipboard",
 ] }
-serde.workspace = true
-serde_json.workspace = true
-tokio = { workspace = true, features = ["net"] }
-tracing.workspace = true
 # Vulkan on AMD graphics, Direct3D 12 on the rest (graphics.rs chooses): AMD's
 # Direct3D 12 driver kept a CPU core busy whenever the app was idle, even in
 # the tray (docs/desktop/evidence/2026-12-15-flicker-tray-resume.md).
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 open = "5"
 rfd = "0.18"
-# Installer, Start Menu entry and in-app updates from GitHub Releases
+# Installer and Start Menu entry (main.rs); the update checks are the engine's
 velopack = "1.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Credentials",
-    "Win32_System_Power",
-    "Win32_System_ProcessStatus",
-    "Win32_System_Threading",
-    "Win32_UI_WindowsAndMessaging",
-] }
 # The icon by the clock: the app keeps running there when its window is closed
 tray-icon = { version = "0.28", default-features = false }
 
@@ -60,7 +49,5 @@ tray-icon = { version = "0.28", default-features = false }
 winresource = "0.1"
 
 [dev-dependencies]
-wiremock.workspace = true
-tempfile.workspace = true
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
 egui_system_font_provider = "0.38"

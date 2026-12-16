@@ -97,7 +97,7 @@ Merge only together with the relay deploy, done just before (see "Next steps"). 
   - `DISCVAULT_DATA_DIR` sets the data folder.
   - `DISCVAULT_BROWSER` names the program that opens sign-in links.
   - Together they let a second profile run on one PC (plan E2) and let the live test run without touching the real sign-in.
-- **Headless live-test driver** `crates/app/examples/e2e.rs`. CI builds it as the `e2e-driver` artifact. Steps: sign-in, choose channel if needed, upload, download, compare SHA-256, delete, wait until the pieces are removed, cancel an upload part way and check its cleanup, sign out, check the sign-in was removed. It prints `STEP <name> ok|FAIL <detail>` and stops at the first failure.
+- **Headless live-test driver** `crates/engine/examples/e2e.rs`. CI builds it as the `e2e-driver` artifact. Steps: sign-in, choose channel if needed, upload, download, compare SHA-256, delete, wait until the pieces are removed, cancel an upload part way and check its cleanup, sign out, check the sign-in was removed. It prints `STEP <name> ok|FAIL <detail>` and stops at the first failure.
 - **Fixes from the worker review (`6aea328`).** No deadlocks or FFI mistakes were found. These were fixed:
   1. **Delete queue.** It now marks the file that actually failed and goes on past a refused one. A network error marks every waiting file "Couldn't remove" with Try again. Try again loads the queue if it wasn't loaded.
   2. **Sign-in ended by the server.** This now stops every transfer the way Sign out does. The running list is kept until those tasks stop, so nothing restarts meanwhile. Replies that arrive after a sign-in ended are dropped (an epoch counter), so an old library is never written back.
