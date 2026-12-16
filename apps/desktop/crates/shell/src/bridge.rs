@@ -93,7 +93,11 @@ pub fn spawn(worker: Worker, bridge: Arc<Bridge>, on_change: impl Fn() + Send + 
                     None => continue,
                 },
                 Err(RecvTimeoutError::Timeout) => coalescer.flush(Instant::now()),
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => {
+                    // only if the engine's runtime ended: the app can't work on
+                    tracing::error!("the engine stopped: its events ended");
+                    return;
+                }
             };
             let transfers_changed = out
                 .iter()
@@ -108,5 +112,36 @@ pub fn spawn(worker: Worker, bridge: Arc<Bridge>, on_change: impl Fn() + Send + 
     };
     if let Err(e) = std::thread::Builder::new().name("bridge".into()).spawn(run) {
         tracing::error!("couldn't start the event bridge: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::*;
+
+    /// The bridge thread owns the Worker, and with it the Tokio runtime that
+    /// runs the engine and Tauri's tasks (the page's asset protocol). It once
+    /// captured only `worker.events`, which dropped the runtime as soon as
+    /// `spawn` returned: a blank window and a dead engine.
+    #[test]
+    fn the_engine_runtime_outlives_spawn() {
+        let dir = std::env::temp_dir().join(format!("dv-bridge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let worker = Worker::start(Arc::new(|| {}), dir.clone(), 2).unwrap();
+        let runtime = worker.handle();
+        spawn(worker, Arc::new(Bridge::default()), || {});
+        std::thread::sleep(Duration::from_millis(200));
+
+        let (tx, rx) = mpsc::channel();
+        runtime.spawn(async move {
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the engine's runtime stopped once the bridge took the Worker"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

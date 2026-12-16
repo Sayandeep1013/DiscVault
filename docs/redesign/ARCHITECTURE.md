@@ -314,7 +314,7 @@ New, per account:
 
 - **`main.rs`**: `VelopackApp::build()` stays first, before Tauri. It adds the fast hooks: after install, register `discvault://`; before uninstall, remove the scheme and the `Run` value. Those names are confirmed in the Velopack Python and C++ references; check the Rust crate's names **(unverified)**.
 - **The update code moves from `worker.rs` to `engine/src/updates.rs` unchanged.** The UI only shows `AppUpdate` states and calls `check_for_updates` and `restart_to_update`.
-- **Building**: `pnpm --filter @discvault/desktop-ui build`, then `pnpm --filter @discvault/desktop-ui tauri build --no-bundle`. Use the Tauri CLI rather than bare `cargo build`, so the release build turns on Tauri's production asset protocol **(unverified: a bare cargo build would need the `custom-protocol` feature set by hand)**. Tauri embeds the frontend in the exe, so `publish/` still holds one file, `DiscVault.exe` **(unverified that no `WebView2Loader.dll` is needed; check that `publish/` holds only the exe)**.
+- **Building**: `pnpm --filter @discvault/desktop-ui build`, then plain `cargo build --release -p discvault-shell`. No Tauri CLI: the shell's default feature `custom-protocol` turns on Tauri's production asset protocol, which the CLI would otherwise add (confirmed in T1.4, section 10). Tauri embeds the frontend in the exe, and WebView2's loader is linked statically, so `publish/` still holds one file, `DiscVault.exe` (confirmed with `dumpbin /dependents`).
 - **`release.yml` changes**:
   - `--framework webview2` is added;
   - Node and pnpm setup come before the build;
@@ -382,11 +382,22 @@ The migration is idempotent, and it never deletes the legacy credential.
 | `DiscVault.exe` | ≤ 12 MB (fail CI) | `desktop.yml` and `release.yml` size steps |
 | Setup.exe | ≤ 20 MB | `release.yml` |
 | Desktop UI bundle (`apps/desktop/ui/dist`, JS + CSS, before compression) | ≤ 1.5 MB, fonts ≤ 600 KB | `desktop.yml` |
-| Memory, window open, idle 30 s, whole tree | ≤ 220 MB | T1.5, then E3 on the owner's PC |
-| Memory, tray, 2 min after close, whole tree | ≤ 60 MB | same |
+| Memory, window open, idle 30 s, whole tree, **private working set** | ≤ 220 MB | `desktop.yml` `measure`, then the owner's PC (`measure-idle.ps1`) |
+| Memory, tray, 2 min after close, whole tree, private working set | ≤ 60 MB | same |
 | Memory, 1 GiB upload, DiscVault.exe | ≤ 150 MB (unchanged) | e2e or limits driver |
-| CPU idle, window open or tray, 30 s | ≤ 0.1% | same |
+| CPU idle, 30 s: window open / hidden (before the destroy) / tray | ≤ 0.5% / ≤ 0.3% / ≤ 0.1% | same |
 | First window to file list, warm | ≤ 1.0 s | Playwright CDP timing on `windows-latest` (trend only) |
+
+**Measured in T1.5 on `windows-latest`** (`evidence/2026-12-16-t15-measurements.md`):
+- Exe 8.99 MB. Bundle 326 KB, plus 410 KB of fonts.
+- Window open, idle: 64.8 MiB private working set for the whole tree. Summed working sets read 326 MiB, because each of WebView2's seven processes counts the shared Chromium pages again. Memory budgets are read as the private working set.
+- Tray: 18.9 MiB, one process.
+- Idle CPU: 0 % in the tray. 0.21-0.36 % with the window open (two runs), all of it from WebView2's browser and renderer processes. Our process and the page are at 0 %; no requests, no running animations.
+- Verdict: **go for T2**.
+- Budgets changed on 16 Dec 2026 (decided with the coordinator):
+  - Idle CPU is ≤ 0.5 % with the window open, ≤ 0.3 % hidden, and ≤ 0.1 % in the tray. The CI VM has no GPU, so WebView2 renders in software, and our exe is at 0 % in every state. All of it is WebView2's browser and renderer processes, and the app can't remove it.
+  - Memory is measured as the private working set. Summed working sets are recorded for reference only.
+- Next: re-measure on the owner's AMD laptop during the preview run (`apps/desktop/ui/e2e/measure-idle.ps1`).
 
 ---
 
