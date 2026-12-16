@@ -170,6 +170,14 @@ fn refused_name(name: &str, dir: bool, dir_path: &str) -> Option<String> {
 /// Reads the picked folders and files (blocking: run it off the async
 /// threads). Each picked folder is the top of its own tree, under its name.
 pub fn walk(picked: &[PathBuf]) -> Walk {
+    walk_into(picked, "")
+}
+
+/// As `walk`, for an upload into the drive folder `base` (its full path,
+/// `""`: the drive's top level). The server's folder path limit counts the
+/// whole path in the drive, so `base` counts too.
+pub fn walk_into(picked: &[PathBuf], base: &str) -> Walk {
+    let base = base.trim_matches('/');
     let mut out = Walk::default();
     let mut tops: HashSet<String> = HashSet::new();
     for path in picked {
@@ -202,7 +210,7 @@ pub fn walk(picked: &[PathBuf]) -> Walk {
         let reason = if f.link {
             Some("a link (links are not followed)".to_owned())
         } else {
-            refused_name(name, f.dir, name)
+            refused_name(name, f.dir, &in_drive(base, name))
         };
         if let Some(reason) = reason {
             out.skipped.push(Skipped {
@@ -220,7 +228,7 @@ pub fn walk(picked: &[PathBuf]) -> Walk {
             continue;
         }
         if f.dir {
-            walk_dir(path, name, &mut out);
+            walk_dir(path, name, base, &mut out);
         } else {
             out.files.push(LocalFile {
                 path: path.clone(),
@@ -232,8 +240,18 @@ pub fn walk(picked: &[PathBuf]) -> Walk {
     out
 }
 
-/// Adds what `dir` holds. A folder with nothing to send is kept as an empty folder.
-fn walk_dir(dir: &Path, rel: &str, out: &mut Walk) {
+/// `rel` as a full path in the drive, inside `base`.
+fn in_drive(base: &str, rel: &str) -> String {
+    if base.is_empty() {
+        rel.to_owned()
+    } else {
+        format!("{base}/{rel}")
+    }
+}
+
+/// Adds what `dir` holds. A folder with nothing to send is kept as an empty
+/// folder. `base`: the drive folder the upload goes into.
+fn walk_dir(dir: &Path, rel: &str, base: &str, out: &mut Walk) {
     let entries = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) => {
@@ -290,7 +308,7 @@ fn walk_dir(dir: &Path, rel: &str, out: &mut Walk) {
         };
         let reason = rule_out(&name, f)
             .map(str::to_owned)
-            .or_else(|| refused_name(&name, f.dir, &child));
+            .or_else(|| refused_name(&name, f.dir, &in_drive(base, &child)));
         if let Some(reason) = reason {
             out.skipped.push(Skipped { rel: child, reason });
             continue;
@@ -304,7 +322,7 @@ fn walk_dir(dir: &Path, rel: &str, out: &mut Walk) {
             continue;
         }
         if f.dir {
-            walk_dir(&path, &child, out);
+            walk_dir(&path, &child, base, out);
         } else {
             out.files.push(LocalFile {
                 path,
@@ -684,6 +702,36 @@ mod tests {
         let deep = format!("{}/z", "a/".repeat(130));
         assert!(refused_name("z", true, &deep).unwrap().contains("255"));
         assert!(refused_name("a\u{7}b", false, "").unwrap().contains("control"));
+    }
+
+    #[test]
+    fn the_folder_path_limit_counts_the_drive_folder_it_goes_into() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("Top");
+        // "Top/<60>/<60>" is 125 characters: fine at the drive's top level
+        let (a, b) = ("a".repeat(60), "b".repeat(60));
+        write(&top.join(&a).join(&b).join("f.txt"), 1);
+        let w = walk(std::slice::from_ref(&top));
+        assert!(w.skipped.is_empty(), "{:?}", w.skipped);
+        assert_eq!(w.files.len(), 1);
+
+        // inside a drive folder whose path is 200 characters, "<base>/Top/<60>" is
+        // 265: the server would refuse it, so it is left out here, with why
+        let base = format!(
+            "{}/{}/{}/{}",
+            "c".repeat(50),
+            "d".repeat(50),
+            "e".repeat(50),
+            "f".repeat(47)
+        );
+        assert_eq!(base.chars().count(), 200);
+        let w = walk_into(std::slice::from_ref(&top), &base);
+        assert!(w.files.is_empty(), "{:?}", w.files);
+        assert_eq!(w.skipped.len(), 1, "{:?}", w.skipped);
+        assert_eq!(w.skipped[0].rel, format!("Top/{a}"));
+        assert!(w.skipped[0].reason.contains("255"), "{}", w.skipped[0].reason);
+        // "Top" itself (204) still fits: it stays, as an empty folder
+        assert_eq!(w.empty_folders, ["Top"]);
     }
 
     #[test]
