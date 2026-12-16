@@ -1915,16 +1915,23 @@ a.dv-crumb:active {
 .dv-row.is-selected .dv-row__nm {
   font-weight: 500;
 }
-/* A name that doesn't fit keeps its end ("…S01E05.mkv"): the cut leaves room for the tail. */
-.dv-row__nm.is-clipped {
+/* A name that doesn't fit keeps its end ("…S01E05.mkv"): the start shrinks behind the ellipsis and
+   the ending follows straight after it, at its own width. Spaces are kept where the name splits. */
+.dv-nm {
   position: relative;
-  padding-right: calc(var(--dv-tail, 10) * 0.6em + 0.2em);
+  display: flex;
+  min-width: 0;
 }
-.dv-row__nm.is-clipped::after {
-  content: attr(data-tail);
-  position: absolute;
-  top: 0;
-  right: 0;
+.dv-nm__head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.dv-nm__tail {
+  flex: none;
+  white-space: pre;
 }
 .dv-row__who {
   display: flex;

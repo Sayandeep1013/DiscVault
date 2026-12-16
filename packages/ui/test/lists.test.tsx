@@ -29,10 +29,13 @@ describe("the name gets the room", () => {
     expect(nameTail("A very long document name without numbers.pdf")).toBe("umbers.pdf");
     expect(nameTail("Act 1.mp4")).toBeNull();
     render(<FileList label="Files" items={[{ id: "x", name: "The Grand Tour – Season Finale Special S01E05.mkv", kind: "video", size: MB }]} />);
-    // The whole name stays in the text (screen readers, copy, find) and the tooltip.
-    const nm = screen.getByText("The Grand Tour – Season Finale Special S01E05.mkv");
+    // The whole name is read once (screen readers, copy, find) and is the tooltip; the drawn start
+    // and ending sit side by side, the ending straight after the cut.
+    const nm = screen.getByText("The Grand Tour – Season Finale Special S01E05.mkv").closest(".dv-row__nm") as HTMLElement;
     expect(nm).toHaveAttribute("title", "The Grand Tour – Season Finale Special S01E05.mkv");
-    expect(nm).toHaveAttribute("data-tail", "S01E05.mkv");
+    expect(nm.querySelector(".dv-nm__head")).toHaveTextContent("The Grand Tour – Season Finale Special");
+    expect(nm.querySelector(".dv-nm__head")).toHaveAttribute("aria-hidden", "true");
+    expect(nm.querySelector(".dv-nm__tail")?.textContent).toBe("S01E05.mkv");
   });
 
   it("says “1 piece”, not “1 pieces”", () => {

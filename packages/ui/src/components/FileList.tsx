@@ -605,35 +605,29 @@ export function nameTail(name: string): string | null {
 
 /**
  * A name that, when it doesn't fit, loses its middle instead of its end, so the episode and the
- * extension stay in sight: "The Long Series Name – Sea… S01E05.mkv". The text is whole for screen
- * readers, copy and search; the tail is drawn after the cut, and the full name is the tooltip.
+ * extension stay in sight: "The Long Series Name – Sea…S01E05.mkv". The start shrinks behind an
+ * ellipsis and the ending follows straight after it at its own width, so there's never a gap
+ * between them, in a stretched phone row or a grid tile. Screen readers, copy and find get the
+ * whole name once (the two drawn halves are hidden from them); the full name is also the tooltip.
  */
-function NameText({ name }: { name: string }) {
-  const el = useRef<HTMLSpanElement | null>(null);
+export function NameText({ name, className }: { name: string; className: string }) {
   const tail = nameTail(name);
-  useLayoutEffect(() => {
-    const node = el.current;
-    if (!node || !tail) return;
-    const check = () => {
-      node.classList.remove("is-clipped");
-      if (node.scrollWidth > node.clientWidth + 1) node.classList.add("is-clipped");
-    };
-    check();
-    if (typeof ResizeObserver === "undefined") return;
-    // The border box: the padding the cut adds doesn't change it, so this can't loop.
-    const ro = new ResizeObserver(check);
-    ro.observe(node, { box: "border-box" });
-    return () => ro.disconnect();
-  }, [tail]);
+  if (!tail) {
+    return (
+      <span className={className} title={name}>
+        {name}
+      </span>
+    );
+  }
   return (
-    <span
-      ref={el}
-      className="dv-row__nm"
-      title={name}
-      data-tail={tail ?? undefined}
-      style={tail ? ({ "--dv-tail": tail.length } as CSSProperties) : undefined}
-    >
-      {name}
+    <span className={cx(className, "dv-nm")} title={name}>
+      <span className="dv-visually-hidden">{name}</span>
+      <span className="dv-nm__head" aria-hidden="true">
+        {name.slice(0, name.length - tail.length)}
+      </span>
+      <span className="dv-nm__tail" aria-hidden="true">
+        {tail}
+      </span>
     </span>
   );
 }
@@ -665,11 +659,11 @@ function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, 
           </span>
           {stacked ? (
             <span className="dv-row__two">
-              <NameText name={item.name} />
+              <NameText name={item.name} className="dv-row__nm" />
               <span className="dv-row__sub">{subLine(item, now)}</span>
             </span>
           ) : (
-            <NameText name={item.name} />
+            <NameText name={item.name} className="dv-row__nm" />
           )}
           {item.starred ? (
             <span className="dv-row__star" role="img" aria-label="Starred">
