@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DiscVault Next",
-  "mainBinaryName": "DiscVaultNext",
+  "productName": "DiscVault",
   "identifier": "app.discvault.desktop",
   "build": {
     "frontendDist": "../../ui/dist",

@@ -1,17 +1,24 @@
 [package]
 name = "discvault-shell"
-description = "DiscVault's Tauri 2 desktop app (preview): the window, one event channel and thin commands over the engine"
+description = "DiscVault's desktop app (Tauri 2): the window, one event channel and thin commands over the engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
-# A second exe next to the released DiscVault.exe (crates/app) until the egui
-# app goes at T2.5; two bins called DiscVault would overwrite each other in
-# target/release (ARCHITECTURE §2.4).
+[lib]
+name = "discvault_shell"
+path = "src/lib.rs"
+
+# The released app from 0.2 on (release.yml packs it with Velopack).
+[[bin]]
+name = "DiscVault"
+path = "src/main.rs"
+
+# CI's preview: the same app as profile `next` (src/profile.rs).
 [[bin]]
 name = "DiscVaultNext"
-path = "src/main.rs"
+path = "src/next.rs"
 
 [features]
 default = ["custom-protocol"]

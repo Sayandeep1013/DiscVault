@@ -12,6 +12,7 @@ use discvault_engine::{
     wire::{CmdError, DriveEvent, Listing},
     worker::Cmd,
 };
+use serde::Serialize;
 use tauri::{ipc::Channel, State, Webview};
 
 use crate::Shell;
@@ -84,6 +85,46 @@ pub fn cancel(shell: State<'_, Arc<Shell>>, id: String) -> Result<(), CmdError> 
     }
     shell.commands.send(Cmd::Cancel(id));
     Ok(())
+}
+
+/// Which exe this is: the page shows "Preview" and the preview's texts only
+/// in `DiscVaultNext.exe`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct About {
+    version: &'static str,
+    edition: &'static str,
+}
+
+#[tauri::command]
+pub fn about() -> About {
+    About {
+        version: env!("CARGO_PKG_VERSION"),
+        edition: match crate::edition() {
+            crate::Edition::Release => "release",
+            crate::Edition::Preview => "preview",
+        },
+    }
+}
+
+/// Opens the browser to choose the vault channel (the `chooseChannel` gate).
+#[tauri::command]
+pub fn pick_channel(shell: State<'_, Arc<Shell>>) {
+    shell.commands.send(Cmd::PickChannel { from_settings: false });
+}
+
+/// Looks for a newer DiscVault now (Settings, Check for updates). Progress
+/// comes as `update` events; an installed copy downloads it in the background.
+#[tauri::command]
+pub fn check_for_updates(shell: State<'_, Arc<Shell>>) {
+    shell.commands.send(Cmd::CheckForUpdates { asked: true });
+}
+
+/// Installs the downloaded update: the app quits and starts again
+/// (`update` `restarting`, then `lib.rs` exits).
+#[tauri::command]
+pub fn restart_to_update(shell: State<'_, Arc<Shell>>) {
+    shell.commands.send(Cmd::RestartToUpdate);
 }
 
 /// Only full paths come from Explorer and the pickers; anything else is a bug
