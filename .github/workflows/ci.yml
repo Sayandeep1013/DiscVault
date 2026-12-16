@@ -67,3 +67,66 @@ jobs:
         run: pnpm --filter @discvault/web build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+
+  # The design system (packages/ui): typecheck, tests, library build, the gallery as one HTML file,
+  # headless screenshots of it, and the brand files. Artifacts: ui-gallery, ui-gallery-screens, ui-brand.
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies (packages/ui only)
+        run: pnpm install --no-frozen-lockfile --filter @discvault/ui
+
+      - name: Typecheck
+        run: pnpm --filter @discvault/ui typecheck
+
+      - name: Test (Vitest, Testing Library, axe)
+        run: pnpm --filter @discvault/ui test
+
+      - name: Build the library
+        run: pnpm --filter @discvault/ui build
+
+      - name: Build the gallery
+        run: pnpm --filter @discvault/ui build:gallery
+
+      - name: Upload the gallery
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-gallery
+          path: packages/ui/dist-gallery/index.html
+          if-no-files-found: error
+
+      - name: Install Chromium for screenshots
+        run: pnpm --filter @discvault/ui exec playwright install --with-deps chromium
+
+      - name: Screenshot the gallery (light and dark)
+        run: pnpm --filter @discvault/ui shots
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-gallery-screens
+          path: packages/ui/gallery-shots/
+          if-no-files-found: warn
+
+      - name: Generate the brand files (SVG, PNG, ICO)
+        run: pnpm --filter @discvault/ui brand --out=${{ runner.temp }}/brand
+
+      - name: Upload the brand files
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-brand
+          path: ${{ runner.temp }}/brand/
+
+      - name: Brand SVGs in the repo match the geometry
+        run: pnpm --filter @discvault/ui brand:check

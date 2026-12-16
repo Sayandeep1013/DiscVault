@@ -1,0 +1,71 @@
+{
+  "name": "@discvault/ui",
+  "version": "0.0.1",
+  "private": true,
+  "description": "DiscVault design system: tokens, icons, brand and client-only React components (Pieces direction)",
+  "type": "module",
+  "sideEffects": ["**/*.css"],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./styles.css": "./src/styles.css",
+    "./tokens.css": "./src/tokens/tokens.css",
+    "./tokens": {
+      "types": "./src/tokens/tokens.ts",
+      "default": "./src/tokens/tokens.ts"
+    },
+    "./tailwind-preset": "./src/tokens/tailwind-preset.cjs",
+    "./brand/*": "./assets/brand/*",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./styles.css": "./dist/styles.css",
+      "./tokens.css": "./dist/tokens/tokens.css",
+      "./tailwind-preset": "./src/tokens/tailwind-preset.cjs",
+      "./brand/*": "./assets/brand/*"
+    }
+  },
+  "files": ["src", "dist", "assets"],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-css.mjs",
+    "gallery": "vite --config gallery/vite.config.ts",
+    "build:gallery": "vite build --config gallery/vite.config.ts",
+    "shots": "node scripts/shoot-gallery.mjs",
+    "brand": "tsx scripts/brand.ts",
+    "brand:check": "tsx scripts/brand.ts --check"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "axe-core": "^4.10.3",
+    "jsdom": "^26.1.0",
+    "playwright": "^1.52.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.2.0",
+    "vitest": "^3.2.4"
+  }
+}

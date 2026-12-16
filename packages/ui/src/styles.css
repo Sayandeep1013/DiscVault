@@ -1,0 +1,10 @@
+/*
+ * @discvault/ui stylesheet. Import once:  import "@discvault/ui/styles.css";
+ *
+ * Plain CSS with one-class selectors prefixed dv-, so it beats element resets (Tailwind's preflight,
+ * normalize.css) and stays easy to override: a later rule with the same class, or a utility with !.
+ * No cascade layers on purpose: unlayered resets would otherwise beat every component style.
+ */
+@import "./tokens/tokens.css";
+@import "./base.css";
+@import "./components/components.css";
