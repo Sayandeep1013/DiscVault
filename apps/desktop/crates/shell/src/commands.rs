@@ -189,8 +189,22 @@ pub fn sign_out_account(shell: State<'_, Arc<Shell>>, account: String) -> Result
     account_ask(&shell, &account, |account| AccountAsk::SignOutAccount { account })
 }
 
+/// Asks about an account on this PC (by id or name); one that isn't is
+/// refused here, so the page hears it at once (the same problem twice in a
+/// row would change nothing on the status line, and not be sent again).
 pub fn account_ask(shell: &Shell, account: &str, ask: impl FnOnce(String) -> AccountAsk) -> Result<(), CmdError> {
     check_account(account)?;
+    let here = shell
+        .engine
+        .accounts()
+        .iter()
+        .any(|r| r.tag.id == account || r.tag.name == account);
+    if !here {
+        return Err(CmdError::new(
+            "not-here",
+            format!("{account} isn't signed in on this PC. Add that account first."),
+        ));
+    }
     shell.engine.ask(ask(account.to_owned()));
     Ok(())
 }
@@ -521,10 +535,14 @@ mod tests {
         let t = shell();
         let bad = account_ask(&t.shell, "a b", |account| AccountAsk::SwitchAccount { account });
         assert_eq!(bad.unwrap_err().code, "bad-account");
-        account_ask(&t.shell, "333", |account| AccountAsk::SwitchAccount { account }).unwrap();
-        assert!(t.problem().starts_with("333 isn't signed in"));
-        account_ask(&t.shell, "333", |account| AccountAsk::SignOutAccount { account }).unwrap();
-        assert!(t.problem().starts_with("333 isn't signed in"));
+        // refused at once, every time
+        for _ in 0..2 {
+            let err = account_ask(&t.shell, "333", |account| AccountAsk::SwitchAccount { account }).unwrap_err();
+            assert_eq!(err.code, "not-here");
+            assert!(err.message.starts_with("333 isn't signed in"));
+            let err = account_ask(&t.shell, "333", |account| AccountAsk::SignOutAccount { account }).unwrap_err();
+            assert_eq!(err.code, "not-here");
+        }
     }
 
     #[test]
