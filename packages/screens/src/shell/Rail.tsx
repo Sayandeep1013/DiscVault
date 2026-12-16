@@ -10,8 +10,10 @@ import {
   type IconName,
   initials,
   MenuPopup,
+  type PieceState,
+  PiecesStrip,
+  piecesOf,
   plural,
-  ProgressBar,
   Skeleton,
   Tree,
   type TreeNode,
@@ -285,9 +287,16 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
   const batch = active[0]?.batchId;
   const inBatch = batch ? transfers.filter((t) => t.batchId === batch) : [];
   const batchDone = inBatch.filter((t) => t.status === "done").length;
-  const bytesAll = ups.reduce((s, t) => s + t.size, 0);
-  const bytesDone = ups.reduce((s, t) => s + t.bytesDone, 0);
   const root = inBatch[0]?.folder.split("/")[0] || inBatch[0]?.name;
+  // The uploads as one reel: sent frames solid, the one in flight breathes, the rest wait. Past 64 pieces
+  // a frame stands for several; the count beside it is exact.
+  const piecesAll = ups.reduce((s, t) => s + (t.pieces || piecesOf(t.size)), 0);
+  const piecesSent = ups.reduce((s, t) => s + Math.min(t.piecesDone, t.pieces || piecesOf(t.size)), 0);
+  const frames = Math.min(64, piecesAll);
+  const sentFrames = piecesAll ? Math.floor((frames * piecesSent) / piecesAll) : 0;
+  const reel: PieceState[] = Array.from({ length: frames }, (_, i) =>
+    i < sentFrames ? "done" : i > sentFrames ? "pending" : active.length ? "active" : failed.length ? "failed" : "done"
+  );
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: closes the narrow-screen drawer after a pick
@@ -347,7 +356,13 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
         <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts={ariaKeys(keys.transfers)}>
           <span className="dv-app__tr-top">
             {active.length ? plural(active.length, "transfer") : failed.length ? "Transfers" : "Transfers done"}
-            {failed.length ? <Badge tone="marigold">{failed.length} need you</Badge> : null}
+            {failed.length ? (
+              <Badge tone="marigold">{failed.length} need you</Badge>
+            ) : piecesAll ? (
+              <span className="dv-app__tr-count">
+                {piecesSent.toLocaleString("en-GB")} of {piecesAll.toLocaleString("en-GB")}
+              </span>
+            ) : null}
           </span>
           <span className="dv-app__tr-name">
             {active.length && root
@@ -356,12 +371,13 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
                 ? `${plural(failed.length, "file")} couldn't go up`
                 : `${plural(transfers.filter((t) => t.status === "done").length, "file")} done`}
           </span>
-          <ProgressBar
-            label="All transfers"
-            value={bytesAll ? bytesDone / bytesAll : 1}
-            size="s"
-            status={failed.length && !active.length ? "failed" : active.length ? "running" : "done"}
-          />
+          {frames ? (
+            active.length || failed.length ? (
+              <PiecesStrip states={reel} max={64} label={`${piecesSent.toLocaleString("en-GB")} of ${plural(piecesAll, "piece")} sent`} />
+            ) : (
+              <PiecesStrip total={frames} max={64} label={`${plural(piecesAll, "piece")} sent`} />
+            )
+          ) : null}
         </button>
       ) : null}
     </aside>

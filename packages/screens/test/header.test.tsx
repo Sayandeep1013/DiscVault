@@ -14,7 +14,7 @@ describe("the page header", () => {
     expect(within(main).getByRole("heading", { level: 1, name: "Sayan's vault" })).toBeInTheDocument();
     expect(within(main).getAllByText("Sayan's vault")).toHaveLength(1);
     expect(within(main).queryByRole("progressbar")).not.toBeInTheDocument();
-    expect(container.querySelector(".dv-app__meta")?.textContent).toMatch(/^\d+ files · [\d.]+ [KMGT]?B/);
+    expect(container.querySelector(".dv-app__meta")?.textContent).toMatch(/^\d+ files, [\d.]+ [KMGT]?B/);
     expect(within(main).queryByText(/pieces on Discord/)).not.toBeInTheDocument();
   });
 

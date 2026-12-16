@@ -4,7 +4,7 @@ import { cx } from "../lib/cx";
 import { type FileItem, kindIcon, piecesFor } from "../lib/files";
 import { formatSize, plural } from "../lib/format";
 import { SkeletonRows } from "./Feedback";
-import { type FileCollectionProps, useFileCollection } from "./FileList";
+import { type FileCollectionProps, NameText, useFileCollection } from "./FileList";
 import { Icon } from "./Icon";
 
 export interface FileGridProps extends FileCollectionProps {
@@ -109,9 +109,7 @@ export function FileGrid(props: FileGridProps) {
           <span className={cx("dv-ti", `dv-ti--${item.kind}`)}>
             <Icon name={kindIcon[item.kind]} size={folder ? 18 : 15} />
           </span>
-          <span className="dv-tile__nm" title={item.name}>
-            {item.name}
-          </span>
+          <NameText name={item.name} className="dv-tile__nm" />
           {item.starred ? (
             <span className="dv-row__star" role="img" aria-label="Starred">
               <Icon name="starFill" size={13} />

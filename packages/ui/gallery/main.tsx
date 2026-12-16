@@ -25,6 +25,7 @@ import {
   type MenuEntry,
   MenuButton,
   MenuList,
+  type PieceState,
   PiecesStrip,
   ProgressBar,
   SearchField,
@@ -442,7 +443,7 @@ function Dialogs() {
 function Toasts() {
   const { show } = useToast();
   return (
-    <Section id="toasts" title="Toasts" note="Ink in light, marigold in dark. They rise in, wait while hovered or focused, and say what happened in plain words.">
+    <Section id="toasts" title="Toasts" note="Raised, one hairline ring, bottom right. They rise 8 px in 220 ms, wait while hovered or focused, and say what happened in plain words.">
       <div className="g-stack g-stack--start">
         <ToastView message="2 items moved to Trash" icon="trash" action={{ label: "Undo", onClick: () => {} }} onDismiss={() => {}} />
         <ToastView message="The Series is uploading: 192 files" icon="upload" tone="ok" action={{ label: "Show", onClick: () => {} }} onDismiss={() => {}} />
@@ -589,22 +590,25 @@ function Files() {
 
 function Pieces() {
   const live = useMemo(
-    () => Array.from({ length: 69 }, (_, i) => (i < 40 ? "done" : i === 52 || i === 53 ? "failed" : "pending") as "done" | "pending" | "failed"),
+    () => Array.from({ length: 69 }, (_, i) => (i < 40 ? "done" : i === 40 ? "active" : "pending") as PieceState),
     []
   );
+  const stuck = useMemo(() => Array.from({ length: 24 }, (_, i) => (i < 17 ? "done" : i === 17 ? "failed" : "pending") as PieceState), []);
   return (
-    <Section id="pieces" title="Pieces and progress" note="Every file is a run of 9 MB pieces. Stored pieces are quiet ticks that light up on hover; moving ones are coloured by state; progress fills piece by piece.">
-      <Row label="File (quiet, lit)">
-        <PiecesStrip total={43} style={{ width: 160 }} />
-        <PiecesStrip total={69} className="is-lit" style={{ width: 160 }} />
-        <PiecesStrip total={420} max={60} />
+    <Section id="pieces" title="The reel" note="Every file is a reel: a clear leader, then one frame per 9 MB piece, counted in tens. Frames are grey at rest and ink in on hover or selection. A long reel fades out; the count beside it says the rest. While uploading, sent frames are solid, the one in flight breathes and waiting frames are open.">
+      <Row label="File (rest, inked, long)">
+        <PiecesStrip total={7} />
+        <PiecesStrip total={23} />
+        <PiecesStrip total={23} className="is-lit" />
+        <PiecesStrip total={420} />
       </Row>
-      <Row label="Folder (one block per file)">
+      <Row label="Folder (one frame per file)">
         <PiecesStrip variant="blocks" total={14} />
-        <PiecesStrip variant="blocks" total={192} max={30} />
+        <PiecesStrip variant="blocks" total={192} />
       </Row>
-      <Row label="Uploading">
+      <Row label="Uploading, failed">
         <PiecesStrip states={live} max={69} />
+        <PiecesStrip states={stuck} />
       </Row>
       <div className="g-split">
         <div className="g-ink">
@@ -634,15 +638,6 @@ function Pieces() {
             <ProgressBar label="Finished upload" value={1} status="done" size="s" />
           </div>
         </div>
-      </div>
-      <div className="g-band">
-        <span className="g-band__nums">
-          <b className="dv-num">162</b> files <b className="dv-num">84.5</b> GB <b className="dv-num">9,614</b> pieces on Discord
-          <span className="g-band__up">
-            <Icon name="upload" size={14} className="dv-bob dv-loop" /> 170 files still uploading
-          </span>
-        </span>
-        <ProgressBar label="The Series band" done={61} total={96} className="g-band__bar" />
       </div>
     </Section>
   );
@@ -737,6 +732,7 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
   const sum = summarize(session1, sel);
   const files = session1.filter((f) => f.kind !== "folder");
   const totalPieces = summarize(files, new Set(files.map((f) => f.id))).pieces;
+  const railReel = useMemo(() => Array.from({ length: 64 }, (_, i) => (i < 38 ? "done" : i === 38 ? "active" : "pending") as PieceState), []);
   return (
     <DvRoot theme={theme} className="g-app">
       <aside className="g-app__rail" data-surface="rail">
@@ -780,10 +776,10 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
         </nav>
         <div className="g-app__tr">
           <span className="g-app__tr-top">
-            4 transfers <Badge tone="marigold">1 needs you</Badge>
+            4 transfers <span className="g-app__tr-count">38 of 64</span>
           </span>
           <span className="g-app__tr-name">The Series, 22 of 192 files</span>
-          <ProgressBar label="All transfers" value={0.11} size="s" />
+          <PiecesStrip states={railReel} max={64} label="38 of 64 pieces sent" className="g-app__reel" />
         </div>
       </aside>
       <main className="g-app__main">
@@ -813,17 +809,8 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
               <div className="g-app__titles">
                 <h1 className="dv-title g-app__h1">Session 1</h1>
                 <div className="g-app__nums">
-                  <span>
-                    <b className="dv-num">8</b> files
-                  </span>
-                  <span>
-                    <b className="dv-num">4.24</b> GB
-                  </span>
-                  <span>
-                    <b className="dv-num">{totalPieces}</b> pieces on Discord
-                  </span>
+                  <b className="dv-num">8</b> files, <b className="dv-num">4.24</b> GB, <b className="dv-num">{totalPieces}</b> pieces on Discord
                 </div>
-                <ProgressBar label="Pieces in this folder" done={96} total={96} tone="accent" className="g-app__band" />
               </div>
               <div className="g-app__actions">
                 <MenuButton
