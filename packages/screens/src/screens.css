@@ -132,6 +132,7 @@
   background: transparent;
   color: #fff;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   transition: background var(--dv-dur-fast) var(--dv-ease);
 }
@@ -329,6 +330,18 @@
   margin: 0;
   font-size: var(--dv-fs-h3);
   line-height: 1.2;
+}
+/* Typing a location: the field takes the row (the title and its button come back after). */
+.dv-app__loc:has(.dv-crumbs.is-editing) .dv-app__h1,
+.dv-app__loc:has(.dv-crumbs.is-editing) .dv-app__editpath {
+  display: none;
+}
+.dv-app__loc .dv-crumbs.is-editing {
+  flex: 1;
+}
+.dv-app__editpath {
+  flex: none;
+  margin-left: 4px;
 }
 /* One quiet line: "7 files · 3.28 GB". */
 .dv-app__meta {
@@ -943,6 +956,21 @@
 }
 .dv-people__pad {
   display: none;
+}
+/* "Remove Rohit? Cancel Remove", in place of the button that asked. */
+.dv-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  max-width: 60%;
+}
+.dv-ask__q {
+  flex-basis: 100%;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--dv-text-2);
 }
 .dv-invite__row {
   display: flex;

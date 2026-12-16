@@ -2,7 +2,7 @@
 import type { Account, ConnectionState, Drive, DriveBackend, DriveItem, Transfer } from "@discvault/drive";
 import { Button, cx, DvRoot, EmptyState, formatSize, type SortState, type Theme, ToastProvider, useHotkey, useToast } from "@discvault/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ConfirmDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
+import { ConfirmDialog, CopyDialog, JoinDialog, KeysDialog, NewFolderDialog, RenameDialog } from "../dialogs/Simple";
 import { MoveDialog } from "../dialogs/MoveDialog";
 import { type Command, SearchPalette } from "../dialogs/SearchPalette";
 import { InviteDialog, MembersDialog } from "../dialogs/Sharing";
@@ -29,6 +29,7 @@ import {
   useSearchListing,
   type ViewMode,
 } from "./context";
+import { isSingleKey, useKeys } from "./keys";
 import { defaultDrive, useLoc } from "./location";
 import { type DriveNav, hrefOf, type Route } from "./routes";
 import { DriveStore, LAST_DRIVE_KEY, type StorageLike, useResource } from "./store";
@@ -58,7 +59,7 @@ export interface DriveAppProps {
 
 const realNow = () => new Date();
 
-const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel", sort: "dv-sort" };
+const STORE_KEYS = { theme: "dv-theme", view: "dv-view", lastDrive: LAST_DRIVE_KEY, panel: "dv-panel", sort: "dv-sort", singleKeys: "dv-single-keys" };
 
 function readSorts(storage: StorageLike | null): Record<string, SortState> {
   try {
@@ -141,6 +142,18 @@ function Shell({
         }
         return next;
       }),
+    [storage]
+  );
+  const [singleKeys, setSingleKeysState] = useState(() => readPref(storage, STORE_KEYS.singleKeys, ["on", "off"], "on") === "on");
+  const setSingleKeys = useCallback(
+    (on: boolean) => {
+      setSingleKeysState(on);
+      try {
+        storage?.setItem(STORE_KEYS.singleKeys, on ? "on" : "off");
+      } catch {
+        /* ignore */
+      }
+    },
     [storage]
   );
   const [panel, setPanel] = useState<Panel>(() => scene?.panel ?? null);
@@ -248,6 +261,8 @@ function Shell({
     setView,
     sorts,
     setSort,
+    singleKeys,
+    setSingleKeys,
     panel,
     setPanel,
     dialog,
@@ -379,13 +394,20 @@ function Screen({
   };
 
   const noDialog = !dialog;
-  useHotkey("Ctrl+K", () => openDialog({ kind: "palette" }));
-  useHotkey("Ctrl+U", () => void uploadFiles(), noDialog);
-  useHotkey("Ctrl+Shift+U", () => void uploadFolder(), noDialog);
-  useHotkey("Ctrl+Shift+N", newFolder, noDialog);
-  useHotkey("Ctrl+I", () => setPanel(panel === "details" ? null : "details"));
-  useHotkey("Ctrl+J", () => setPanel(panel === "transfers" ? null : "transfers"));
-  useHotkey("?", () => openDialog({ kind: "keys" }), noDialog);
+  // The website's keys avoid the browser's own; the desktop keeps Explorer's (app/keys.ts). Keys
+  // without Ctrl or Alt can be turned off in the shortcuts list.
+  const keys = useKeys();
+  const may = (k: string | undefined) => !!k && (ctx.singleKeys || !isSingleKey(k));
+  useHotkey(keys.search, () => openDialog({ kind: "palette" }));
+  useHotkey("/", () => openDialog({ kind: "palette" }), noDialog && ctx.singleKeys);
+  useHotkey(keys.upload, () => void uploadFiles(), noDialog && may(keys.upload));
+  useHotkey(keys.uploadFolder, () => void uploadFolder(), noDialog && may(keys.uploadFolder));
+  useHotkey(keys.newFolder, newFolder, noDialog && may(keys.newFolder));
+  // A single-key Details ("I") belongs to the list, which handles it while it has focus.
+  useHotkey(isSingleKey(keys.details) ? undefined : keys.details, () => setPanel(panel === "details" ? null : "details"));
+  useHotkey(keys.transfers, () => setPanel(panel === "transfers" ? null : "transfers"));
+  useHotkey(keys.help, () => openDialog({ kind: "keys" }), noDialog);
+  useHotkey("?", () => openDialog({ kind: "keys" }), noDialog && ctx.singleKeys);
   useHotkey("Ctrl+,", () => links.settings && window.location.assign(links.settings), noDialog && !!links.settings);
 
   // The phone drawer: closing it gives focus back to the menu button. A window widened past the
@@ -427,12 +449,12 @@ function Screen({
 
   const commands = useMemo((): Command[] => {
     const list: Command[] = [
-      { id: "upload", label: "Upload files", icon: "upload", keys: "Ctrl+U", words: "add send put", run: () => void uploadFiles() },
-      { id: "upload-folder", label: "Upload a folder", icon: "folderUp", keys: "Ctrl+Shift+U", words: "tree directory series", run: () => void uploadFolder() },
-      { id: "new-folder", label: "New folder", icon: "folderPlus", keys: "Ctrl+Shift+N", words: "make create directory", run: newFolder },
+      { id: "upload", label: "Upload files", icon: "upload", keys: keys.upload, words: "add send put", run: () => void uploadFiles() },
+      { id: "upload-folder", label: "Upload a folder", icon: "folderUp", keys: keys.uploadFolder, words: "tree directory series", run: () => void uploadFolder() },
+      { id: "new-folder", label: "New folder", icon: "folderPlus", keys: keys.newFolder, words: "make create directory", run: newFolder },
       { id: "join", label: "Join a drive with a link", icon: "link", words: "invite accept friend shared", run: () => openDialog({ kind: "join" }) },
-      { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: "?", words: "keys hotkeys help", run: () => openDialog({ kind: "keys" }) },
-      { id: "transfers", label: "Show transfers", icon: "transfer", keys: "Ctrl+J", words: "uploads downloads progress queue", run: () => setPanel("transfers") },
+      { id: "keys", label: "Keyboard shortcuts", icon: "keyboard", keys: keys.help, words: "keys hotkeys help", run: () => openDialog({ kind: "keys" }) },
+      { id: "transfers", label: "Show transfers", icon: "transfer", keys: keys.transfers, words: "uploads downloads progress queue", run: () => setPanel("transfers") },
       { id: "go-starred", label: "Starred", icon: "star", words: "favourites favorites", run: () => nav.go({ view: "starred" }) },
       { id: "go-recent", label: "Recent", icon: "clock", words: "opened downloaded history", run: () => nav.go({ view: "recent" }) },
       { id: "go-shared", label: "Shared with me", icon: "users", words: "friends drives", run: () => nav.go({ view: "shared" }) },
@@ -450,10 +472,10 @@ function Screen({
         : []),
       { id: "set-theme-dark", label: "Dark theme", icon: "moon", words: "dark mode appearance night colours", hint: theme === "dark" ? "On" : "Appearance", run: () => setTheme("dark") },
       { id: "set-theme-light", label: "Light theme", icon: "sun", words: "light mode appearance day colours", hint: theme === "light" ? "On" : "Appearance", run: () => setTheme("light") },
-      { id: "set-theme-system", label: "Theme: same as Windows", icon: "monitor", words: "system appearance auto", hint: theme === "system" ? "On" : "Appearance", run: () => setTheme("system") },
+      { id: "set-theme-system", label: "Theme: match the system", icon: "monitor", words: "system windows mac appearance auto", hint: theme === "system" ? "On" : "Appearance", run: () => setTheme("system") },
       { id: "set-view-list", label: "Show as a list", icon: "list", words: "view rows details layout", hint: view === "list" ? "On" : "View", run: () => setView("list") },
       { id: "set-view-grid", label: "Show as a grid", icon: "grid", words: "view tiles thumbnails layout", hint: view === "grid" ? "On" : "View", run: () => setView("grid") },
-      { id: "set-details", label: panel === "details" ? "Hide details" : "Show details", icon: "details", keys: "Ctrl+I", words: "info panel pieces", run: () => setPanel(panel === "details" ? null : "details") },
+      { id: "set-details", label: panel === "details" ? "Hide details" : "Show details", icon: "details", keys: keys.details, words: "info panel pieces", run: () => setPanel(panel === "details" ? null : "details") },
       ...(links.settings ? [{ id: "set-account", label: "Account settings", icon: "settings" as const, keys: "Ctrl+,", words: "settings preferences bot channel vault", run: () => window.location.assign(links.settings as string) }] : []),
       ...(links.help ? [{ id: "help", label: "Help: how DiscVault works", icon: "info" as const, words: "help guide pieces faq how", run: () => window.location.assign(links.help as string) }] : []),
       ...(links.classic ? [{ id: "classic", label: "Open the classic site", icon: "external" as const, words: "old previous", run: () => window.location.assign(links.classic as string) }] : []),
@@ -467,7 +489,7 @@ function Screen({
     ];
     return list;
     // biome-ignore lint/correctness/useExhaustiveDependencies: rebuilt when what it shows changes
-  }, [drives, loc.drive, theme, view, panel, links, nav, backend]);
+  }, [drives, loc.drive, theme, view, panel, links, nav, backend, keys]);
 
   // Signed out, or signed in with nowhere to keep files: the first-run guide.
   const needsWelcome = me === null || (me && !me.hasVault && !me.hasDrives && drives !== undefined && drives.length === 0);
@@ -495,6 +517,8 @@ function Screen({
         return <KeysDialog onClose={closeDialog} />;
       case "confirm":
         return <ConfirmDialog {...dialog} onClose={closeDialog} />;
+      case "copy":
+        return <CopyDialog title={dialog.title} url={dialog.url} onClose={closeDialog} />;
     }
   })();
 
@@ -506,6 +530,31 @@ function Screen({
       </>
     );
   }
+
+  // Only the keys that work here: no upload in Trash or on a download-only drive, no path outside a drive.
+  const inDrive = route.view === "drive";
+  const inTrash = route.view === "trash";
+  const mine = selItems.every((i) => i.canEdit);
+  const hints = (
+    selItems.length
+      ? inTrash
+        ? ["Del delete forever", "Esc clear"]
+        : [
+            selItems.length === 1 && mine ? "F2 rename" : "",
+            mine ? "Del to Trash" : "",
+            "S star",
+            selItems.length === 1 ? `${keys.copyLink} copy link` : "",
+            "Esc clear",
+          ]
+      : [
+          `${keys.search} search`,
+          inDrive && canUpload ? `${keys.upload} upload` : "",
+          inDrive ? `${keys.editPath} type a location` : "",
+          `${keys.help} all keys`,
+        ]
+  )
+    .filter(Boolean)
+    .join(" · ");
 
   let content: ReactNode;
   if (route.view === "shared") content = <SharedView />;
@@ -618,7 +667,7 @@ function Screen({
       <main className="dv-app__main" inert={drawer || undefined}>
         <TopBar onMenu={() => setDrawer(!drawer)} menuOpen={drawer} menuRef={menuBtn} />
         {content}
-        <StatusLine count={items.length} selection={selItems} />
+        <StatusLine count={items.length} selection={selItems} hints={hints} />
       </main>
       {panel === "details" ? (
         <DetailsPanel loc={loc} selection={selItems} drives={drives} onClose={() => setPanel(null)} />
@@ -637,10 +686,10 @@ function Screen({
 const EMPTY: ReadonlySet<string> = new Set();
 
 /** Explorer's quiet status line: what's here, what's selected, the next useful keys. */
-function StatusLine({ count, selection }: { count: number; selection: DriveItem[] }) {
+function StatusLine({ count, selection, hints }: { count: number; selection: DriveItem[]; hints: string }) {
   const size = selection.reduce((s, i) => s + (i.kind === "file" ? i.size : (i.stats?.bytes ?? 0)), 0);
   return (
-    <div className="dv-app__statusline" aria-hidden="true">
+    <div className="dv-app__statusline">
       <span>{count === 1 ? "1 item" : `${count.toLocaleString("en-GB")} items`}</span>
       {selection.length ? (
         <span>
@@ -648,7 +697,7 @@ function StatusLine({ count, selection }: { count: number; selection: DriveItem[
         </span>
       ) : null}
       <span className="dv-app__grow" />
-      {selection.length === 1 ? <span>F2 rename · Del delete · S star · Ctrl+L copy link</span> : selection.length ? <span>Del delete · S star · Esc clear</span> : <span>Ctrl+K search · Ctrl+U upload · Alt+D type a location · ? all keys</span>}
+      {hints ? <span>{hints}</span> : null}
     </div>
   );
 }

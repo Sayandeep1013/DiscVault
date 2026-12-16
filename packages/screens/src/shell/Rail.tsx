@@ -1,6 +1,7 @@
 "use client";
 import { type Drive, type DriveFolder, indexFolders } from "@discvault/drive";
 import {
+  ariaKeys,
   Badge,
   cx,
   DiscMark,
@@ -15,8 +16,9 @@ import {
   Tree,
   type TreeNode,
 } from "@discvault/ui";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useDrive, useFolders } from "../app/context";
+import { useKeys } from "../app/keys";
 import type { Route, ViewName } from "../app/routes";
 
 export function driveSub(d: Drive): string {
@@ -217,6 +219,16 @@ function focusables(el: HTMLElement | null): HTMLElement[] {
   );
 }
 
+/**
+ * A real link (new tab, middle-click, copy address) that stays in the app on a plain click: the
+ * browser handles modified and middle clicks itself.
+ */
+function followLink(e: MouseEvent<HTMLAnchorElement>, go: () => void) {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  go();
+}
+
 const PLACES: Array<[ViewName, IconName, string]> = [
   ["recent", "clock", "Recent"],
   ["starred", "star", "Starred"],
@@ -237,6 +249,7 @@ export interface RailProps {
 
 export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClose }: RailProps) {
   const { nav, drives, transfers, setPanel } = useDrive();
+  const keys = useKeys();
   const aside = useRef<HTMLElement | null>(null);
   // The phone drawer is modal: focus goes in (to where you are), Tab stays inside, Escape closes it.
   useEffect(() => {
@@ -298,15 +311,15 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
       <div className="dv-app__scroll">
         {drive ? (
           <nav className="dv-app__nav" aria-label="This drive">
-            <button
-              type="button"
+            <a
+              href={nav.href({ view: "drive", driveId: drive.id, path: [] })}
               className={cx("dv-nav-item", atTop && "is-current")}
               aria-current={atTop ? "page" : undefined}
-              onClick={() => nav.go({ view: "drive", driveId: drive.id, path: [] })}
+              onClick={(e) => followLink(e, () => nav.go({ view: "drive", driveId: drive.id, path: [] }))}
             >
               <Icon name="home" size={18} />
               <span>All files</span>
-            </button>
+            </a>
           </nav>
         ) : null}
         <div className="dv-app__tree">{drive ? <FolderTree drive={drive} current={folder} /> : null}</div>
@@ -315,23 +328,23 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
           {PLACES.map(([view, icon, label]) => {
             const here = route.view === view;
             return (
-              <button
+              <a
                 key={view}
-                type="button"
+                href={nav.href({ view })}
                 className={cx("dv-nav-item", here && "is-current")}
                 aria-current={here ? "page" : undefined}
-                onClick={() => nav.go({ view })}
+                onClick={(e) => followLink(e, () => nav.go({ view }))}
               >
                 <Icon name={icon} size={18} />
                 <span>{label}</span>
                 {view === "trash" && trashCount ? <span className="dv-nav-item__count">{trashCount}</span> : null}
-              </button>
+              </a>
             );
           })}
         </nav>
       </div>
       {transfers.length ? (
-        <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts="Control+J">
+        <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts={ariaKeys(keys.transfers)}>
           <span className="dv-app__tr-top">
             {active.length ? plural(active.length, "transfer") : failed.length ? "Transfers" : "Transfers done"}
             {failed.length ? <Badge tone="marigold">{failed.length} need you</Badge> : null}

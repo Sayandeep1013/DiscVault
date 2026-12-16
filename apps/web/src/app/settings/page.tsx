@@ -23,7 +23,7 @@ async function errorOf(res: Response): Promise<string> {
 const THEMES = [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
-  { value: "system", label: "Same as Windows" },
+  { value: "system", label: "System" },
 ];
 
 export default function SettingsPage() {
