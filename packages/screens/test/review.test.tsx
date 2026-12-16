@@ -167,12 +167,15 @@ describe("Trash", () => {
     expect((await screen.findAllByText(/Couldn't undo, so it's still in Trash. Service unavailable/)).length).toBeGreaterThan(0);
   });
 
-  it("the drive switcher shows All drives, not a skeleton, where no drive is open", async () => {
+  it("the rail keeps its shape in Trash: the last drive, All files and its folders, nothing current, no skeleton", async () => {
     renderDrive({ route: { view: "trash" } });
     await findList(/Trash/);
     const rail = screen.getByRole("complementary", { name: "Drives and folders" });
-    expect(await within(rail).findByText("All drives")).toBeInTheDocument();
-    expect(within(rail).getByText(/^3 drives, /)).toBeInTheDocument();
+    const allFiles = await within(rail).findByRole("button", { name: "All files" });
+    expect(allFiles).not.toHaveAttribute("aria-current");
+    expect(within(rail).getByRole("button", { name: /^Trash/ })).toHaveAttribute("aria-current", "page");
+    expect(await within(rail).findByRole("tree")).toBeInTheDocument();
+    expect(rail.querySelector(".is-loading")).toBeNull();
   });
 });
 

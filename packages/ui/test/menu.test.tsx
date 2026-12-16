@@ -105,6 +105,22 @@ describe("MenuButton", () => {
   });
 });
 
+describe("MenuButton placement", () => {
+  it("an icon button keeps its element when opened, and the menu opens under it (not at the corner)", async () => {
+    const user = userEvent.setup();
+    render(<MenuButton label="Theme" icon="sun" iconOnly items={items()} />);
+    const trigger = screen.getByRole("button", { name: "Theme" });
+    trigger.getBoundingClientRect = () => ({ left: 700, top: 12, width: 32, height: 32, right: 732, bottom: 44, x: 700, y: 12, toJSON: () => ({}) });
+    await user.click(trigger);
+    // Same element: unwrapping the tooltip used to mount a new <button>, and the menu measured the old one.
+    expect(screen.getByRole("button", { name: "Theme" })).toBe(trigger);
+    const menu = screen.getByRole("menu");
+    const panel = menu.closest("[style]") as HTMLElement;
+    expect(panel.style.top).toBe("50px");
+    expect(panel.style.left).toBe("700px");
+  });
+});
+
 describe("ContextMenu", () => {
   it("opens on right-click and on Shift+F10, and gives focus back", async () => {
     const user = userEvent.setup();
