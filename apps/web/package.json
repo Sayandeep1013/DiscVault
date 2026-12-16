@@ -12,6 +12,9 @@
   "dependencies": {
     "@discvault/core": "workspace:*",
     "@discvault/discord-adapter": "workspace:*",
+    "@discvault/drive": "workspace:*",
+    "@discvault/screens": "workspace:*",
+    "@discvault/ui": "workspace:*",
     "discord-api-types": "^0.37.97",
     "pg": "^8.13.3",
     "mime": "^4.0.6",
@@ -26,9 +29,6 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "autoprefixer": "^10.4.21",
-    "postcss": "^8.5.3",
-    "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   }

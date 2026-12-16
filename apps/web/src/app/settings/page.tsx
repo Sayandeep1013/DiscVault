@@ -1,321 +1,192 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { connectMessage } from "@/lib/messages";
+import { Avatar, Button, Dialog, Icon, SegmentedControl, SkeletonRows, type Theme } from "@discvault/ui";
 import Link from "next/link";
-import { VaultChannelCard, botServersEmptyText, type VaultChannelInfo } from "@/components/VaultChannel";
+import { useCallback, useEffect, useState } from "react";
+import { connectMessage } from "@/lib/messages";
+import { type VaultChannelInfo, VaultChannelInfoView } from "@/site/ChannelSteps";
+import { type BotServer, BotRows, type DriveSummary, DriveRows } from "@/site/settings-parts";
+import { Section, SiteFrame } from "@/site/SiteFrame";
 
-interface ServerEntry {
-  guildId: string;
-  guildName: string;
-  botUsername: string;
-  vaultChannelIds: string[];
-  manifestChannelId: string;
+interface Me {
+  authenticated: boolean;
+  username?: string;
+  avatarUrl?: string | null;
 }
 
-interface ConfigDisplay {
-  configured: boolean;
-  servers: ServerEntry[];
-  /** The channel picked on Discord's screen (webhook vault), if any */
-  vault?: VaultChannelInfo | null;
+async function errorOf(res: Response): Promise<string> {
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return data.error ?? `HTTP ${res.status}`;
 }
+
+const THEMES = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+  { value: "system", label: "Same as Windows" },
+];
 
 export default function SettingsPage() {
-  const router = useRouter();
-  const [config, setConfig] = useState<ConfigDisplay | null>(null);
-  const [inviteCode, setInviteCode] = useState<string | null>(null);
-  const [importCode, setImportCode] = useState("");
-  const [importError, setImportError] = useState("");
-  const [copiedInvite, setCopiedInvite] = useState(false);
-  const [loadingInvite, setLoadingInvite] = useState(false);
-
-  // Editing
-  const [editingGuildId, setEditingGuildId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ vaultChannelIds: "", manifestChannelId: "", guildId: "" });
-  const [editSaving, setEditSaving] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
-  const [editOk, setEditOk] = useState(false);
-
-  // Removing
-  const [removingGuildId, setRemovingGuildId] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-
-  // After "Pick the channel" failed (read once; the page has no Suspense boundary for useSearchParams)
+  const [me, setMe] = useState<Me | null>(null);
+  const [config, setConfig] = useState<{ servers: BotServer[]; vault: VaultChannelInfo | null } | null>(null);
+  const [drives, setDrives] = useState<DriveSummary[] | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search);
-    const error = q.get("connect_error");
-    if (error) setConnectError(connectMessage(error, q.get("wait")));
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<BotServer | null>(null);
+  const [theme, setTheme] = useState<Theme>("system");
+
+  const load = useCallback(async () => {
+    const meRes = await fetch("/api/auth/me").catch(() => null);
+    const meData = ((await meRes?.json().catch(() => null)) ?? { authenticated: false }) as Me;
+    if (!meData.authenticated) {
+      window.location.replace("/login");
+      return;
+    }
+    setMe(meData);
+    const [c, s] = await Promise.all([fetch("/api/user/bot-config").catch(() => null), fetch("/api/v2/servers").catch(() => null)]);
+    const cd = (await c?.json().catch(() => null)) as { servers?: BotServer[]; vault?: VaultChannelInfo | null } | null;
+    if (cd && Array.isArray(cd.servers)) setConfig({ servers: cd.servers, vault: cd.vault ?? null });
+    const sd = (await s?.json().catch(() => null)) as { servers?: DriveSummary[] } | null;
+    if (sd?.servers) setDrives(sd.servers);
   }, []);
 
-  const loadConfig = () =>
-    fetch("/api/user/bot-config")
-      .then((r) => r.json())
-      .then((d) => {
-        // Only update config if the response is valid — never silently clear servers
-        const data = d as ConfigDisplay;
-        if (Array.isArray(data.servers)) setConfig(data);
-      })
-      .catch(() => {
-        // Don't clear existing config on fetch error — keeps servers visible
-      });
-
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then((r) => r.json())
-      .then((d: { authenticated?: boolean }) => { if (!d.authenticated) router.replace("/login"); })
-      .catch(() => router.replace("/login"));
-
-    void loadConfig();
-  }, [router]);
-
-  const generateInvite = async () => {
-    setLoadingInvite(true);
+    const q = new URLSearchParams(window.location.search);
+    const e = q.get("connect_error");
+    if (e) setConnectError(connectMessage(e, q.get("wait")));
     try {
-      const res = await fetch("/api/invite");
-      const data = await res.json() as { code?: string };
-      if (data.code) setInviteCode(data.code);
-    } finally {
-      setLoadingInvite(false);
+      const t = window.localStorage.getItem("dv-theme");
+      if (t === "light" || t === "dark" || t === "system") setTheme(t);
+    } catch {
+      /* ignore */
     }
-  };
+    void load();
+  }, [load]);
 
-  const removeServer = async (guildId: string) => {
-    setRemovingGuildId(guildId);
-    setRemoveError(null);
+  const pickTheme = (t: string) => {
+    setTheme(t as Theme);
     try {
-      const res = await fetch(`/api/user/bot-config?guildId=${encodeURIComponent(guildId)}`, { method: "DELETE" });
-      if (!res.ok) {
-        const err = await res.json() as { error?: string };
-        throw new Error(err.error ?? `HTTP ${res.status}`);
-      }
-      // Immediately update local state so there's no flicker waiting for loadConfig
-      setConfig((prev) => prev ? { ...prev, servers: prev.servers.filter((s) => s.guildId !== guildId) } : prev);
-      // Then sync from server
-      await loadConfig();
-    } catch (err) {
-      setRemoveError(err instanceof Error ? err.message : "Failed to remove server");
-    } finally {
-      setRemovingGuildId(null);
+      window.localStorage.setItem("dv-theme", t);
+    } catch {
+      /* ignore */
     }
+    window.location.reload();
   };
 
-  const startEdit = (s: ServerEntry) => {
-    setEditingGuildId(s.guildId);
-    setEditForm({ guildId: s.guildId, vaultChannelIds: s.vaultChannelIds.join(", "), manifestChannelId: s.manifestChannelId });
-    setEditError(null);
-    setEditOk(false);
+  const rename = async (d: DriveSummary, name: string): Promise<string | null> => {
+    const res = await fetch(`/api/v2/servers/${encodeURIComponent(d.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) return errorOf(res);
+    setDrives((list) => list?.map((x) => (x.id === d.id ? { ...x, name } : x)) ?? list);
+    return null;
   };
 
-  const saveEdit = async () => {
-    setEditSaving(true);
-    setEditError(null);
-    try {
-      const ids = editForm.vaultChannelIds.split(",").map((s) => s.trim()).filter(Boolean);
-      const res = await fetch("/api/user/bot-config/patch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ guildId: editForm.guildId.trim(), vaultChannelIds: ids, manifestChannelId: editForm.manifestChannelId.trim() }),
-      });
-      const data = await res.json() as { ok?: boolean; error?: string };
-      if (!res.ok) throw new Error(data.error ?? "Save failed");
-      setEditOk(true);
-      setEditingGuildId(null);
-      await loadConfig();
-    } catch (err) {
-      setEditError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setEditSaving(false);
-    }
-  };
-
-  const joinWithCode = async () => {
-    if (!importCode.trim()) return;
-    setImportError("");
-    const res = await fetch("/api/config", {
+  const saveBot = async (_guildId: string, next: { guildId: string; vaultChannelIds: string[]; manifestChannelId: string }) => {
+    const res = await fetch("/api/user/bot-config/patch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ inviteCode: importCode.trim() }),
+      body: JSON.stringify(next),
     });
-    const data = await res.json() as { ok?: boolean; serverConfig?: { guildId: string; vaultChannelIds: string[]; manifestChannelId: string }; error?: string };
-    if (data.ok && data.serverConfig) {
-      const params = new URLSearchParams({
-        guildId: data.serverConfig.guildId,
-        vaultChannelIds: data.serverConfig.vaultChannelIds.join(","),
-        manifestChannelId: data.serverConfig.manifestChannelId,
-      });
-      window.location.href = `/setup?${params}`;
-    } else {
-      setImportError(data.error ?? "Invalid invite code");
-    }
+    if (!res.ok) return errorOf(res);
+    await load();
+    return null;
   };
 
-  const servers = config?.servers ?? [];
-  const vault = config?.vault ?? null;
+  const removeBot = async (s: BotServer) => {
+    setRemoveError(null);
+    const res = await fetch(`/api/user/bot-config?guildId=${encodeURIComponent(s.guildId)}`, { method: "DELETE" });
+    if (!res.ok) setRemoveError(await errorOf(res));
+    setRemoving(null);
+    await load();
+  };
+
+  const signOut = async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
+    window.location.assign("/login");
+  };
 
   return (
-    <div className="min-h-screen relative z-10">
-      <nav className="border-b border-blueprint-border bg-blueprint-navy px-6 py-3 flex items-center gap-4">
-        <Link href="/" className="lettering text-sm text-blueprint-muted hover:text-blueprint-cyan transition-colors">Back to your vault</Link>
-        <span className="text-blueprint-border">|</span>
-        <h1 className="lettering text-2xl font-semibold leading-none text-blueprint-cyan">Settings</h1>
-      </nav>
+    <SiteFrame>
+      <h1 className="dv-site__h1 dv-title">Settings</h1>
+      {connectError ? (
+        <p className="dv-site__alert" role="alert">
+          <Icon name="warn" size={16} />
+          <span>{connectError}</span>
+        </p>
+      ) : null}
 
-      <main className="px-6 py-8 max-w-2xl mx-auto flex flex-col gap-6">
-        {connectError && (
-          <p className="text-red-400 text-sm border-l-2 border-red-400 pl-3" role="alert">{connectError}</p>
+      <Section title="Account" id="account">
+        {me ? (
+          <div className="dv-site__row">
+            <Avatar name={me.username ?? "You"} src={me.avatarUrl ?? undefined} size={38} decorative />
+            <span className="dv-site__t dv-site__grow">
+              <b>{me.username}</b>
+              <span>Signed in with Discord</span>
+            </span>
+            <Button icon="logout" onClick={() => void signOut()}>
+              Sign out
+            </Button>
+          </div>
+        ) : (
+          <SkeletonRows rows={1} label="Loading your account" />
         )}
+      </Section>
 
-        {/* The vault channel (no bot); shown only once Settings has loaded */}
-        {config && <VaultChannelCard vault={vault} />}
+      <Section title="Your vault channel" id="vault-channel">
+        {config ? <VaultChannelInfoView vault={config.vault} /> : <SkeletonRows rows={2} label="Loading your channel" />}
+      </Section>
 
-        {/* Bot servers (Advanced) */}
-        <section className="blueprint-panel p-5">
-          <div className="flex items-center justify-between mb-4 pb-2 border-b border-blueprint-border">
-            <div className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold">
-              Bot servers, advanced ({servers.length})
-            </div>
-            <Link href="/setup?advanced=1"
-              className="text-xs border border-blueprint-cyan text-blueprint-cyan px-3 py-1 hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors">
-              + Add bot server
-            </Link>
-          </div>
+      <Section title="Your drives" id="drives">
+        {drives ? <DriveRows drives={drives} onRename={rename} /> : <SkeletonRows rows={2} label="Loading your drives" />}
+        <p className="dv-site__p" style={{ marginTop: 12 }}>
+          To invite people, see who&apos;s in a drive or leave one, open it and press Invite or People.
+        </p>
+      </Section>
 
-          {config && servers.length === 0 && (
-            <div className="text-blueprint-muted text-xs">{botServersEmptyText(vault !== null)}</div>
-          )}
-          {removeError && (
-            <div className="text-red-400 text-xs border border-red-900 px-3 py-2">{removeError}</div>
-          )}
+      <Section title="Appearance" id="appearance">
+        <SegmentedControl label="Theme" value={theme} onChange={pickTheme} options={THEMES} />
+      </Section>
 
-          <div className="flex flex-col gap-4">
-            {servers.map((s) => (
-              <div key={s.guildId} className="border border-blueprint-border p-4 flex flex-col gap-3">
-                {editingGuildId === s.guildId ? (
-                  /* Edit mode */
-                  <div className="flex flex-col gap-3">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-blueprint-cyan font-bold">⬡ {s.guildName || s.guildId}</span>
-                      <span className="text-blueprint-muted">@{s.botUsername}</span>
-                    </div>
-                    <EF label="GUILD_ID" value={editForm.guildId} onChange={(v) => setEditForm((f) => ({ ...f, guildId: v }))} />
-                    <EF label="VAULT_CHANNEL_IDS" value={editForm.vaultChannelIds} onChange={(v) => setEditForm((f) => ({ ...f, vaultChannelIds: v }))} />
-                    <EF label="MANIFEST_CHANNEL_ID" value={editForm.manifestChannelId} onChange={(v) => setEditForm((f) => ({ ...f, manifestChannelId: v }))} />
-                    {editError && <div className="text-red-400 text-xs">{editError}</div>}
-                    <div className="flex gap-2">
-                      <button onClick={() => setEditingGuildId(null)}
-                        className="px-3 py-1.5 border border-blueprint-border text-blueprint-muted text-xs hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors">
-                        Cancel
-                      </button>
-                      <button onClick={saveEdit} disabled={editSaving}
-                        className="flex-1 py-1.5 border border-blueprint-cyan text-blueprint-cyan text-xs uppercase tracking-wider hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors disabled:opacity-40">
-                        {editSaving ? "Saving..." : "Save"}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  /* View mode */
-                  <>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-3">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-blueprint-cyan text-sm font-bold">⬡ {s.guildName || s.guildId}</span>
-                          <span className="text-blueprint-muted text-xs">bot: @{s.botUsername || "unknown"}</span>
-                        </div>
-                      </div>
-                      <div className="flex gap-2">
-                        <button onClick={() => startEdit(s)}
-                          className="text-xs border border-blueprint-border text-blueprint-muted px-2 py-1 hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors">
-                          ✎ Edit
-                        </button>
-                        <button
-                          onClick={() => { if (confirm(`Remove ${s.guildName || s.guildId} from your vault?`)) void removeServer(s.guildId); }}
-                          disabled={removingGuildId === s.guildId}
-                          className="text-xs border border-blueprint-border text-blueprint-muted px-2 py-1 hover:border-red-600 hover:text-red-400 transition-colors disabled:opacity-40">
-                          {removingGuildId === s.guildId ? "..." : "✕"}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs font-mono">
-                      <Row label="SERVER_ID" value={s.guildId} />
-                      <Row label="MANIFEST_CH" value={s.manifestChannelId} />
-                      <Row label="VAULT_CHANNELS" value={`${s.vaultChannelIds.length} channel${s.vaultChannelIds.length !== 1 ? "s" : ""}`} />
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Invite Code — Generate */}
-        {servers.length > 0 && (
-          <section className="blueprint-panel p-5">
-            <div className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold mb-3 pb-2 border-b border-blueprint-border">
-              Share Vault with Friends
-            </div>
-            <p className="text-blueprint-muted text-xs mb-4">
-              The invite code contains your <strong className="text-blueprint-cyanDim">server ID and channel IDs</strong> — friends bring their own bot. Everyone on the same channels sees the same files.
-            </p>
-            <button onClick={generateInvite} disabled={loadingInvite}
-              className="px-4 py-2 border border-blueprint-cyan text-blueprint-cyan text-xs uppercase tracking-widest hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors disabled:opacity-50">
-              {loadingInvite ? "Generating..." : "Generate Invite Code"}
-            </button>
-            {inviteCode && (
-              <div className="mt-3 flex flex-col gap-2">
-                <div className="bg-blueprint-bg border border-blueprint-cyanFaint px-3 py-2 text-xs text-blueprint-cyan font-mono break-all">{inviteCode}</div>
-                <button onClick={async () => { await navigator.clipboard.writeText(inviteCode); setCopiedInvite(true); setTimeout(() => setCopiedInvite(false), 1500); }}
-                  className="self-start text-xs border border-blueprint-border text-blueprint-muted px-3 py-1.5 hover:border-blueprint-cyan hover:text-blueprint-cyan transition-colors">
-                  {copiedInvite ? "✓ Copied" : "⎘ Copy"}
-                </button>
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Join with Invite Code */}
-        <section className="blueprint-panel p-5">
-          <div className="text-blueprint-cyan text-xs uppercase tracking-widest font-bold mb-3 pb-2 border-b border-blueprint-border">
-            Join a Vault
-          </div>
-          <p className="text-blueprint-muted text-xs mb-3">
-            Paste a code from a friend. It pre-fills the channel IDs — you still create your own bot first.
+      <Section
+        title="Bot servers (advanced)"
+        id="bots"
+        aside={
+          <Link href="/setup?advanced=1" className="dv-btn dv-btn--secondary dv-btn--s">
+            <span className="dv-btn__label">Add a bot server</span>
+          </Link>
+        }
+      >
+        {removeError ? (
+          <p className="dv-site__alert" role="alert">
+            <Icon name="warn" size={16} />
+            <span>{removeError}</span>
           </p>
-          <div className="flex gap-2">
-            <input type="text" placeholder="DISCVAULT:eyJ..."
-              value={importCode}
-              onChange={(e) => { setImportCode(e.target.value); setImportError(""); }}
-              className="flex-1 bg-blueprint-bg border border-blueprint-border text-blueprint-cyanDim text-xs px-3 py-2 outline-none focus:border-blueprint-cyan placeholder:text-blueprint-muted font-mono"
-            />
-            <button onClick={joinWithCode} disabled={!importCode.trim()}
-              className="px-4 py-2 border border-blueprint-cyan text-blueprint-cyan text-xs uppercase tracking-widest hover:bg-blueprint-cyan hover:text-blueprint-bg transition-colors disabled:opacity-40">
-              Join
-            </button>
-          </div>
-          {importError && <div className="mt-2 text-xs text-red-400">{importError}</div>}
-        </section>
+        ) : null}
+        {config ? (
+          <BotRows servers={config.servers} hasVaultChannel={config.vault !== null} onSave={saveBot} onRemove={setRemoving} />
+        ) : (
+          <SkeletonRows rows={1} label="Loading bot servers" />
+        )}
+      </Section>
 
-      </main>
-    </div>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex gap-2 min-w-0">
-      <span className="text-blueprint-muted shrink-0">{label}</span>
-      <span className="text-blueprint-cyanDim truncate">{value}</span>
-    </div>
-  );
-}
-
-function EF({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <label className="text-blueprint-muted text-xs font-mono">{label}</label>
-      <input type="text" value={value} onChange={(e) => onChange(e.target.value)}
-        className="bg-blueprint-bg border border-blueprint-border text-blueprint-cyanDim text-xs px-3 py-2 outline-none focus:border-blueprint-cyan font-mono" />
-    </div>
+      <Dialog
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        role="alertdialog"
+        title={`Remove ${removing?.guildName || removing?.guildId || "this server"}?`}
+        description="DiscVault stops using this bot. Files already in its channels stay in Discord."
+        size="s"
+        footer={
+          <>
+            <Button onClick={() => setRemoving(null)}>Cancel</Button>
+            <Button variant="danger" onClick={() => removing && void removeBot(removing)}>
+              Remove
+            </Button>
+          </>
+        }
+      />
+    </SiteFrame>
   );
 }
