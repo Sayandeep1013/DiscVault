@@ -3363,15 +3363,20 @@ mod tests {
             .mount(&b.discord)
             .await;
         // a file of the delete list is being removed, and another round was asked for
+        // (Discord message ids are digits)
         let mut listed = thrown("vv_a");
-        listed.message_ids = vec!["a0".into(), "a1".into(), "a2".into()];
+        listed.message_ids = vec!["101".into(), "102".into(), "103".into()];
         listed.total = 3;
         assert!(b.hands.queue_delete(listed).await);
         let hands = b.hands.clone();
         let running = tokio::spawn(async move { hands.run_deletes().await });
         until_asked(&b.discord, "DELETE", "/webhooks/555/", 1).await;
         b.hands.state().deletes_again = true;
-        leave_job(&b.dir, &half_sent("vv_b"));
+        let mut half = half_sent("vv_b");
+        for (n, piece) in half.done.values_mut().enumerate() {
+            piece.message_id = format!("20{n}");
+        }
+        leave_job(&b.dir, &half);
 
         // the half-sent file is counted with the list, never removed
         assert_eq!(b.hands.end_sign_in().await, 2);
@@ -3381,7 +3386,7 @@ mod tests {
             .iter()
             .map(|r| r.url.path().rsplit('/').next().unwrap_or("").to_owned())
             .collect();
-        assert!(!gone.iter().any(|m| m.starts_with('m')), "{gone:?}");
+        assert!(!gone.iter().any(|m| m.starts_with("20")), "{gone:?}");
     }
 
     async fn until_asked(server: &MockServer, verb: &str, prefix: &str, n: usize) {
