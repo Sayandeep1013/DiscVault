@@ -44,7 +44,7 @@ describe("the command bar", () => {
     const bar = screen.getByRole("toolbar", { name: "Commands" });
     await user.click(within(bar).getByRole("button", { name: "New" }));
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.replace(/Ctrl.*$/, ""))).toEqual([
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.replace(/(Ctrl|Shift|Alt).*$/, ""))).toEqual([
       "New folder",
       "Upload files",
       "Upload a folder",
