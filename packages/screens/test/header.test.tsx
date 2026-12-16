@@ -87,10 +87,10 @@ describe("empty views", () => {
   it("an empty Trash shows no column headers and no “0 items”", async () => {
     const backend = new FakeBackend({ now: FIXTURE_NOW });
     await backend.emptyTrash();
-    renderDrive({ backend, route: { view: "trash" } });
+    const { container } = renderDrive({ backend, route: { view: "trash" } });
     expect(await screen.findByText("Trash is empty")).toBeInTheDocument();
     expect(screen.queryByRole("columnheader")).not.toBeInTheDocument();
-    expect(screen.queryByText(/0 items/)).not.toBeInTheDocument();
+    expect(container.querySelector(".dv-app__head")?.textContent).not.toMatch(/0 items|0 bytes/);
   });
 
   it("an empty drive offers New folder next to the uploads", async () => {

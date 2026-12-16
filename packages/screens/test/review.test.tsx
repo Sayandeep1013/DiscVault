@@ -229,7 +229,7 @@ describe("Move, from views that span drives", () => {
     act(() => list.focus());
     await user.keyboard("{Control>}a{/Control}");
     const bar = screen.getByRole("toolbar", { name: "Selection" });
-    const move = within(bar).getByRole("button", { name: /^Move/ });
+    const move = within(bar).getByRole("button", { name: /^Move$/ });
     expect(move).toHaveAttribute("aria-disabled", "true");
     await user.click(move);
     expect(screen.queryByRole("dialog", { name: /Move/ })).not.toBeInTheDocument();

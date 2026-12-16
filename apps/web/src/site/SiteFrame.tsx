@@ -1,7 +1,6 @@
 "use client";
 import { DiscMark, DvRoot, type Theme, ToastProvider } from "@discvault/ui";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
 
 /** The theme the drive saved (Light, Dark or System), so every page matches it. */
@@ -24,7 +23,9 @@ function useSavedTheme(): Theme {
  */
 export function SiteFrame({ children, nav = true, wide = false }: { children: ReactNode; nav?: boolean; wide?: boolean }) {
   const theme = useSavedTheme();
-  const here = usePathname() ?? "";
+  // Which nav link is the page you're on (read after load: tests and static renders have no router).
+  const [here, setHere] = useState("");
+  useEffect(() => setHere(window.location.pathname), []);
   return (
     <DvRoot theme={theme} className="dv-site">
       <ToastProvider>

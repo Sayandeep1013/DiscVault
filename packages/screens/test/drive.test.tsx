@@ -134,7 +134,7 @@ describe("the drive", () => {
     await user.click(within(grid).getByText("Act 8.mp4"));
     await user.keyboard("{/Control}");
     const bar = screen.getByRole("toolbar", { name: "Selection" });
-    await user.click(within(bar).getByRole("button", { name: /^Move/ }));
+    await user.click(within(bar).getByRole("button", { name: /^Move$/ }));
     const dialog = await screen.findByRole("dialog", { name: "Move 2 files" });
     const go = within(dialog).getByRole("button", { name: /Move here/ });
     expect(go).toHaveAttribute("aria-disabled", "true");
