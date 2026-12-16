@@ -1,0 +1,50 @@
+{
+  "name": "@discvault/screens",
+  "version": "0.0.1",
+  "private": true,
+  "description": "DiscVault's drive screens (client-only React), shared by the website and the desktop app. Built on @discvault/ui, fed by a @discvault/drive DriveBackend.",
+  "type": "module",
+  "sideEffects": ["**/*.css"],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./styles.css": "./src/screens.css",
+    "./package.json": "./package.json"
+  },
+  "files": ["src"],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "gallery": "vite --config gallery/vite.config.ts",
+    "build:gallery": "vite build --config gallery/vite.config.ts",
+    "shots": "node scripts/shoot-gallery.mjs"
+  },
+  "dependencies": {
+    "@discvault/drive": "workspace:*",
+    "@discvault/ui": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "playwright": "^1.52.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.2.0",
+    "vitest": "^3.2.4"
+  }
+}

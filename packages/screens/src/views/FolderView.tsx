@@ -1,0 +1,284 @@
+"use client";
+import { type DriveItem, folderAt } from "@discvault/drive";
+import {
+  Breadcrumbs,
+  Button,
+  type Crumb,
+  cx,
+  EmptyState,
+  formatCount,
+  formatSize,
+  Icon,
+  IconButton,
+  MenuButton,
+  piecesOf,
+  ProgressBar,
+  SegmentedControl,
+  Skeleton,
+  useToast,
+} from "@discvault/ui";
+import { type DragEvent, useMemo, useState } from "react";
+import { useActions } from "../app/actions";
+import { useDrive, useListing } from "../app/context";
+import type { Loc } from "../app/location";
+import { totals, uploadRow } from "../lib/items";
+import { entriesFromDrop } from "../lib/pick";
+import { ItemsView } from "../parts/ItemsView";
+
+/** "4.24 GB" as the mockup sets it: the number in Bahnschrift, the unit quiet. */
+export function SizeNum({ bytes }: { bytes: number }) {
+  const [n, unit] = formatSize(bytes).split(" ");
+  return (
+    <span>
+      <b className="dv-num">{n}</b> {unit}
+    </span>
+  );
+}
+
+export interface FolderViewProps {
+  loc: Loc;
+  selected: ReadonlySet<string>;
+  onSelectionChange: (s: Set<string>) => void;
+  onUploadFiles: () => void;
+  onUploadFolder: () => void;
+  onNewFolder: () => void;
+}
+
+export function FolderView({ loc, selected, onSelectionChange, onUploadFiles, onUploadFolder, onNewFolder }: FolderViewProps) {
+  const ctx = useDrive();
+  const { nav, transfers, panel, setPanel, view, setView, openDialog, drives } = ctx;
+  const actions = useActions();
+  const toast = useToast();
+  const listing = useListing(loc.place);
+  const [dropping, setDropping] = useState(false);
+  const drive = loc.drive;
+  const folderPath = loc.folder?.path ?? "";
+  const title = loc.folder?.name ?? drive?.name ?? "";
+
+  const items: DriveItem[] = useMemo(
+    () => (listing.data ? [...listing.data.folders, ...listing.data.files] : []),
+    [listing.data]
+  );
+  const ups = useMemo(
+    () =>
+      transfers.filter(
+        (t) =>
+          t.direction === "up" &&
+          t.driveId === drive?.id &&
+          (t.status === "running" || t.status === "queued" || t.status === "failed")
+      ),
+    [transfers, drive?.id]
+  );
+  // Files going up straight into this folder show as rows whose pieces fill in.
+  const here = ups.filter((t) => t.folder.toLowerCase() === folderPath.toLowerCase() && !items.some((i) => i.kind === "file" && i.id === t.fileId));
+  const below = ups.filter((t) => (folderPath === "" ? true : t.folder.toLowerCase().startsWith(`${folderPath.toLowerCase()}/`) || t.folder.toLowerCase() === folderPath.toLowerCase()));
+  const sum = loc.folder?.stats ?? totals(items);
+  const pendingPieces = below.reduce((s, t) => s + Math.max(0, (t.pieces || piecesOf(t.size)) - t.piecesDone), 0);
+  const allPieces = sum.pieces + pendingPieces;
+  const band = allPieces ? Math.round((96 * sum.pieces) / allPieces) : 96;
+
+  const crumbs: Crumb[] = drive
+    ? [{ id: "", label: drive.name, icon: "drive" }, ...loc.crumbs.map((f) => ({ id: f.id, label: f.name }))]
+    : [];
+  const goCrumb = (id: string) => {
+    if (!drive) return;
+    if (!id) return nav.go({ view: "drive", driveId: drive.id, path: [] });
+    const f = loc.index?.byId.get(id);
+    if (f) nav.go({ view: "drive", driveId: drive.id, path: f.path.split("/") });
+  };
+  // Alt+D: type a location ("Sayan's vault / The Series / Book 2", or just "The Series/Book 2").
+  const submitPath = (text: string) => {
+    const parts = text.split(/\s*[/\\>]\s*/).map((s) => s.trim()).filter(Boolean);
+    if (!parts.length || !drive) return;
+    const other = drives?.find((d) => d.name.toLowerCase() === parts[0]?.toLowerCase());
+    const target = other ?? drive;
+    const rest = other ? parts.slice(1) : parts;
+    if (target.id !== drive.id) return nav.go({ view: "drive", driveId: target.id, path: rest });
+    if (!rest.length) return nav.go({ view: "drive", driveId: drive.id, path: [] });
+    const f = loc.index ? folderAt(loc.index, rest) : undefined;
+    if (f) nav.go({ view: "drive", driveId: drive.id, path: f.path.split("/") });
+    else toast.show({ icon: "warn", tone: "warn", message: `There's no folder “${rest.join(" / ")}” in ${drive.name}` });
+  };
+
+  const canUpload = !!drive?.canUpload;
+  const noUpload = drive
+    ? `You can download from ${drive.name}. Uploading needs a channel of yours in its Discord server.`
+    : undefined;
+
+  const onDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDropping(false);
+    if (!loc.here || !drive) return;
+    if (!canUpload) {
+      toast.show({ icon: "warn", tone: "warn", message: noUpload ?? "" });
+      return;
+    }
+    const { entries, folders, hasFolders } = await entriesFromDrop(e.dataTransfer);
+    if (!entries.length && !folders.length) return;
+    if (hasFolders) openDialog({ kind: "upload", to: loc.here, entries, folders });
+    else void actions.uploadFiles(loc.here, folderPath, entries, drive);
+  };
+
+  const empty = drive ? (
+    loc.folder ? (
+      <EmptyState
+        art="folder"
+        title="This folder is empty"
+        actions={
+          canUpload ? (
+            <>
+              <Button variant="primary" icon="upload" onClick={onUploadFiles}>
+                Upload files
+              </Button>
+              <Button icon="folderPlus" onClick={onNewFolder}>
+                New folder
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {canUpload
+          ? "Drop files or a folder here, or upload them. Each file goes to Discord in 9 MB pieces."
+          : `Nothing here yet. When someone adds files to “${loc.folder.name}”, they show up here.`}
+      </EmptyState>
+    ) : (
+      <EmptyState
+        title={drive.role === "owner" ? "Upload your first file" : `${drive.name} has no files yet`}
+        actions={
+          canUpload ? (
+            <>
+              <Button variant="primary" icon="upload" onClick={onUploadFiles} keys="Ctrl+U">
+                Upload files
+              </Button>
+              <Button icon="folderUp" onClick={onUploadFolder}>
+                Upload a folder
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {canUpload
+          ? "Drop files or whole folders here. DiscVault cuts each file into 9 MB pieces and keeps them in your Discord server; downloads join them back and check every piece."
+          : "When its owner or a member uploads something, it shows up here. You can download everything in it."}
+      </EmptyState>
+    )
+  ) : null;
+
+  return (
+    <div
+      className={cx("dv-app__content", dropping && "is-dropping")}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes("Files")) return;
+        e.preventDefault();
+        if (!dropping) setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDropping(false);
+      }}
+      onDrop={(e) => void onDrop(e)}
+    >
+      <header className="dv-app__head">
+        {drive ? (
+          <Breadcrumbs size="s" items={crumbs} onNavigate={goCrumb} editable onSubmitPath={submitPath} maxVisible={4} />
+        ) : (
+          <Skeleton width={180} height={10} />
+        )}
+        <div className="dv-app__titlerow">
+          <div className="dv-app__titles">
+            <h1 className="dv-title dv-app__h1">{title}</h1>
+            <div className="dv-app__nums">
+              {listing.loading && !loc.folder?.stats ? (
+                <Skeleton width={260} height={12} />
+              ) : (
+                <>
+                  <span>
+                    <b className="dv-num">{formatCount(sum.files)}</b> {sum.files === 1 ? "file" : "files"}
+                  </span>
+                  <SizeNum bytes={sum.bytes} />
+                  <span>
+                    <b className="dv-num">{formatCount(sum.pieces)}</b> pieces on Discord
+                  </span>
+                  {below.length ? (
+                    <span className="dv-app__uploading">
+                      <Icon name="upload" size={14} /> {formatCount(below.filter((t) => t.status !== "failed").length)} files still uploading,{" "}
+                      {formatCount(pendingPieces)} pieces to go
+                    </span>
+                  ) : null}
+                </>
+              )}
+            </div>
+            <ProgressBar
+              label={`Pieces in ${title}`}
+              done={band}
+              total={96}
+              tone={below.length ? "piece" : "accent"}
+              valueText={below.length ? `${formatCount(sum.pieces)} of ${formatCount(allPieces)} pieces on Discord` : `${formatCount(sum.pieces)} pieces on Discord`}
+              className="dv-app__band"
+            />
+          </div>
+          <div className="dv-app__actions">
+            {canUpload ? (
+              <MenuButton
+                variant="primary"
+                icon="upload"
+                label="Upload"
+                items={[
+                  { id: "files", label: "Upload files", icon: "upload", keys: "Ctrl+U", onSelect: onUploadFiles },
+                  { id: "folder", label: "Upload a folder", icon: "folderUp", keys: "Ctrl+Shift+U", onSelect: onUploadFolder },
+                  { type: "separator" },
+                  { id: "new", label: "New folder", icon: "folderPlus", keys: "Ctrl+Shift+N", onSelect: onNewFolder },
+                ]}
+              />
+            ) : (
+              <Button variant="primary" icon="upload" disabled disabledReason={noUpload}>
+                Upload
+              </Button>
+            )}
+            {drive && drive.id !== "other" ? (
+              drive.role === "owner" ? (
+                <Button icon="userPlus" onClick={() => openDialog({ kind: "invite", driveId: drive.id })}>
+                  Invite
+                </Button>
+              ) : (
+                <Button icon="users" onClick={() => openDialog({ kind: "members", driveId: drive.id })}>
+                  People
+                </Button>
+              )
+            ) : null}
+            <SegmentedControl
+              label="View"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "list", label: "List", icon: "list", iconOnly: true },
+                { value: "grid", label: "Grid", icon: "grid", iconOnly: true },
+              ]}
+            />
+            <IconButton icon="details" label="Details" keys="Ctrl+I" pressed={panel === "details"} onClick={() => setPanel(panel === "details" ? null : "details")} />
+          </div>
+        </div>
+      </header>
+      <ItemsView
+        items={items}
+        label={`Files in ${title}`}
+        mode="drive"
+        drive={drive}
+        loading={listing.loading}
+        empty={empty}
+        extraRows={here.map(uploadRow)}
+        selected={selected}
+        onSelectionChange={onSelectionChange}
+        onUp={() => {
+          if (drive && loc.folder) nav.go({ view: "drive", driveId: drive.id, path: loc.folder.path.split("/").slice(0, -1) });
+        }}
+      />
+      {dropping ? (
+        <div className="dv-app__drop" aria-hidden="true">
+          <Icon name="upload" size={28} />
+          <b>Drop to upload into {title}</b>
+          <span>Folders keep their tree. You'll see the files and the total size before anything goes up.</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
