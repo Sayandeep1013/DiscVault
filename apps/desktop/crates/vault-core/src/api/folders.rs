@@ -73,6 +73,21 @@ pub struct Folder {
     pub path: String,
 }
 
+/// What `DELETE /api/v2/folders/:id` moved to Trash with the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub struct Trashed {
+    #[serde(default)]
+    pub folders: u32,
+    #[serde(default)]
+    pub files: u32,
+}
+
+#[derive(Deserialize)]
+struct TrashedJson {
+    #[serde(default)]
+    trashed: Option<Trashed>,
+}
+
 /// No empty folders to make: left out of the plan request.
 fn none(folders: &&[String]) -> bool {
     folders.is_empty()
@@ -133,11 +148,24 @@ impl ApiClient {
         Ok(super::json::<FoldersJson>(&res)?.folders)
     }
 
-    /// Moves a folder, and everything in it, to Trash.
-    pub async fn trash_folder(&self, s: &Session, folder_id: &str) -> Result<(), ApiError> {
+    /// Moves a folder, and everything in it, to Trash. What went with it, as
+    /// the server counted it (`None`: a server that doesn't say).
+    pub async fn trash_folder(&self, s: &Session, folder_id: &str) -> Result<Option<Trashed>, ApiError> {
         self.wake().await?;
         let url = self.url(&format!("/api/v2/folders/{}", path_part("folder id", folder_id)?));
-        self.send(self.http.delete(url), Some(s)).await?;
+        let res = self.send(self.http.delete(url), Some(s)).await?;
+        Ok(super::json::<TrashedJson>(&res)?.trashed)
+    }
+
+    /// Brings folders back from Trash, with what went to Trash with them.
+    pub async fn restore_folders(&self, s: &Session, folder_ids: &[String]) -> Result<(), ApiError> {
+        for id in folder_ids {
+            path_part("folder id", id)?;
+        }
+        self.wake().await?;
+        let body = serde_json::json!({ "folders": folder_ids });
+        self.send(self.http.post(self.url("/api/v2/trash/restore")).json(&body), Some(s))
+            .await?;
         Ok(())
     }
 
@@ -182,6 +210,15 @@ mod tests {
             })
         );
         assert_eq!(plan.files[1].existing, None);
+    }
+
+    #[test]
+    fn a_trashed_folder_says_what_went_with_it() {
+        let t: TrashedJson =
+            serde_json::from_value(serde_json::json!({ "ok": true, "trashed": { "folders": 3, "files": 1 } })).unwrap();
+        assert_eq!(t.trashed, Some(Trashed { folders: 3, files: 1 }));
+        let old: TrashedJson = serde_json::from_value(serde_json::json!({ "ok": true })).unwrap();
+        assert_eq!(old.trashed, None);
     }
 
     #[test]

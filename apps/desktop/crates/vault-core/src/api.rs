@@ -20,7 +20,9 @@ use crate::{
 };
 
 mod folders;
-pub use folders::{BatchFile, BatchPlan, ExistingFile, Folder, PlannedFile, PlannedFolder, BATCH_FILES_PER_REQUEST};
+pub use folders::{
+    BatchFile, BatchPlan, ExistingFile, Folder, PlannedFile, PlannedFolder, Trashed, BATCH_FILES_PER_REQUEST,
+};
 
 pub const SERVER: &str = "https://discvault.onrender.com";
 
