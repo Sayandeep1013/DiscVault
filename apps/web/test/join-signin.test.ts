@@ -53,10 +53,58 @@ describe("sign-in from an invite page", () => {
     expect(Buffer.from(new URL(authorize).searchParams.get("state")!, "base64url").toString()).not.toContain(CODE);
   });
 
-  it("anywhere else is ignored: the usual landing", async () => {
-    for (const next of ["https://evil.example", "//evil.example", "/settings", "/join/short", `/join/${CODE}/x`]) {
+  it("comes back to the page sign-in started from: a folder, a file, Settings, the old codes page", async () => {
+    for (const next of ["/drive/sp_x/The%20Series/Book%201", "/drive/sp_x?file=vv_abc", "/drive", "/settings", "/codes", "/help"]) {
+      const { landing, cookie, authorize } = await signIn(next);
+      expect(cookie, next).toBe(next);
+      expect(landing, next).toBe(`https://discvault.example${next}`);
+      // the page never goes to Discord
+      expect(Buffer.from(new URL(authorize).searchParams.get("state")!, "base64url").toString(), next).not.toContain(next);
+    }
+  });
+
+  it("/ is no particular page: a first sign-in still goes to setup", async () => {
+    const { landing } = await signIn("/");
+    expect(new URL(landing).pathname).toBe("/setup");
+  });
+
+  it("anywhere else, and every open-redirect trick, is ignored: the usual landing", async () => {
+    const attempts = [
+      "https://evil.example",
+      "//evil.example",
+      "/\\evil.example",
+      "\\\\evil.example",
+      "/%2F%2Fevil.example",
+      "/%2f%2fevil.example",
+      "/%5Cevil.example",
+      "/drive/%2F%2Fevil.example",
+      "/drive/%252F%252Fevil.example",
+      "/drive/%2e%2e/api/auth/logout",
+      "/drive/../../api/auth/logout",
+      "/drive/./x",
+      "javascript:alert(1)",
+      "/api/auth/logout",
+      "/login",
+      "/auth/cli-success",
+      "/ drive",
+      "/drive\n",
+      "/drive\t",
+      "http:/evil",
+      "/drive?next=//evil",
+      "/drive?file=//evil",
+      "/settings?x=1",
+      "/settings#x",
+      "/drive@evil.example",
+      "/drive//x",
+      `/drive/${"a".repeat(600)}`,
+      "/join/short",
+      `/join/${CODE}/x`,
+      "",
+    ];
+    for (const next of attempts) {
       const { landing, cookie } = await signIn(next);
       expect(cookie ?? "", next).toBe(""); // none set (an empty one clears an old value)
+      expect(landing.startsWith("https://discvault.example/"), next).toBe(true);
       expect(new URL(landing).pathname, next).toBe("/setup");
     }
   });

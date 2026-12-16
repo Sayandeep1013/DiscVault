@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
+import { INVITE_CODE } from "./invite-code";
 import { hashToken } from "./token-hash";
+
+export { INVITE_CODE };
 
 // Invite codes are secrets (D9): 12 URL-safe characters from 9 random bytes.
 // Only their SHA-256 is stored, plus the first 4 characters as a hint. A code
 // is never logged.
 
-export const INVITE_CODE = /^[A-Za-z0-9_-]{12}$/;
 export const INVITE_INVALID_MESSAGE = "This invite is invalid or has expired";
 export const REMOVED_MESSAGE = "You were removed from this server";
 export const LEFT_MESSAGE = "You left this server. Join it again through an invite to upload there.";

@@ -1,11 +1,12 @@
 "use client";
 
 import { Button, Icon, TextField } from "@discvault/ui";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { connectMessage } from "@/lib/messages";
 import { ChannelSteps } from "@/site/ChannelSteps";
-import { botIdFromToken, botInviteUrl, DISCORD_DEVELOPERS_HREF } from "@/site/links";
+import { botIdFromToken, botInviteUrl, CODES_HREF, DISCORD_DEVELOPERS_HREF } from "@/site/links";
 import { LinkButton, Section, SiteFrame } from "@/site/SiteFrame";
 
 function SetupContent() {
@@ -79,6 +80,9 @@ function SetupContent() {
             <p className="dv-site__p">
               Only needed for the command-line tool, or for files bigger than 100 MB from the website. You make a bot in Discord&apos;s developer
               portal and paste its token here.
+            </p>
+            <p className="dv-site__p">
+              Got an old share code starting with <code>DISCVAULT:</code>? <Link href={CODES_HREF}>Open it here</Link> to fill in the ids below.
             </p>
             <ol className="dv-site__steps">
               <li>

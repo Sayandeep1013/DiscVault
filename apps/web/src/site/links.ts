@@ -1,5 +1,6 @@
 // Addresses and small rules the website's pages share. No React here, so tests import them directly.
 import { busyMessage } from "@/lib/messages";
+import { safeReturnPath } from "@/lib/return-path";
 
 /** Opens Discord's "Add a webhook to" screen and comes back to the website. */
 export const PICK_CHANNEL_HREF = "/api/vault/connect?return=web";
@@ -13,6 +14,24 @@ export const SITE_LINKS = { signIn: "/api/auth/login", setup: "/setup", settings
 export function signInHref(code: string): string {
   return `/api/auth/login?next=${encodeURIComponent(`/join/${code}`)}`;
 }
+
+/** Signs in with Discord straight away and comes back to `next`, when it is a page sign-in may return to. */
+export function signInHrefFor(next: string | null | undefined): string {
+  const safe = safeReturnPath(next);
+  return safe && safe !== "/" ? `/api/auth/login?next=${encodeURIComponent(safe)}` : "/api/auth/login";
+}
+
+/**
+ * The sign-in page, remembering the page to come back to (pathname + search of where you were).
+ * Pages that find you signed out send you here: `location.replace(loginHref(location.pathname + location.search))`.
+ */
+export function loginHref(next: string | null | undefined): string {
+  const safe = safeReturnPath(next);
+  return safe && safe !== "/" ? `/login?next=${encodeURIComponent(safe)}` : "/login";
+}
+
+/** Old `DISCVAULT:` share codes: open or import one. */
+export const CODES_HREF = "/codes";
 
 /** What the bot server list says when it is empty. */
 export function botServersEmptyText(hasVaultChannel: boolean): string {

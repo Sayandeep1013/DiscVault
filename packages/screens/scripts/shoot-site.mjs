@@ -52,6 +52,8 @@ function mocks(signedIn) {
     "/api/v2/files": { files: [] },
     "/api/files": { files: [] },
     "/api/v2/trash": { files: [], folders: [] },
+    // POST /api/config: an old DISCVAULT: share code, decoded (its server is Sayan's vault, guild 111)
+    "/api/config": { ok: true, serverConfig: { guildId: "111", vaultChannelIds: ["333", "334"], manifestChannelId: "335" } },
   };
 }
 
@@ -64,6 +66,9 @@ const PAGES = [
   { name: "help", path: "/help", signedIn: true },
   { name: "join", path: "/join/AbCd1234efgh", signedIn: false },
   { name: "cli-success", path: "/auth/cli-success", signedIn: false },
+  { name: "codes", path: "/codes", signedIn: true },
+  // Back from sign-in with a code kept in the tab: it is checked again, and it's one of your drives.
+  { name: "codes-found", path: "/codes", signedIn: true, session: { dv_old_code: "DISCVAULT:eyJndWlsZElkIjoiMTExIn0=" } },
 ];
 
 const errors = [];
@@ -77,6 +82,7 @@ try {
       page.on("pageerror", (e) => errors.push(`${p.name} (${theme}): ${e}`));
       // The pages read the theme the drive saved.
       await page.addInitScript((t) => window.localStorage.setItem("dv-theme", t), theme);
+      if (p.session) await page.addInitScript((kv) => Object.entries(kv).forEach(([k, v]) => sessionStorage.setItem(k, v)), p.session);
       const answers = mocks(p.signedIn);
       await page.route("**/api/**", (route) => {
         const url = new URL(route.request().url());

@@ -2,12 +2,14 @@
 import { Icon } from "@discvault/ui";
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
-import { signInError } from "@/site/links";
+import { signInError, signInHrefFor } from "@/site/links";
 import { DiscordMark, Split } from "@/site/Split";
 
 function LoginContent() {
   const params = useSearchParams();
   const error = signInError(params?.get("error") ?? null, params?.get("wait") ?? null);
+  // /login?next=/drive/...: back to that page after Discord (only pages safeReturnPath allows).
+  const href = signInHrefFor(params?.get("next"));
   return (
     <Split>
       <h1 className="dv-split__h dv-title">Sign in to DiscVault</h1>
@@ -19,7 +21,7 @@ function LoginContent() {
         </p>
       ) : null}
       <div className="dv-split__actions">
-        <a href="/api/auth/login" className="dv-btn dv-btn--primary dv-btn--l">
+        <a href={href} className="dv-btn dv-btn--primary dv-btn--l">
           <DiscordMark />
           <span className="dv-btn__label">Sign in with Discord</span>
         </a>
