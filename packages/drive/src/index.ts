@@ -1,0 +1,13 @@
+/**
+ * @discvault/drive: the DriveBackend interface (ARCHITECTURE §1.3), the DTOs the screens see,
+ * and two backends: WebBackend (fetch against /api/v2/*) and FakeBackend (in memory).
+ * No React, no Next, no Tauri.
+ */
+export type * from "./types";
+export { DriveError, refOf } from "./types";
+export type { Capabilities, DriveBackend } from "./backend";
+export * from "./paths";
+export type * as Api from "./api";
+export { WebBackend, type WebBackendOptions } from "./web/WebBackend";
+export { FakeBackend, type FakeBackendOptions } from "./fake/FakeBackend";
+export { seriesFixture, FIXTURE_NOW, FIXTURE_USERS, type Fixture } from "./fake/fixture";
