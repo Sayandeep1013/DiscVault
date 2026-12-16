@@ -510,6 +510,12 @@ impl Hands {
             // and so are its deletes, as at sign-out
             self.drop_deletes().await;
             self.gate(Gate::Welcome(Step::Idle));
+            // Wake the free server now, while the welcome screen is read, so
+            // Sign in doesn't start with a minute of "Waking up DiscVault…".
+            let me = self.clone();
+            tokio::spawn(async move {
+                let _ = me.api.wake().await;
+            });
             return;
         };
         self.state().session = Some(Session::new(token));
