@@ -153,7 +153,7 @@ export function ConfirmDialog({
   );
 }
 
-const KEYS: Array<[string, string]> = [
+export const KEYS: ReadonlyArray<readonly [string, string]> = [
   ["Ctrl+K", "Search files, folders, settings and actions"],
   ["Ctrl+U", "Upload files"],
   ["Ctrl+Shift+U", "Upload a folder"],
