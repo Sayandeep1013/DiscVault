@@ -36,6 +36,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The live driver's own checks (its env guard) run with `cargo test`.
+[[example]]
+name = "e2e_folders"
+test = true
+
 [dev-dependencies]
 wiremock.workspace = true
 tempfile.workspace = true

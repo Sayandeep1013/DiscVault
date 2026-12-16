@@ -19,6 +19,10 @@
 //! `<work folder>/down-<stamp>/`. Prints one line per step, `STEP <name> ok
 //! <detail>` or `STEP <name> FAIL <detail>`, and exits 1 at the first failure.
 
+// `cargo test` builds it as a test (its own checks below), where `main` and
+// what only it calls aren't used
+#![cfg_attr(test, allow(unused))]
+
 use std::{
     collections::HashMap,
     io::Read,
@@ -211,9 +215,17 @@ fn trouble(t: &TransferRow) -> Option<String> {
     }
 }
 
+/// A setting that is there and not blank. A blank `DISCVAULT_DATA_DIR=` or
+/// `DISCVAULT_PROFILE=` counts as unset by the app, which would then use the
+/// real account's data: the driver refuses it.
+fn given(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 || std::env::var("DISCVAULT_PROFILE").is_err() || std::env::var("DISCVAULT_DATA_DIR").is_err() {
+    if args.len() < 2 || !given(std::env::var_os("DISCVAULT_PROFILE")) || !given(std::env::var_os("DISCVAULT_DATA_DIR"))
+    {
         eprintln!("usage: set DISCVAULT_PROFILE, DISCVAULT_DATA_DIR, DISCVAULT_BROWSER; e2e_folders <work folder> [--drive <id>] [--keep-signed-in]");
         return ExitCode::from(2);
     }
@@ -459,4 +471,17 @@ fn run(work: PathBuf, drive: Option<String>, keep_signed_in: bool) -> Result<(),
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::given;
+
+    #[test]
+    fn a_blank_setting_counts_as_not_given() {
+        assert!(!given(None));
+        assert!(!given(Some("".into())));
+        assert!(!given(Some("  ".into())));
+        assert!(given(Some("e2e".into())));
+    }
 }
