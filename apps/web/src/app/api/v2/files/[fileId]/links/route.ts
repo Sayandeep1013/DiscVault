@@ -6,6 +6,7 @@ import { MAX_LINKS, PieceError, pieceLinks } from "@/lib/file-pieces";
 import { DiscordBusyError } from "@/lib/discord-http";
 import { busyMessage } from "@/lib/messages";
 import { redact } from "@/lib/webhook";
+import { noteOpened } from "@/lib/recent";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ file
     return NextResponse.json({ error: "from and count must name pieces of this file" }, { status: 400 });
   }
   try {
-    return NextResponse.json({ links: await pieceLinks(row, ctx.userId, from, count) });
+    const links = await pieceLinks(row, ctx.userId, from, count);
+    if (from === 0) noteOpened(ctx.userId, row.id); // the start of a download: Recent
+    return NextResponse.json({ links });
   } catch (err) {
     if (err instanceof DiscordBusyError) {
       return NextResponse.json({ error: busyMessage(err.waitMinutes === null ? null : String(err.waitMinutes)) }, { status: 503 });

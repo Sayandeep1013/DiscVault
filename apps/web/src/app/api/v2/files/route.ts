@@ -3,7 +3,10 @@ import { getAuthContext } from "@/lib/auth";
 import {
   ensureSpaceMember, getActiveWebhookVault, getGuildMembership, listActiveWebhookVaults, listVaultFiles, saveVaultFile,
 } from "@/lib/db";
-import { canEditFile, uploadRefusal } from "@/lib/access";
+import { uploadRefusal } from "@/lib/access";
+import { listTrashedFiles } from "@/lib/drive-db";
+import { fileJson } from "@/lib/file-json";
+import { schedulePurge } from "@/lib/trash";
 import { normalizeFolder } from "@/lib/folders";
 import { checkVaultManifest } from "@/lib/manifest-check";
 import { LEFT_MESSAGE, REMOVED_MESSAGE } from "@/lib/server-invites";
@@ -11,32 +14,28 @@ import { LEFT_MESSAGE, REMOVED_MESSAGE } from "@/lib/server-invites";
 export const dynamic = "force-dynamic";
 
 // The library, with who posted each file, so the app knows which ones it can
-// fetch and delete through its own webhooks and which need the server.
-// postedBy "this-vault" means posted by the caller's newest active vault: the
-// one webhook desktop 0.1.2 holds and fetches every "this-vault" file through.
-// Newer clients match each file's webhookId against GET /api/v2/vault's vaults[].
+// fetch and delete through its own webhooks and which need the server (see
+// lib/file-json.ts). Files in Trash are never listed here, so old clients
+// don't see them; ?trash=1 lists only those the caller may restore or delete
+// for good, with trashedAt, trashedBy and trashedWith.
 export async function GET(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  schedulePurge();
 
+  if (req.nextUrl.searchParams.get("trash") === "1") {
+    const [vault, trashed] = await Promise.all([getActiveWebhookVault(ctx.userId), listTrashedFiles(ctx.userId)]);
+    return NextResponse.json({
+      files: trashed.map((f) => ({
+        ...fileJson(f, ctx.userId, vault?.webhookId ?? null),
+        trashedAt: f.trashedAt,
+        trashedBy: f.trashedBy,
+        trashedWith: f.trashedWith,
+      })),
+    });
+  }
   const [vault, files] = await Promise.all([getActiveWebhookVault(ctx.userId), listVaultFiles(ctx.userId)]);
-  return NextResponse.json({
-    files: files.map((f) => {
-      const canEdit = canEditFile(ctx.userId, { ownerId: f.ownerId, spaceOwnerId: f.spaceOwnerId ?? null });
-      return {
-        manifest: f.manifest,
-        postedBy: f.webhookId ? (f.webhookId === vault?.webhookId ? "this-vault" : "old-vault") : "bot",
-        canDelete: canEdit,
-        addedAt: f.createdAt,
-        serverId: f.serverId ?? null,
-        folder: f.folder ?? "",
-        folderId: f.folderId ?? null,
-        uploader: f.ownerId ? { id: f.ownerId, name: f.uploaderName ?? "Unknown" } : null,
-        webhookId: f.webhookId ?? null,
-        canEdit,
-      };
-    }),
-  });
+  return NextResponse.json({ files: files.map((f) => fileJson(f, ctx.userId, vault?.webhookId ?? null)) });
 }
 
 // Saves a finished upload. Where the pieces live is taken from the caller's own

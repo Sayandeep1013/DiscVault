@@ -9,6 +9,7 @@ import { redact } from "@/lib/webhook";
 import { createDiscordClient } from "@discvault/discord-adapter";
 import { parseManifest, hashBuffer } from "@discvault/core";
 import type { ChunkMeta, Manifest } from "@discvault/core";
+import { noteOpened } from "@/lib/recent";
 import { Routes } from "discord-api-types/v10";
 
 export const dynamic = "force-dynamic";
@@ -120,6 +121,7 @@ export async function GET(
     }
   }
   if (req.nextUrl.searchParams.has("check")) return NextResponse.json({ ok: true });
+  if (row) noteOpened(ctx.userId, row.id); // Recent
 
   // Stream chunks one by one directly to the browser.
   // This keeps server RAM usage at ~1 chunk (9 MB) at a time regardless of file size.

@@ -30,6 +30,7 @@ vi.mock("next/server", async (orig) => ({
   after: (fn: () => Promise<unknown>) => { pending.push(fn()); },
 }));
 vi.mock("@/lib/db", () => ({
+  dbQuery: vi.fn(async () => []), // Recent (drive-db): not modelled here
   getUserBySession: vi.fn(async () => session && { source: "desktop", ...session, username: "t", avatar: null }),
   getBotConfig: vi.fn(async () => null),
   getFileRow: vi.fn(async () => row),

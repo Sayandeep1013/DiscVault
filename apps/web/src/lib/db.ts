@@ -246,7 +246,28 @@ async function db(): Promise<Pool> {
       ALTER TABLE files ADD COLUMN IF NOT EXISTS trashed_with TEXT;
       CREATE INDEX IF NOT EXISTS files_trashed_idx ON files (trashed_at) WHERE trashed_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS files_trashed_with_idx ON files (trashed_with) WHERE trashed_with IS NOT NULL;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS purge_attempts INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS purge_next_at TEXT;
     `));
+    // Starred and Recent (F4). A star names a file or a folder; a recent is a
+    // file the user opened or downloaded, the last 200 per user.
+    await withRetry(() => pool().query(`
+      CREATE TABLE IF NOT EXISTS stars (
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        item_kind   TEXT NOT NULL,
+        item_id     TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (user_id, item_kind, item_id)
+      );
+      CREATE TABLE IF NOT EXISTS recents (
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        file_id     TEXT NOT NULL,
+        opened_at   TEXT NOT NULL,
+        PRIMARY KEY (user_id, file_id)
+      );
+      CREATE INDEX IF NOT EXISTS recents_user_idx ON recents (user_id, opened_at DESC);
+    `));
+    await setUpSearch();
     // Backfill: a server for every guild that has a vault, owned by the user who
     // connected first, and an active member row for everyone with a vault there.
     // Idempotent; existing rows (a removed member, a renamed server) are kept.
@@ -257,6 +278,42 @@ async function db(): Promise<Pool> {
     await runBackfill();
   }
   return resilientPool(pool());
+}
+
+/**
+ * Search (F5) uses pg_trgm when the database has it or lets us add it (Neon
+ * does): trigram indexes make substring matches fast and catch typos. Where
+ * CREATE EXTENSION is refused, search falls back to plain ILIKE, with the
+ * same matches for exact text and no typo matching.
+ */
+let _searchMode: "trgm" | "ilike" = "ilike";
+
+async function setUpSearch(): Promise<void> {
+  try {
+    await pool().query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`);
+  } catch (err) {
+    console.warn("[db] pg_trgm can't be added here; search uses ILIKE:", err instanceof Error ? err.message : String(err));
+  }
+  try {
+    const { rows } = await pool().query(`SELECT 1 AS ok FROM pg_extension WHERE extname = 'pg_trgm'`);
+    _searchMode = rows.length > 0 ? "trgm" : "ilike";
+    if (_searchMode === "trgm") {
+      await pool().query(`
+        CREATE INDEX IF NOT EXISTS files_title_trgm_idx ON files USING gin (lower(title) gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS files_folder_trgm_idx ON files USING gin (lower(folder) gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS folders_name_trgm_idx ON folders USING gin (lower(name) gin_trgm_ops);
+      `);
+    }
+  } catch (err) {
+    _searchMode = "ilike";
+    console.error("[db] search indexes failed; search uses ILIKE:", err);
+  }
+}
+
+/** How search matches text on this database: "trgm" (pg_trgm) or "ilike". Read after the first query. */
+export async function searchMode(): Promise<"trgm" | "ilike"> {
+  await db();
+  return _searchMode;
 }
 
 /** Closes the pool (tests, shutdown). The next call opens a new one and checks the schema again. */
@@ -878,6 +935,8 @@ export interface VaultFileEntry {
   uploaderName?: string | null;
   /** The live folder row of `folder` (null at the top level, or in a guild with no server) */
   folderId?: string | null;
+  /** The caller starred it */
+  starred?: boolean;
 }
 
 /**
@@ -886,7 +945,7 @@ export interface VaultFileEntry {
  * here as SQL and through userHasGuild / memberSpaceIds in code. `user` and
  * `guild` are SQL expressions (a parameter or a column).
  */
-function activeMemberOfGuild(user: string, guild: string): string {
+export function activeMemberOfGuild(user: string, guild: string): string {
   return `EXISTS (SELECT 1 FROM space_members am JOIN spaces asp ON asp.id = am.space_id
     WHERE asp.guild_id = ${guild} AND am.user_id = ${user} AND am.status = 'active')`;
 }
@@ -898,7 +957,8 @@ function activeMemberOfGuild(user: string, guild: string): string {
 export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> {
   const { rows } = await (await db()).query(
     `SELECT f.manifest_json, f.owner_id, f.guild_id, f.webhook_id, f.created_at, f.folder,
-            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name, fo.id AS folder_id
+            sp.id AS space_id, sp.owner_id AS space_owner_id, u.username AS uploader_name, fo.id AS folder_id,
+            EXISTS (SELECT 1 FROM stars st WHERE st.user_id = $1 AND st.item_kind = 'file' AND st.item_id = f.id) AS starred
      FROM files f
      LEFT JOIN spaces sp ON sp.guild_id = f.guild_id
      LEFT JOIN users u ON u.id = f.owner_id
@@ -911,7 +971,7 @@ export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> 
   return (rows as Array<{
     manifest_json: string; owner_id: string | null; guild_id: string; webhook_id: string | null; created_at: string;
     folder?: string | null; space_id?: string | null; space_owner_id?: string | null; uploader_name?: string | null;
-    folder_id?: string | null;
+    folder_id?: string | null; starred?: boolean;
   }>).map((r) => ({
     manifest: JSON.parse(r.manifest_json) as Manifest,
     ownerId: r.owner_id,
@@ -923,6 +983,7 @@ export async function listVaultFiles(userId: string): Promise<VaultFileEntry[]> 
     spaceOwnerId: r.space_owner_id ?? null,
     uploaderName: r.uploader_name ?? null,
     folderId: r.folder_id ?? null,
+    starred: r.starred === true,
   }));
 }
 
@@ -931,6 +992,8 @@ export interface FileMeta {
   guildId: string;
   manifestChannelId: string | null;
   manifestMessageId: string | null;
+  /** Checked with normalizeFolder; '' is the top level. Only set when the file is new. */
+  folder?: string;
 }
 
 /**
@@ -943,25 +1006,41 @@ export interface FileMeta {
  */
 export async function saveFile(manifest: Manifest, meta?: FileMeta): Promise<"saved" | "conflict"> {
   const guildId = meta?.guildId ?? manifest.chunks[0]?.discordGuildId ?? null;
-  const { rows } = await (await db()).query(
-    `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
-                        owner_id, guild_id, manifest_channel_id, manifest_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-     ON CONFLICT(id) DO UPDATE SET
-       manifest_json = ${KEEP_TITLE},
-       guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
-       manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
-       manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
-     WHERE files.owner_id IS NOT DISTINCT FROM EXCLUDED.owner_id
-       AND files.deleted_at IS NULL
-       AND files.webhook_id IS NULL
-     RETURNING id`,
-    [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
-     manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
-     manifest.createdAt, JSON.stringify(manifest),
-     meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null]
-  );
-  return rows.length > 0 ? "saved" : "conflict";
+  const folder = meta?.folder ?? "";
+  const insert = async (c: Queryable) => {
+    const { rows } = await c.query(
+      `INSERT INTO files (id, title, filename, size, mime_type, total_chunks, file_sha256, created_at, manifest_json,
+                          owner_id, guild_id, manifest_channel_id, manifest_message_id, folder)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       ON CONFLICT(id) DO UPDATE SET
+         manifest_json = ${KEEP_TITLE},
+         guild_id = COALESCE(files.guild_id, EXCLUDED.guild_id),
+         manifest_channel_id = COALESCE(files.manifest_channel_id, EXCLUDED.manifest_channel_id),
+         manifest_message_id = COALESCE(files.manifest_message_id, EXCLUDED.manifest_message_id)
+       WHERE files.owner_id IS NOT DISTINCT FROM EXCLUDED.owner_id
+         AND files.deleted_at IS NULL
+         AND files.webhook_id IS NULL
+       RETURNING id, (xmax = 0) AS inserted`,
+      [manifest.fileId, manifest.title, manifest.originalFilename, manifest.size,
+       manifest.mimeType, manifest.totalChunks, manifest.fileSha256,
+       manifest.createdAt, JSON.stringify(manifest),
+       meta?.ownerId ?? null, guildId, meta?.manifestChannelId ?? null, meta?.manifestMessageId ?? null, folder]
+    );
+    return rows[0] as { id: string; inserted?: boolean } | undefined;
+  };
+  if (!folder || !guildId) return (await insert(await db())) ? "saved" : "conflict";
+  // Into a folder (a website folder upload): as saveVaultFile, the folder rows
+  // are made in the same transaction, in the stored case of existing ones.
+  return withTx(async (c) => {
+    const spaceId = await lockSpaceOfGuild(c, guildId, "share");
+    const row = await insert(c);
+    if (!row) return "conflict";
+    if (row.inserted && spaceId) {
+      const stored = (await ensureFolderPaths(c, spaceId, [folder], meta?.ownerId ?? null)).get(folder)!.path;
+      if (stored !== folder) await c.query(`UPDATE files SET folder = $2 WHERE id = $1`, [row.id, stored]);
+    }
+    return "saved";
+  });
 }
 
 // Every live file in the servers where this user is an active member, plus their
@@ -1527,6 +1606,24 @@ export async function acceptInvite(
   );
   const r = rows[0] as { space_id: string; joined: boolean } | undefined;
   return r ? { spaceId: r.space_id, joined: r.joined === true } : null;
+}
+
+/**
+ * Deletes for good a file that is still in Trash from the same trashing
+ * (`trashedAt` as it was read), and for the purge, in Trash since before
+ * `cutoff`. False when it was restored, trashed again or deleted meanwhile:
+ * then nothing changes and its pieces must stay.
+ */
+export async function markTrashedFileDeleted(fileId: string, trashedAt: string, cutoff: string | null = null): Promise<boolean> {
+  const { rows } = await (await db()).query(
+    `UPDATE files SET deleted_at = $1
+     WHERE id = $2 AND deleted_at IS NULL AND trashed_at = $3::text AND ($4::text IS NULL OR trashed_at < $4::text)
+     RETURNING id`,
+    [new Date().toISOString(), fileId, trashedAt, cutoff]
+  );
+  if (rows.length === 0) return false;
+  await (await db()).query(`DELETE FROM upload_state WHERE file_id = $1`, [fileId]);
+  return true;
 }
 
 export async function markFileDeleted(fileId: string): Promise<void> {
