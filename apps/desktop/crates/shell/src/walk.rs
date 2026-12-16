@@ -164,7 +164,7 @@ mod tests {
     fn a_dropped_file_is_its_name_and_size() {
         let s = Scratch::new("file");
         let f = s.file("Act 1.mp4", 1234);
-        let tree = walk(&[f.clone()]).unwrap();
+        let tree = walk(std::slice::from_ref(&f)).unwrap();
         assert_eq!(rows(&tree), vec![("Act 1.mp4", 1234)]);
         assert_eq!(
             tree.entries[0].source,
