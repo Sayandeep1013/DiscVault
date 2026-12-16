@@ -1,0 +1,221 @@
+import "@discvault/ui/styles.css";
+import "../src/screens.css";
+import "./gallery.css";
+import { DRIVE_IDS, type DriveBackend, FakeBackend, type FakeBackendOptions, FIXTURE_NOW } from "@discvault/drive";
+import type { Theme } from "@discvault/ui";
+import { StrictMode, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { DriveApp, DriveStore, type Route, type Scene, type StorageLike, useMemoryNav } from "../src";
+import type { UploadEntry } from "../src/lib/pick";
+
+const V = DRIVE_IDS.vault;
+const MB = 1024 * 1024;
+
+/** The series as a folder upload: The Series / Book 1..5 / Session 1..8 / Act 1..8.mp4 (320 files). */
+export function seriesEntries(root = "The Series", books = 5): UploadEntry[] {
+  const out: UploadEntry[] = [];
+  for (let b = 1; b <= books; b++)
+    for (let s = 1; s <= 8; s++)
+      for (let a = 1; a <= 8; a++) {
+        const size = (380 + ((b * 64 + s * 8 + a) * 37) % 330) * MB;
+        out.push({ path: `${root}/Book ${b}/Session ${s}/Act ${a}.mp4`, size, source: { kind: "file", file: new Blob([]) } });
+      }
+  return out;
+}
+
+function memoryStorage(): StorageLike & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return { data, getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) };
+}
+
+interface SceneDef {
+  id: string;
+  title: string;
+  theme?: Theme;
+  route: Route;
+  backend?: FakeBackendOptions;
+  scene?: Scene;
+  /** Runs before the app mounts (sign out, start uploads, fill the cache). */
+  setup?: (b: FakeBackend, storage: StorageLike) => Promise<void>;
+  /** Runs once the app is on screen (uploads, so the app sees their events). */
+  afterMount?: (b: FakeBackend) => Promise<void>;
+  /** The "web" capabilities (no folder download). */
+  web?: boolean;
+}
+
+const series = (...path: string[]): Route => ({ view: "drive", driveId: V, path });
+
+const SCENES: SceneDef[] = [
+  { id: "drive-session", title: "Drive: Session 1, two acts selected, details", route: series("The Series", "Book 1", "Session 1"), scene: { selected: ["file:vv_b1s1a3", "file:vv_b1s1a4"], panel: "details" } },
+  { id: "drive-top", title: "Drive: the top of Sayan's vault", route: series() },
+  { id: "drive-series-dark", title: "The Series, Book 2 selected, details (dark)", theme: "dark", route: series("The Series"), scene: { selected: ["folder:fo_b2"], panel: "details" } },
+  { id: "drive-grid", title: "Grid view: Photos / Goa trip", route: series("Photos", "Goa trip"), scene: { view: "grid" } },
+  { id: "folder-empty", title: "An empty folder", route: series("Backups", "Old phone") },
+  { id: "drive-shared", title: "A drive shared with you (download only)", route: { view: "drive", driveId: DRIVE_IDS.film, path: ["Movies"] }, web: true },
+  { id: "file-details", title: "One file's details and its pieces", route: series(), scene: { selected: ["file:vv_wedding0"], panel: "details" } },
+  { id: "context-menu", title: "Right-click menu", route: series("The Series", "Book 1", "Session 1"), scene: { selected: ["file:vv_b1s1a2"] } },
+  { id: "starred", title: "Starred", route: { view: "starred" } },
+  { id: "recent", title: "Recent", route: { view: "recent" } },
+  { id: "shared", title: "Shared with me", route: { view: "shared" } },
+  { id: "trash", title: "Trash", route: { view: "trash" } },
+  { id: "trash-empty", title: "Trash, empty", route: { view: "trash" }, setup: async (b) => void (await b.emptyTrash()) },
+  { id: "firstrun", title: "First run: signed out", route: { view: "drive", path: [] }, setup: async (b) => b.signOut() },
+  { id: "firstrun-channel", title: "First run: signed in, no channel yet", route: { view: "drive", path: [] }, backend: { fixture: "empty" } },
+  {
+    id: "upload-confirm",
+    title: "Upload a folder: the confirmation",
+    route: series(),
+    scene: { dialog: { kind: "upload", to: { driveId: V, folderId: null }, entries: seriesEntries("The Series", 3), folders: [] } },
+  },
+  {
+    id: "move",
+    title: "Move dialog",
+    route: series("The Series", "Book 1", "Session 1"),
+    scene: { selected: ["file:vv_b1s1a1"] },
+    // the dialog opens with the real item, so the scene fills it in after loading
+  },
+  { id: "search", title: "Search everything (Ctrl+K), dark", theme: "dark", route: series(), scene: { dialog: { kind: "palette", query: "session 3" } } },
+  { id: "search-actions", title: "Ctrl+K finds settings and actions", route: series(), scene: { dialog: { kind: "palette", query: "dark" } } },
+  { id: "members", title: "People in Sayan's vault", route: series(), scene: { dialog: { kind: "members", driveId: V } } },
+  { id: "invite", title: "Invite people", route: series(), scene: { dialog: { kind: "invite", driveId: V } } },
+  { id: "new-folder", title: "New folder", route: series("The Series"), scene: { dialog: { kind: "newFolder", at: { driveId: V, folderId: "fo_series" } } } },
+  { id: "keys", title: "Keyboard shortcuts", route: series(), scene: { dialog: { kind: "keys" } } },
+  {
+    id: "transfers",
+    title: "Uploading: the pieces land, transfers panel",
+    route: series("The Series"),
+    backend: { uploadMsPerPiece: 250 },
+    scene: { panel: "transfers" },
+    afterMount: async (b) => {
+      const files: Array<{ path: string; size: number }> = [];
+      for (let s = 1; s <= 3; s++) for (let a = 1; a <= 8; a++) files.push({ path: `Book 6/Session ${s}/Act ${a}.mp4`, size: (420 + s * 31 + a * 17) * MB });
+      const plan = await b.planUpload({ to: { driveId: V, folderId: "fo_series" }, files });
+      void b.upload(
+        { driveId: V, folderId: "fo_series" },
+        plan.files.map((f) => ({ name: f.name, size: f.size, folder: f.folder, source: { kind: "file" as const, file: new Blob([]) } }))
+      );
+    },
+  },
+  {
+    id: "connecting",
+    title: "Connecting…: the server wakes, saved files stay on screen",
+    route: series("The Series", "Book 1"),
+    backend: { wakeAfterMs: 10 * 60_000 },
+    setup: async (_b, storage) => {
+      // What an earlier visit saved: the same keys the app's cache writes.
+      const warm = new FakeBackend({ now: FIXTURE_NOW });
+      const store = new DriveStore(storage);
+      await store.load("me", () => warm.me());
+      await store.load("drives", () => warm.drives());
+      await store.load(`folders:${V}`, () => warm.folders(V));
+      await store.load(`list:folder:${V}:fo_b1`, () => warm.list({ view: "folder", driveId: V, folderId: "fo_b1" }));
+    },
+  },
+];
+
+declare global {
+  interface Window {
+    __SCENES?: Array<{ id: string; title: string }>;
+    __READY?: boolean;
+  }
+}
+window.__SCENES = SCENES.map(({ id, title }) => ({ id, title }));
+
+function SceneApp({ def, backend, storage, theme }: { def: SceneDef; backend: DriveBackend; storage: StorageLike; theme: Theme }) {
+  const nav = useMemoryNav(def.route);
+  const [scene, setScene] = useState<Scene | undefined>(def.scene);
+  // The move dialog needs the real item: load it, then open the dialog.
+  useEffect(() => {
+    if (def.id !== "move") return;
+    void backend.list({ view: "folder", driveId: V, folderId: "fo_b1s1" }).then((l) => {
+      const act = l.files.find((f) => f.id === "vv_b1s1a1");
+      if (act) setScene({ selected: ["file:vv_b1s1a1"], dialog: { kind: "move", items: [act], from: { driveId: V, folderId: "fo_b1s1" } } });
+    });
+  }, [def.id, backend]);
+  if (def.id === "move" && !scene?.dialog) return null;
+  return (
+    <DriveApp
+      key={scene?.dialog ? "d" : "n"}
+      backend={backend}
+      nav={nav}
+      storage={storage}
+      theme={theme}
+      scene={scene}
+      links={{ setup: "#setup", settings: "#settings", classic: "#classic" }}
+      now={fixtureNow}
+    />
+  );
+}
+
+const fixtureNow = () => FIXTURE_NOW;
+
+function Frame({ def, theme }: { def: SceneDef; theme: Theme }) {
+  const [ready, setReady] = useState<{ backend: FakeBackend; storage: StorageLike } | null>(null);
+  useEffect(() => {
+    const backend = new FakeBackend({
+      now: FIXTURE_NOW,
+      ...(def.web ? { capabilities: { folderDownload: false } } : {}),
+      ...def.backend,
+    });
+    const storage = memoryStorage();
+    void (def.setup?.(backend, storage) ?? Promise.resolve()).then(() => setReady({ backend, storage }));
+  }, [def]);
+  // Let lists load and animations settle before a screenshot.
+  useEffect(() => {
+    if (!ready) return;
+    void def.afterMount?.(ready.backend);
+    const t = setTimeout(() => {
+      window.__READY = true;
+      if (def.id === "context-menu") {
+        const row = document.querySelector<HTMLElement>('[role="row"][aria-selected="true"]');
+        const r = row?.getBoundingClientRect();
+        row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: (r?.left ?? 0) + 180, clientY: (r?.top ?? 0) + 24 }));
+      }
+    }, 600);
+    return () => clearTimeout(t);
+  }, [ready, def]);
+  if (!ready) return null;
+  return <SceneApp def={def} backend={ready.backend} storage={ready.storage} theme={theme} />;
+}
+
+function Index() {
+  return (
+    <main className="sg-index">
+      <h1>DiscVault screens on FakeBackend</h1>
+      <p>
+        Each scene is the whole drive at 1280 × 800, as <code>?scene=&lt;id&gt;</code>. Add <code>&amp;theme=dark</code> or <code>light</code>.
+        Compare with <code>docs/redesign/design/shots/</code>.
+      </p>
+      <ul>
+        {SCENES.map((s) => (
+          <li key={s.id}>
+            <a href={`?scene=${s.id}`}>{s.title}</a> · <a href={`?scene=${s.id}&theme=dark`}>dark</a>
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+
+function App() {
+  const params = new URLSearchParams(location.search);
+  const id = params.get("scene");
+  const def = SCENES.find((s) => s.id === id);
+  if (!def) return <Index />;
+  const theme = (params.get("theme") as Theme | null) ?? def.theme ?? "light";
+  if (params.has("reduce")) document.documentElement.dataset.motion = "reduce";
+  return (
+    <div className="sg-frame">
+      <Frame def={def} theme={theme} />
+    </div>
+  );
+}
+
+const el = document.getElementById("root");
+if (el)
+  createRoot(el).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  );
+

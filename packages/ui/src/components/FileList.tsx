@@ -17,6 +17,7 @@ import { type FileItem, kindIcon, piecesFor, type SortKey, type SortState, sortI
 import { formatCount, formatDate, formatSize } from "../lib/format";
 import { Checkbox } from "./Controls";
 import { SkeletonRows } from "./Feedback";
+import type { IconName } from "../icons";
 import { Icon } from "./Icon";
 import { type MenuAnchor, type MenuEntry, MenuPopup } from "./Menu";
 import { Avatar } from "./People";
@@ -71,6 +72,17 @@ export interface FileCollectionProps {
   style?: CSSProperties;
   /** Extra keys for the host app (Backspace to go up, S to star…), after the list's own. */
   onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
+  /**
+   * One action shown on each row (and tile) on hover, beside "…", so the main thing to do there is
+   * in plain sight: Restore, in Trash. Clicking it calls onMenuAction(id, [item]).
+   */
+  rowAction?: RowAction;
+}
+
+export interface RowAction {
+  id: string;
+  label: string;
+  icon: IconName;
 }
 
 export interface FileListProps extends FileCollectionProps {
@@ -84,6 +96,10 @@ export interface FileListProps extends FileCollectionProps {
   /** Most ticks in a row's piece strip. */
   stripMax?: number;
   now?: Date;
+  /** Header text per column: { modified: "Deleted" }. */
+  columnLabels?: Partial<Record<FileColumn, string>>;
+  /** Track sizes per column: { modified: "minmax(150px, 260px)" }. */
+  columnWidths?: Partial<Record<FileColumn, string>>;
 }
 
 const HEADER_H = 34;
@@ -199,7 +215,10 @@ export function FileList(props: FileListProps) {
     className,
     style,
     now,
+    rowAction,
   } = props;
+  const labelOf = (col: FileColumn) => props.columnLabels?.[col] ?? COL_LABEL[col];
+  const widthOf = (col: FileColumn) => props.columnWidths?.[col] ?? (col === "more" && rowAction ? "132px" : COL_WIDTH[col]);
   const c = useFileCollection(props);
   const uid = useId();
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -236,7 +255,7 @@ export function FileList(props: FileListProps) {
     else if (top + rowHeight > visBottom) el.scrollTop = top + rowHeight - (el.clientHeight || view.height);
   }, [activeIndex, rowHeight, view.height]);
 
-  const template = `22px ${columns.map((col) => COL_WIDTH[col]).join(" ")}`;
+  const template = `22px ${columns.map(widthOf).join(" ")}`;
   const allState = c.sel.selected.size === 0 ? false : c.sel.selected.size === n ? true : "mixed";
 
   const step = (key: string, i: number): number | null => {
@@ -286,13 +305,13 @@ export function FileList(props: FileListProps) {
                 className={cx("dv-filelist__sort", sorted && "is-sorted")}
                 onClick={() => c.setSort({ key, dir: sorted && c.sort.dir === "asc" ? "desc" : "asc" })}
               >
-                {COL_LABEL[col]}
+                {labelOf(col)}
                 {sorted ? <Icon name="arrowUp" size={13} className={cx("dv-filelist__arrow", c.sort.dir === "desc" && "is-desc")} /> : null}
               </button>
             ) : col === "uploader" || col === "more" ? (
-              <span className="dv-visually-hidden">{COL_LABEL[col]}</span>
+              <span className="dv-visually-hidden">{labelOf(col)}</span>
             ) : (
-              COL_LABEL[col]
+              labelOf(col)
             )}
           </div>
         );
@@ -307,7 +326,7 @@ export function FileList(props: FileListProps) {
           <span />
           {columns.map((col) => (
             <span key={col} className={cx("dv-filelist__hcell", (col === "size" || col === "pieces") && "is-end")}>
-              {col === "uploader" || col === "more" ? "" : COL_LABEL[col]}
+              {col === "uploader" || col === "more" ? "" : labelOf(col)}
             </span>
           ))}
         </div>
@@ -382,10 +401,20 @@ export function FileList(props: FileListProps) {
                   </div>
                   {columns.map((col) => (
                     <div key={col} role="gridcell" className={cx("dv-row__cell", `is-${col}`)}>
-                      {cell(col, item, pieces, stripMax, now, (e) => {
-                        e.stopPropagation();
-                        c.openMenuFor(item, e.currentTarget, false);
-                      }, !!props.menu)}
+                      {cell(col, item, pieces, {
+                        stripMax,
+                        now,
+                        hasMenu: !!props.menu,
+                        onMore: (e) => {
+                          e.stopPropagation();
+                          c.openMenuFor(item, e.currentTarget, false);
+                        },
+                        rowAction,
+                        onRowAction: (e) => {
+                          e.stopPropagation();
+                          if (rowAction) props.onMenuAction?.(rowAction.id, [item]);
+                        },
+                      })}
                     </div>
                   ))}
                 </div>
@@ -399,15 +428,16 @@ export function FileList(props: FileListProps) {
   );
 }
 
-function cell(
-  col: FileColumn,
-  item: FileItem,
-  pieces: number,
-  stripMax: number | undefined,
-  now: Date | undefined,
-  onMore: (e: ReactMouseEvent<HTMLElement>) => void,
-  hasMenu: boolean
-): ReactNode {
+interface CellOpts {
+  stripMax: number | undefined;
+  now: Date | undefined;
+  hasMenu: boolean;
+  onMore: (e: ReactMouseEvent<HTMLElement>) => void;
+  rowAction: RowAction | undefined;
+  onRowAction: (e: ReactMouseEvent<HTMLElement>) => void;
+}
+
+function cell(col: FileColumn, item: FileItem, pieces: number, { stripMax, now, hasMenu, onMore, rowAction, onRowAction }: CellOpts): ReactNode {
   switch (col) {
     case "name":
       return (
@@ -448,15 +478,30 @@ function cell(
     case "size":
       return <span className="dv-row__size">{item.size != null ? formatSize(item.size) : ""}</span>;
     case "modified":
-      return <span className="dv-row__date">{item.modified != null ? formatDate(item.modified, now) : ""}</span>;
+      return (
+        <span className="dv-row__date" title={item.dateText}>
+          {item.dateText ?? (item.modified != null ? formatDate(item.modified, now) : "")}
+        </span>
+      );
     case "uploader":
       return item.uploader && item.kind !== "folder" ? <Avatar name={item.uploader.name} color={item.uploader.color} size={22} /> : null;
     case "more":
-      return hasMenu ? (
-        // Pointer shortcut only; keyboard users open the same menu with Shift+F10 on the row.
-        <button type="button" tabIndex={-1} aria-hidden="true" className="dv-row__more" onClick={onMore}>
-          <Icon name="more" size={16} />
-        </button>
-      ) : null;
+      return (
+        <>
+          {rowAction ? (
+            // Also in the menu and the selection bar; this puts it in plain sight on the row.
+            <button type="button" tabIndex={-1} className="dv-row__act" aria-label={`${rowAction.label} ${item.name}`} onClick={onRowAction}>
+              <Icon name={rowAction.icon} size={15} />
+              <span aria-hidden="true">{rowAction.label}</span>
+            </button>
+          ) : null}
+          {hasMenu ? (
+            // Pointer shortcut only; keyboard users open the same menu with Shift+F10 on the row.
+            <button type="button" tabIndex={-1} aria-hidden="true" className="dv-row__more" onClick={onMore}>
+              <Icon name="more" size={16} />
+            </button>
+          ) : null}
+        </>
+      );
   }
 }

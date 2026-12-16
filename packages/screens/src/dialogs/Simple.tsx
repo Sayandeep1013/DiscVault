@@ -1,0 +1,279 @@
+"use client";
+import type { Drive, DriveItem, FolderRef, InvitePreview } from "@discvault/drive";
+import { Button, Dialog, formatCount, KeyHint, TextField } from "@discvault/ui";
+import { type FormEvent, useState } from "react";
+import { useActions } from "../app/actions";
+import { useDrive } from "../app/context";
+
+export function NewFolderDialog({ at, where, onClose }: { at: FolderRef; where: string; onClose: () => void }) {
+  const actions = useActions();
+  const [name, setName] = useState("New folder");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const n = name.trim();
+    if (!n) return setError("A folder needs a name");
+    if (n.includes("/")) return setError('A folder name can\'t contain "/"');
+    setBusy(true);
+    const err = await actions.createFolder(at, n);
+    setBusy(false);
+    if (err) setError(err);
+    else onClose();
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="New folder"
+      description={`In ${where}`}
+      size="s"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy} onClick={() => void submit()}>
+            Make folder
+          </Button>
+        </>
+      }
+    >
+      <form onSubmit={(e) => void submit(e)}>
+        <TextField
+          label="Name"
+          value={name}
+          onChange={(e) => {
+            setName(e.currentTarget.value);
+            setError(null);
+          }}
+          onFocus={(e) => e.currentTarget.select()}
+          error={error ?? undefined}
+          autoComplete="off"
+        />
+      </form>
+    </Dialog>
+  );
+}
+
+export function RenameDialog({ item, onClose }: { item: DriveItem; onClose: () => void }) {
+  const actions = useActions();
+  const [name, setName] = useState(item.name);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const n = name.trim();
+    if (!n) return setError("A name can't be empty");
+    if (item.kind === "folder" && n.includes("/")) return setError('A folder name can\'t contain "/"');
+    if (n === item.name) return onClose();
+    setBusy(true);
+    const err = await actions.rename(item, n);
+    setBusy(false);
+    if (err) setError(err);
+    else onClose();
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={item.kind === "folder" ? "Rename folder" : "Rename file"}
+      description={item.kind === "folder" ? "Everything inside keeps its place." : "Only the name changes. The pieces on Discord stay as they are."}
+      size="s"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy} onClick={() => void submit()}>
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <form onSubmit={(e) => void submit(e)}>
+        <TextField
+          label="Name"
+          value={name}
+          selectStem={item.kind === "file"}
+          onChange={(e) => {
+            setName(e.currentTarget.value);
+            setError(null);
+          }}
+          error={error ?? undefined}
+          autoComplete="off"
+        />
+      </form>
+    </Dialog>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  body,
+  confirm,
+  danger,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  body: string;
+  confirm: string;
+  danger?: boolean;
+  onConfirm: () => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog
+      open
+      role="alertdialog"
+      onClose={onClose}
+      dismissible={!busy}
+      title={title}
+      size="s"
+      footer={
+        <>
+          <Button onClick={onClose} data-autofocus disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            variant={danger ? "danger" : "primary"}
+            busy={busy}
+            onClick={async () => {
+              setBusy(true);
+              await onConfirm();
+              setBusy(false);
+              onClose();
+            }}
+          >
+            {confirm}
+          </Button>
+        </>
+      }
+    >
+      <p className="dv-dialog-p">{body}</p>
+    </Dialog>
+  );
+}
+
+export const KEYS: ReadonlyArray<readonly [string, string]> = [
+  ["Ctrl+K", "Search files, folders, settings and actions"],
+  ["Ctrl+U", "Upload files"],
+  ["Ctrl+Shift+U", "Upload a folder"],
+  ["Ctrl+Shift+N", "New folder"],
+  ["Alt+D", "Type a location"],
+  ["Enter", "Open"],
+  ["Backspace", "Up one folder"],
+  ["F2", "Rename"],
+  ["Del", "Move to Trash"],
+  ["S", "Star or unstar"],
+  ["Ctrl+L", "Copy link"],
+  ["Ctrl+A", "Select everything"],
+  ["Shift+↓", "Select the next one too"],
+  ["Esc", "Clear the selection"],
+  ["Shift+F10", "Open the menu"],
+  ["Ctrl+I", "Details"],
+  ["Ctrl+J", "Transfers"],
+  ["?", "These keys"],
+];
+
+export function KeysDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Dialog open onClose={onClose} title="Keyboard shortcuts" size="m" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+      <dl className="dv-keys">
+        {KEYS.map(([k, what]) => (
+          <div key={k}>
+            <dt>
+              <KeyHint keys={k} size="s" />
+            </dt>
+            <dd>{what}</dd>
+          </div>
+        ))}
+      </dl>
+    </Dialog>
+  );
+}
+
+/** "https://…/join/AbCd…" or the bare code. */
+export function codeFrom(text: string): string | null {
+  const t = text.trim();
+  const m = t.match(/join\/([A-Za-z0-9_-]{12})/) ?? t.match(/^([A-Za-z0-9_-]{12})$/);
+  return m?.[1] ?? null;
+}
+
+export function JoinDialog({ onClose }: { onClose: () => void }) {
+  const { backend, nav, refresh } = useDrive();
+  const [text, setText] = useState("");
+  const [preview, setPreview] = useState<InvitePreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const code = codeFrom(text);
+  const look = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!code) return setError("Paste the whole invite link, or its 12-character code");
+    setBusy(true);
+    try {
+      setPreview(await backend.previewInvite(code));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const join = async () => {
+    if (!code) return;
+    setBusy(true);
+    try {
+      const d: Drive = await backend.acceptInvite(code);
+      refresh();
+      onClose();
+      nav.go({ view: "drive", driveId: d.id, path: [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={preview ? `Join ${preview.driveName}?` : "Join a drive"}
+      description={
+        preview
+          ? `${preview.ownerName}'s drive: ${formatCount(preview.fileCount)} files, ${formatCount(preview.memberCount)} people. You'll be able to download everything in it.`
+          : "Paste the invite link a friend sent you."
+      }
+      size="s"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          {preview ? (
+            <Button variant="primary" icon="userPlus" busy={busy} onClick={() => void join()}>
+              Join
+            </Button>
+          ) : (
+            <Button variant="primary" busy={busy} onClick={() => void look()}>
+              Continue
+            </Button>
+          )}
+        </>
+      }
+    >
+      {preview ? (
+        error ? <p className="dv-field__error">{error}</p> : null
+      ) : (
+        <form onSubmit={(e) => void look(e)}>
+          <TextField
+            label="Invite link"
+            placeholder="https://discvault.onrender.com/join/…"
+            value={text}
+            onChange={(e) => {
+              setText(e.currentTarget.value);
+              setError(null);
+            }}
+            error={error ?? undefined}
+            autoComplete="off"
+          />
+        </form>
+      )}
+    </Dialog>
+  );
+}

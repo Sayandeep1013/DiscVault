@@ -1,0 +1,105 @@
+import type {
+  Account,
+  ActionResult,
+  ConnectionState,
+  Drive,
+  DriveEvent,
+  DriveFolder,
+  DriveId,
+  FolderRef,
+  Invite,
+  InvitePreview,
+  ItemRef,
+  Listing,
+  Member,
+  NewInvite,
+  Place,
+  SearchHit,
+  SearchQuery,
+  UploadItem,
+  UploadPlan,
+  UploadPlanRequest,
+  UserId,
+} from "./types";
+
+/** What this backend can do, so the screens show or explain each action. */
+export interface Capabilities {
+  /** Real paths: drops from Explorer, native pickers, trees recreated on disk (desktop). */
+  localPaths: boolean;
+  /** Transfers keep going after the window closes (desktop tray). */
+  background: boolean;
+  /** Several accounts signed in at once (desktop, T4). */
+  multiAccount: boolean;
+  /** A whole folder downloads as a tree (desktop). The web downloads files one at a time. */
+  folderDownload: boolean;
+  /** The app updates itself (Settings > Updates). */
+  updates: boolean;
+}
+
+/**
+ * The one door from the screens to data (ARCHITECTURE §1.3), shaped by the real server API (F1-F5).
+ * Web: fetch against /api/v2/* with the session cookie. Desktop: Tauri commands into the Rust engine.
+ * Fake: in memory, for tests and the gallery. All three pass `test/contract.ts`.
+ *
+ * Errors are DriveError, with the server's words in `message` (they are written for people).
+ */
+export interface DriveBackend {
+  readonly kind: "web" | "desktop" | "fake";
+  readonly capabilities: Capabilities;
+
+  /* session */
+  /** The signed-in account, or null when signed out. */
+  me(): Promise<Account | null>;
+  /** Resolves once the server answers (it may be waking up); false after `timeoutMs`. Never throws. */
+  ping(timeoutMs?: number): Promise<boolean>;
+  /** Where "Sign in" goes (web: /login). */
+  signInUrl(): string | null;
+  signOut(): Promise<void>;
+
+  /* catalogue */
+  drives(): Promise<Drive[]>;
+  /** Every live folder of a drive, flat, parents before children: the screens build the tree. */
+  folders(driveId: DriveId): Promise<DriveFolder[]>;
+  /** A folder's contents, or Starred, Recent or Trash. */
+  list(place: Place): Promise<Listing>;
+  search(query: SearchQuery): Promise<SearchHit[]>;
+
+  /* changes */
+  /** 409-style clash: DriveError "A folder with this name is already here". */
+  createFolder(at: FolderRef, name: string): Promise<DriveFolder>;
+  rename(item: ItemRef, name: string): Promise<void>;
+  move(items: ItemRef[], to: FolderRef): Promise<ActionResult>;
+  star(items: ItemRef[], on: boolean): Promise<ActionResult>;
+  /** To Trash, for TRASH_DAYS (30) days. */
+  trash(items: ItemRef[]): Promise<ActionResult>;
+  restore(items: ItemRef[]): Promise<ActionResult>;
+  /** Delete for good, from Trash: the pieces leave Discord. */
+  deleteForever(items: ItemRef[]): Promise<ActionResult>;
+  /** Everything in your Trash (or one drive's). */
+  emptyTrash(driveId?: DriveId): Promise<ActionResult>;
+
+  /* sharing */
+  members(driveId: DriveId): Promise<Member[]>;
+  invites(driveId: DriveId): Promise<Invite[]>;
+  /** days: 1, 7, 30 or null (never). maxUses: 1-100 or null. */
+  makeInvite(driveId: DriveId, opts: { days: 1 | 7 | 30 | null; maxUses: number | null }): Promise<NewInvite>;
+  revokeInvite(driveId: DriveId, hint: string): Promise<void>;
+  /** Remove someone (owner), or leave (your own id). */
+  removeMember(driveId: DriveId, userId: UserId): Promise<void>;
+  previewInvite(code: string): Promise<InvitePreview>;
+  acceptInvite(code: string): Promise<Drive>;
+
+  /* transfers */
+  /** Announce a folder upload: makes the folders, says where each file goes. */
+  planUpload(req: UploadPlanRequest): Promise<UploadPlan>;
+  /** Start uploading; progress arrives as "transfer" events. Returns the batch id. */
+  upload(to: FolderRef, items: UploadItem[]): Promise<string>;
+  /** Web: the browser's own download, one file at a time. */
+  download(items: ItemRef[]): Promise<void>;
+  cancel(transferId: string): Promise<void>;
+  retry(transferId: string): Promise<void>;
+
+  /* push */
+  connection(): ConnectionState;
+  subscribe(listener: (e: DriveEvent) => void): () => void;
+}

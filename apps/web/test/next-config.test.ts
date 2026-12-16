@@ -17,3 +17,9 @@ describe("next.config headers", () => {
     expect(withPolicy.map((r) => r.source)).toEqual(["/join/:path*"]);
   });
 });
+
+describe("next.config for the new drive (/drive)", () => {
+  it("compiles the workspace packages it is built from", () => {
+    expect(nextConfig.transpilePackages).toEqual(expect.arrayContaining(["@discvault/ui", "@discvault/drive", "@discvault/screens"]));
+  });
+});

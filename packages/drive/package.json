@@ -1,0 +1,25 @@
+{
+  "name": "@discvault/drive",
+  "version": "0.0.1",
+  "private": true,
+  "description": "DiscVault's DriveBackend interface, the shared DTO types, WebBackend (fetch /api/v2) and FakeBackend (in memory)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["src"],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.4"
+  }
+}

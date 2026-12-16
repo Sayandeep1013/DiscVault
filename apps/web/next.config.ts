@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["pg"],
+  // The new drive (/drive) comes from workspace packages that ship TypeScript source.
+  transpilePackages: ["@discvault/ui", "@discvault/drive", "@discvault/screens"],
   async headers() {
     return [
       {

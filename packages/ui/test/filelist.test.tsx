@@ -156,6 +156,28 @@ describe("FileList", () => {
     expect(onMenuAction).toHaveBeenCalledWith("download", [expect.objectContaining({ name: "Act 3.mp4" }), expect.objectContaining({ name: "Act 4.mp4" })]);
   });
 
+  it("draws a row action, custom date text and header labels (Trash)", async () => {
+    const user = userEvent.setup();
+    const onMenuAction = vi.fn();
+    const items: FileItem[] = [{ id: "d", name: "Old draft.docx", kind: "doc", size: 48_211, modified: "2026-12-13T12:00:00Z", dateText: "Deleted 13 Dec · gone in 27 days" }];
+    render(
+      <FileList
+        label="Trash"
+        items={items}
+        menu={() => []}
+        onMenuAction={onMenuAction}
+        rowAction={{ id: "restore", label: "Restore", icon: "restore" }}
+        columnLabels={{ modified: "Deleted" }}
+      />
+    );
+    expect(screen.getByRole("columnheader", { name: /Deleted/ })).toBeInTheDocument();
+    expect(screen.getByText("Deleted 13 Dec · gone in 27 days")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Restore Old draft.docx" }));
+    expect(onMenuAction).toHaveBeenCalledWith("restore", [items[0]]);
+    // the click acts on that row only; it doesn't select it
+    expect(selectedNames()).toEqual([]);
+  });
+
   it("shows skeleton rows while loading and the empty state when there is nothing", () => {
     const { rerender } = render(<FileList label="Files" items={[]} loading />);
     expect(screen.getByRole("status", { name: "Loading Files" })).toHaveAttribute("aria-busy", "true");
@@ -180,5 +202,14 @@ describe("FileGrid", () => {
     expect(sel).toHaveLength(2);
     expect(sel[0]).toContain("Act 1.mp4");
     expect(sel[1]).toContain("Act 2.mp4");
+  });
+
+  it("puts the row action on each tile", async () => {
+    const user = userEvent.setup();
+    const onMenuAction = vi.fn();
+    const items = acts(2);
+    render(<FileGrid label="Trash" items={items} onMenuAction={onMenuAction} rowAction={{ id: "restore", label: "Restore", icon: "restore" }} />);
+    await user.click(screen.getByRole("button", { name: "Restore Act 2.mp4" }));
+    expect(onMenuAction).toHaveBeenCalledWith("restore", [items[1]]);
   });
 });

@@ -68,6 +68,93 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: "1"
 
+      # Smoke test of the built site: next start, its pages headless with the API mocked in the
+      # browser, no page errors allowed. Artifact: web-shots.
+      - name: Install Chromium for the site smoke test
+        run: pnpm --filter @discvault/screens exec playwright install --with-deps chromium
+
+      - name: Smoke test the website (next start, mocked API)
+        run: pnpm --filter @discvault/screens site-shots
+
+      - name: Upload the website screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-shots
+          path: packages/screens/site-shots/
+          if-no-files-found: warn
+
+  # The drive data layer (packages/drive): DriveBackend, WebBackend, FakeBackend, contract tests.
+  drive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies (packages/drive only)
+        run: pnpm install --no-frozen-lockfile --filter @discvault/drive
+
+      - name: Typecheck
+        run: pnpm --filter @discvault/drive typecheck
+
+      - name: Test (contract tests on FakeBackend and WebBackend)
+        run: pnpm --filter @discvault/drive test
+
+  # The drive screens (packages/screens) on FakeBackend: typecheck, component tests, the gallery as
+  # one HTML file and a headless screenshot of every scene. Artifacts: screens-gallery, screens-shots.
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Install dependencies (packages/screens and what it uses)
+        run: pnpm install --no-frozen-lockfile --filter "@discvault/screens..."
+
+      - name: Typecheck
+        run: pnpm --filter @discvault/screens typecheck
+
+      - name: Test (Testing Library on FakeBackend)
+        run: pnpm --filter @discvault/screens test
+
+      - name: Build the gallery
+        run: pnpm --filter @discvault/screens build:gallery
+
+      - name: Upload the gallery
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-gallery
+          path: packages/screens/dist-gallery/index.html
+          if-no-files-found: error
+
+      - name: Install Chromium for screenshots
+        run: pnpm --filter @discvault/screens exec playwright install --with-deps chromium
+
+      - name: Screenshot every scene
+        run: pnpm --filter @discvault/screens shots
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-shots
+          path: packages/screens/gallery-shots/
+          if-no-files-found: warn
+
   # The design system (packages/ui): typecheck, tests, library build, the gallery as one HTML file,
   # headless screenshots of it, and the brand files. Artifacts: ui-gallery, ui-gallery-screens, ui-brand.
   ui:

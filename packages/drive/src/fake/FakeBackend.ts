@@ -1,0 +1,461 @@
+import type { Capabilities, DriveBackend } from "../backend";
+import {
+  type Account,
+  type ActionResult,
+  type ConnectionState,
+  type Drive,
+  DriveError,
+  type DriveEvent,
+  type DriveFile,
+  type DriveFolder,
+  type DriveId,
+  type FolderRef,
+  type Invite,
+  type InvitePreview,
+  type ItemRef,
+  type Listing,
+  type Member,
+  type NewInvite,
+  type Place,
+  type SearchHit,
+  type SearchQuery,
+  type Transfer,
+  type UploadItem,
+  type UploadPlan,
+  type UploadPlanRequest,
+  type UserId,
+} from "../types";
+import { type Fixture, emptyFixture, piecesOf, PIECE_BYTES, seriesFixture } from "./fixture";
+import { FakeStore, MESSAGES } from "./store";
+
+export interface FakeBackendOptions {
+  /** The data to start from: the seeded series (default), nothing (first run), or your own. */
+  fixture?: Fixture | "series" | "empty";
+  /** Wait this long in every call (default 0). */
+  latencyMs?: number;
+  /** The server "wakes" this long after construction: until then ping() fails and calls wait. */
+  wakeAfterMs?: number;
+  /** How long one 9 MB piece takes to upload (default 0: next tick). */
+  uploadMsPerPiece?: number;
+  capabilities?: Partial<Capabilities>;
+  /** The clock (default: the real one). The seeded fixture's dates are laid out relative to it. */
+  now?: Date | (() => Date);
+}
+
+type Waiter = () => void;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * In memory, scripted: component tests, the gallery and screen work without a server or Rust.
+ * Follows the server's rules (FakeStore) and passes the same contract tests as WebBackend.
+ */
+export class FakeBackend implements DriveBackend {
+  readonly kind = "fake" as const;
+  readonly capabilities: Capabilities;
+  readonly store: FakeStore;
+  private latency: number;
+  private msPerPiece: number;
+  private state: ConnectionState = "connected";
+  private waiters: Waiter[] = [];
+  private listeners = new Set<(e: DriveEvent) => void>();
+  private failures = new Map<string, DriveError>();
+  private transfers = new Map<string, Transfer & { item?: UploadItem }>();
+  private queue: string[] = [];
+  private pumping = false;
+  private seq = 0;
+  private idleWaiters: Waiter[] = [];
+
+  constructor(opts: FakeBackendOptions = {}) {
+    const clock = typeof opts.now === "function" ? opts.now : opts.now ? () => opts.now as Date : () => new Date();
+    const fx = opts.fixture === "empty" ? emptyFixture() : opts.fixture === undefined || opts.fixture === "series" ? seriesFixture(clock()) : opts.fixture;
+    this.store = new FakeStore(fx, clock);
+    this.latency = opts.latencyMs ?? 0;
+    this.msPerPiece = opts.uploadMsPerPiece ?? 0;
+    this.capabilities = {
+      localPaths: false,
+      background: false,
+      multiAccount: false,
+      folderDownload: true,
+      updates: false,
+      ...opts.capabilities,
+    };
+    if (opts.wakeAfterMs && opts.wakeAfterMs > 0) {
+      this.state = "connecting";
+      const t = setTimeout(() => this.setConnection("connected"), opts.wakeAfterMs);
+      (t as unknown as { unref?: () => void }).unref?.();
+    }
+  }
+
+  /* ------------------------------------------------------------ test helpers */
+
+  /** The next call to `method` throws this error (once). */
+  failNext(method: keyof DriveBackend, error: DriveError): void {
+    this.failures.set(String(method), error);
+  }
+
+  setConnection(state: ConnectionState): void {
+    if (this.state === state) return;
+    this.state = state;
+    this.emit({ type: "connection", state });
+    if (state !== "connecting") {
+      const w = this.waiters;
+      this.waiters = [];
+      for (const fn of w) fn();
+    }
+  }
+
+  /** The data as it is now. */
+  snapshot(): { drives: Drive[]; folders: DriveFolder[]; files: DriveFile[]; transfers: Transfer[] } {
+    return {
+      drives: this.store.visibleDrives(),
+      folders: structuredClone(this.store.folders),
+      files: structuredClone(this.store.files),
+      transfers: [...this.transfers.values()].map(({ item: _item, ...t }) => ({ ...t })),
+    };
+  }
+
+  /** Resolves when no upload is queued or running. */
+  whenIdle(): Promise<void> {
+    if (!this.pumping && this.queue.length === 0) return Promise.resolve();
+    return new Promise((r) => this.idleWaiters.push(r));
+  }
+
+  /* ------------------------------------------------------------ plumbing */
+
+  private emit(e: DriveEvent): void {
+    for (const l of [...this.listeners]) l(e);
+  }
+
+  private async call<T>(method: string, fn: () => T): Promise<T> {
+    if (this.latency > 0) await sleep(this.latency);
+    if (this.state === "connecting") await new Promise<void>((r) => this.waiters.push(r));
+    if (this.state === "offline") throw new DriveError("Can't reach DiscVault", 0);
+    const fail = this.failures.get(method);
+    if (fail) {
+      this.failures.delete(method);
+      throw fail;
+    }
+    return fn();
+  }
+
+  private changed(driveId?: DriveId): void {
+    this.emit(driveId ? { type: "changed", driveId } : { type: "changed" });
+  }
+
+  /* ------------------------------------------------------------ session */
+
+  me(): Promise<Account | null> {
+    return this.call("me", () => (this.store.me ? { ...this.store.me, hasDrives: this.store.visibleDrives().length > 0 } : null));
+  }
+
+  async ping(timeoutMs = 8000): Promise<boolean> {
+    if (this.state === "connected") return true;
+    if (this.state === "offline") return false;
+    return new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), timeoutMs);
+      this.waiters.push(() => {
+        clearTimeout(t);
+        resolve(this.state === "connected");
+      });
+    });
+  }
+
+  signInUrl(): string | null {
+    return "/login";
+  }
+
+  signOut(): Promise<void> {
+    return this.call("signOut", () => {
+      this.store.me = null;
+    });
+  }
+
+  /* ------------------------------------------------------------ catalogue */
+
+  drives(): Promise<Drive[]> {
+    return this.call("drives", () => this.store.visibleDrives());
+  }
+
+  folders(driveId: DriveId): Promise<DriveFolder[]> {
+    return this.call("folders", () => this.store.liveFolders(driveId));
+  }
+
+  list(place: Place): Promise<Listing> {
+    return this.call("list", () => {
+      switch (place.view) {
+        case "folder":
+          return this.store.listFolder(place.driveId, place.folderId);
+        case "starred":
+          return this.store.listStarred();
+        case "recent":
+          return this.store.listRecent();
+        case "trash":
+          return this.store.listTrash(place.driveId);
+      }
+    });
+  }
+
+  search(query: SearchQuery): Promise<SearchHit[]> {
+    return this.call("search", () => {
+      if (!query.q.trim() && !query.type && !query.driveId && !query.uploader && !query.after && !query.before && query.minSize == null && query.maxSize == null) {
+        throw new DriveError("Type something to search for, or pick a filter", 400);
+      }
+      return this.store.search(query);
+    });
+  }
+
+  /* ------------------------------------------------------------ changes */
+
+  createFolder(at: FolderRef, name: string): Promise<DriveFolder> {
+    return this.call("createFolder", () => {
+      const f = this.store.createFolder(at, name);
+      this.changed(at.driveId);
+      return f;
+    });
+  }
+
+  rename(item: ItemRef, name: string): Promise<void> {
+    return this.call("rename", () => {
+      this.store.rename(item, name);
+      this.changed();
+    });
+  }
+
+  private act(method: string, fn: () => ActionResult): Promise<ActionResult> {
+    return this.call(method, () => {
+      const r = fn();
+      if (r.done > 0) this.changed();
+      return r;
+    });
+  }
+
+  move(items: ItemRef[], to: FolderRef): Promise<ActionResult> {
+    return this.act("move", () => this.store.move(items, to));
+  }
+  star(items: ItemRef[], on: boolean): Promise<ActionResult> {
+    return this.act("star", () => this.store.star(items, on));
+  }
+  trash(items: ItemRef[]): Promise<ActionResult> {
+    return this.act("trash", () => this.store.trash(items));
+  }
+  restore(items: ItemRef[]): Promise<ActionResult> {
+    return this.act("restore", () => this.store.restore(items));
+  }
+  deleteForever(items: ItemRef[]): Promise<ActionResult> {
+    return this.act("deleteForever", () => this.store.deleteForever(items));
+  }
+  emptyTrash(driveId?: DriveId): Promise<ActionResult> {
+    return this.act("emptyTrash", () => this.store.emptyTrash(driveId));
+  }
+
+  /* ------------------------------------------------------------ sharing */
+
+  members(driveId: DriveId): Promise<Member[]> {
+    return this.call("members", () => this.store.membersOf(driveId));
+  }
+  invites(driveId: DriveId): Promise<Invite[]> {
+    return this.call("invites", () => this.store.invitesOf(driveId));
+  }
+  makeInvite(driveId: DriveId, opts: { days: 1 | 7 | 30 | null; maxUses: number | null }): Promise<NewInvite> {
+    return this.call("makeInvite", () => this.store.makeInvite(driveId, opts));
+  }
+  revokeInvite(driveId: DriveId, hint: string): Promise<void> {
+    return this.call("revokeInvite", () => this.store.revokeInvite(driveId, hint));
+  }
+  removeMember(driveId: DriveId, userId: UserId): Promise<void> {
+    return this.call("removeMember", () => {
+      this.store.removeMember(driveId, userId);
+      this.changed(driveId);
+    });
+  }
+  previewInvite(code: string): Promise<InvitePreview> {
+    return this.call("previewInvite", () => this.store.previewInvite(code));
+  }
+  acceptInvite(code: string): Promise<Drive> {
+    return this.call("acceptInvite", () => {
+      const d = this.store.acceptInvite(code);
+      this.changed(d.id);
+      return d;
+    });
+  }
+
+  /* ------------------------------------------------------------ transfers */
+
+  planUpload(req: UploadPlanRequest): Promise<UploadPlan> {
+    return this.call("planUpload", () => {
+      const plan = this.store.planUpload(req);
+      if (plan.totals.newFolders > 0) this.changed(req.to.driveId);
+      return plan;
+    });
+  }
+
+  upload(to: FolderRef, items: UploadItem[]): Promise<string> {
+    return this.call("upload", () => {
+      this.seq += 1;
+      const batchId = `b${this.seq}`;
+      const drive = this.store.drive(to.driveId);
+      items.forEach((item, i) => {
+        const t: Transfer & { item?: UploadItem } = {
+          id: `${batchId}-${i + 1}`,
+          batchId,
+          direction: "up",
+          name: item.name,
+          driveId: to.driveId,
+          folder: item.folder,
+          size: item.size,
+          bytesDone: 0,
+          pieces: piecesOf(item.size),
+          piecesDone: 0,
+          status: "queued",
+          item,
+        };
+        if (!drive) Object.assign(t, { status: "failed", error: MESSAGES.notMember });
+        else if (!drive.canUpload) Object.assign(t, { status: "failed", error: MESSAGES.noUploadPath });
+        else if (drive.uploadLimitBytes != null && item.size > drive.uploadLimitBytes) {
+          Object.assign(t, { status: "failed", error: tooBig(drive.uploadLimitBytes) });
+        }
+        this.transfers.set(t.id, t);
+        this.publish(t);
+        if (t.status === "queued") this.queue.push(t.id);
+      });
+      void this.pump();
+      return batchId;
+    });
+  }
+
+  private publish(t: Transfer & { item?: UploadItem }): void {
+    const { item: _item, ...plain } = t;
+    this.emit({ type: "transfer", transfer: { ...plain } });
+  }
+
+  private async pump(): Promise<void> {
+    if (this.pumping) return;
+    this.pumping = true;
+    const touched = new Set<DriveId>();
+    try {
+      for (let id = this.queue.shift(); id; id = this.queue.shift()) {
+        const t = this.transfers.get(id);
+        if (!t || t.status !== "queued") continue;
+        await sleep(0);
+        if (t.status !== "queued") continue;
+        const limit = this.store.drive(t.driveId)?.uploadLimitBytes;
+        if (limit != null && t.size > limit) {
+          Object.assign(t, { status: "failed", error: tooBig(limit) });
+          this.publish(t);
+          continue;
+        }
+        t.status = "running";
+        this.publish(t);
+        for (let p = 0; p < t.pieces; p++) {
+          await sleep(this.msPerPiece);
+          if (t.status !== "running") break;
+          t.piecesDone = p + 1;
+          t.bytesDone = Math.min(t.size, (p + 1) * PIECE_BYTES);
+          if (this.msPerPiece > 0 || p === t.pieces - 1) this.publish(t);
+        }
+        if (t.status !== "running") continue;
+        const item = t.item as UploadItem;
+        const file = this.store.addUploadedFile(t.driveId, item.folder, item.name, item.size);
+        t.fileId = file.id;
+        t.status = "done";
+        t.bytesDone = t.size;
+        this.publish(t);
+        touched.add(t.driveId);
+        if (this.queue.length === 0) {
+          for (const d of touched) this.changed(d);
+          touched.clear();
+        }
+      }
+    } finally {
+      this.pumping = false;
+      for (const d of touched) this.changed(d);
+      const w = this.idleWaiters;
+      this.idleWaiters = [];
+      for (const fn of w) fn();
+    }
+  }
+
+  download(items: ItemRef[]): Promise<void> {
+    return this.call("download", () => {
+      this.seq += 1;
+      const batchId = `d${this.seq}`;
+      items.forEach((ref, i) => {
+        const files =
+          ref.kind === "file"
+            ? [this.store.file(ref.id)].filter((f): f is DriveFile => !!f)
+            : this.store.files.filter((f) => !f.trashedAt && f.folderId != null && this.inFolder(f.folderId, ref.id));
+        if (files.length === 0) throw new DriveError(ref.kind === "file" ? MESSAGES.fileNotFound : MESSAGES.folderNotFound, 404);
+        files.forEach((f, j) => {
+          this.store.noteOpened(f.id);
+          const t: Transfer = {
+            id: `${batchId}-${i + 1}-${j + 1}`,
+            batchId,
+            direction: "down",
+            name: f.name,
+            driveId: f.driveId,
+            folder: f.folderPath,
+            size: f.size,
+            bytesDone: f.size,
+            pieces: f.pieces,
+            piecesDone: f.pieces,
+            status: "done",
+            fileId: f.id,
+          };
+          this.transfers.set(t.id, t);
+          this.publish(t);
+        });
+      });
+    });
+  }
+
+  private inFolder(folderId: string, root: string): boolean {
+    const byId = new Map(this.store.folders.map((f) => [f.id, f]));
+    for (let cur = byId.get(folderId); cur; cur = cur.parentId ? byId.get(cur.parentId) : undefined) {
+      if (cur.id === root) return true;
+    }
+    return false;
+  }
+
+  cancel(transferId: string): Promise<void> {
+    return this.call("cancel", () => {
+      const t = this.transfers.get(transferId);
+      if (!t) throw new DriveError("Transfer not found", 404);
+      if (t.status === "queued" || t.status === "running") {
+        t.status = "cancelled";
+        this.queue = this.queue.filter((x) => x !== transferId);
+        this.publish(t);
+      }
+    });
+  }
+
+  retry(transferId: string): Promise<void> {
+    return this.call("retry", () => {
+      const t = this.transfers.get(transferId);
+      if (!t) throw new DriveError("Transfer not found", 404);
+      if (t.status !== "failed" && t.status !== "cancelled") return;
+      Object.assign(t, { status: "queued", error: undefined, piecesDone: 0, bytesDone: 0 });
+      this.publish(t);
+      this.queue.push(t.id);
+      void this.pump();
+    });
+  }
+
+  /* ------------------------------------------------------------ push */
+
+  connection(): ConnectionState {
+    return this.state;
+  }
+
+  subscribe(listener: (e: DriveEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+}
+
+/** The words for a file over the drive's web limit. */
+export function tooBig(limit: number): string {
+  const mb = Math.round(limit / (1024 * 1024));
+  return `Over ${mb} MB: the website takes files up to ${mb} MB here. Use the desktop app for bigger files.`;
+}
