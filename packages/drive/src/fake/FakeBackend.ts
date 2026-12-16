@@ -38,7 +38,7 @@ export interface FakeBackendOptions {
   /** How long one 9 MB piece takes to upload (default 0: next tick). */
   uploadMsPerPiece?: number;
   capabilities?: Partial<Capabilities>;
-  /** The clock (default: the real one). */
+  /** The clock (default: the real one). The seeded fixture's dates are laid out relative to it. */
   now?: Date | (() => Date);
 }
 
@@ -67,7 +67,7 @@ export class FakeBackend implements DriveBackend {
 
   constructor(opts: FakeBackendOptions = {}) {
     const clock = typeof opts.now === "function" ? opts.now : opts.now ? () => opts.now as Date : () => new Date();
-    const fx = opts.fixture === "empty" ? emptyFixture() : opts.fixture === undefined || opts.fixture === "series" ? seriesFixture() : opts.fixture;
+    const fx = opts.fixture === "empty" ? emptyFixture() : opts.fixture === undefined || opts.fixture === "series" ? seriesFixture(clock()) : opts.fixture;
     this.store = new FakeStore(fx, clock);
     this.latency = opts.latencyMs ?? 0;
     this.msPerPiece = opts.uploadMsPerPiece ?? 0;
