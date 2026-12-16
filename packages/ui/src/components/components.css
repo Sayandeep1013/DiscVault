@@ -1294,6 +1294,12 @@ button.dv-crumb:active {
 .dv-progress.is-discrete > i.is-filled {
   background: var(--dv-piece);
 }
+.dv-progress.is-accent.is-running > i.is-filled {
+  background: var(--dv-accent);
+}
+.dv-progress.is-accent.is-running .dv-progress__fill {
+  background: repeating-linear-gradient(90deg, var(--dv-accent) 0 5px, transparent 5px 7px);
+}
 .dv-progress.is-paused .dv-progress__fill {
   background: repeating-linear-gradient(90deg, var(--dv-text-3) 0 5px, transparent 5px 7px);
 }

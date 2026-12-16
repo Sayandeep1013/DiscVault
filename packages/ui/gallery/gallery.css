@@ -601,9 +601,6 @@ body {
   height: 8px;
   margin-top: 12px;
 }
-.g-app__band > i.is-filled {
-  background: var(--dv-accent);
-}
 .g-app__actions {
   display: flex;
   align-items: center;

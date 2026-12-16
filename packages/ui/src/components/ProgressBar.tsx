@@ -13,6 +13,8 @@ export interface ProgressBarProps {
   value?: number;
   status?: "running" | "paused" | "failed" | "done";
   size?: "s" | "m";
+  /** "piece" (marigold): pieces moving. "accent" (ultramarine): pieces stored, as in a folder's header band. */
+  tone?: "piece" | "accent";
   /** Text for screen readers; default "22 of 192 pieces". */
   valueText?: string;
   className?: string;
@@ -20,7 +22,7 @@ export interface ProgressBarProps {
 }
 
 /** Progress that reads as pieces landing: marigold segments on a track, filling linearly. */
-export function ProgressBar({ label, done, total, value, status = "running", size = "m", valueText, className, style }: ProgressBarProps) {
+export function ProgressBar({ label, done, total, value, status = "running", size = "m", tone = "piece", valueText, className, style }: ProgressBarProps) {
   const frac = total ? Math.min(1, Math.max(0, (done ?? 0) / total)) : Math.min(1, Math.max(0, value ?? 0));
   const pct = Math.round(frac * 100);
   const text = valueText ?? (total ? `${formatCount(done ?? 0)} of ${formatCount(total)} pieces` : `${pct}%`);
@@ -34,7 +36,7 @@ export function ProgressBar({ label, done, total, value, status = "running", siz
       aria-valuemax={100}
       aria-valuenow={pct}
       aria-valuetext={text}
-      className={cx("dv-progress", `dv-progress--${size}`, `is-${status}`, discrete && "is-discrete", className)}
+      className={cx("dv-progress", `dv-progress--${size}`, `is-${status}`, tone === "accent" && "is-accent", discrete && "is-discrete", className)}
       style={style}
     >
       {discrete ? (

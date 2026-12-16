@@ -833,7 +833,7 @@ function Composed({ theme }: { theme: "light" | "dark" }) {
                     <b className="dv-num">{totalPieces}</b> pieces on Discord
                   </span>
                 </div>
-                <ProgressBar label="Pieces in this folder" done={96} total={96} status="running" className="g-app__band" />
+                <ProgressBar label="Pieces in this folder" done={96} total={96} tone="accent" className="g-app__band" />
               </div>
               <div className="g-app__actions">
                 <MenuButton
