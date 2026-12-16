@@ -19,37 +19,35 @@ export function exePath(): string {
   return exe;
 }
 
-export type CdpRoute = "env" | "tauri-args";
-/** "shared": Tauri runs on the engine's Tokio runtime (async_runtime::set), as shipped. "own": Tauri's default runtime (test-hooks builds, DISCVAULT_TAURI_RUNTIME=own). */
-export type TauriRuntime = "shared" | "own";
+/**
+ * How WebView2's debugging port is turned on. "tauri-args": Tauri's
+ * additional_browser_args (the shell's test-hooks build reads
+ * DISCVAULT_CDP_PORT). "env": WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, as in
+ * Playwright's WebView2 guide; on windows-latest it opened no port next to
+ * wry's own arguments (ARCHITECTURE §10), so it is only the fallback.
+ */
+export type CdpRoute = "tauri-args" | "env";
 
-const ATTEMPTS: { route: CdpRoute; runtime: TauriRuntime }[] = [
-  { route: "env", runtime: "shared" },
-  { route: "tauri-args", runtime: "shared" },
-  { route: "tauri-args", runtime: "own" },
-];
+const ATTEMPTS: CdpRoute[] = ["tauri-args", "env"];
 
 /**
  * Starts the app against the fake server with its own profile and data
  * folder, with WebView2's remote debugging on, then connects Playwright to
  * the app's page and waits for it to draw.
  *
- * Route "env" is Playwright's WebView2 guide: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
- * Route "tauri-args" sets the port through Tauri's additional_browser_args
- * (the shell's test-hooks build reads DISCVAULT_CDP_PORT). Each attempt that
- * fails is logged (process command lines, or why the page didn't draw) and
- * the next is tried; `notes` says what happened, for the report.
+ * Each attempt that fails is logged (process command lines, or why the page
+ * didn't draw) and the next route is tried; `notes` says what happened.
  */
 export async function launchApp(
   server: string,
   cdpPort: number,
-): Promise<RunningApp & { route: CdpRoute; runtime: TauriRuntime; notes: string[] }> {
+): Promise<RunningApp & { route: CdpRoute; notes: string[] }> {
   const notes: string[] = [];
   const dataDir = mkdtempSync(join(tmpdir(), "dvnext-e2e-"));
-  for (const [i, { route, runtime }] of ATTEMPTS.entries()) {
+  for (const [i, route] of ATTEMPTS.entries()) {
     const last = i === ATTEMPTS.length - 1;
     const port = cdpPort + i;
-    const what = `${route}/${runtime}`;
+    const what = route;
     const child = spawn(exePath(), [], {
       env: {
         ...process.env,
@@ -61,7 +59,6 @@ export async function launchApp(
         ...(route === "env"
           ? { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` }
           : { DISCVAULT_CDP_PORT: String(port) }),
-        ...(runtime === "own" ? { DISCVAULT_TAURI_RUNTIME: "own" } : {}),
       },
       stdio: "ignore",
     });
@@ -113,7 +110,6 @@ export async function launchApp(
       page,
       dataDir,
       route,
-      runtime,
       notes,
       async close() {
         await browser.close().catch(() => {});

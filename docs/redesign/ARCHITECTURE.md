@@ -516,13 +516,18 @@ Sizes: **S** ≈ one PR under 300 changed lines; **M** ≈ one PR of 300-900 lin
 
 ### Phase T2: parity with 0.1.x, then the switch
 
+**Scope change (16 Dec 2026, owner):** DiscVault has no outside users, only the owner and two friends. So there is no long side-by-side period: once T1.5 says go, the Tauri app replaces `crates/app` quickly. Parity with 0.1.x matters less than getting the new drive screens in, so T2.1-T2.3 cover what the three of them use, not every 0.1.4 corner. What still holds:
+- **The update path for the three installed copies.** Velopack, the same `packId DiscVault`, `DiscVault.exe`, and the same feed (section 4.3). `D:\Apps\DiscVault`-style installs update themselves to 0.2.
+- **Staying signed in.** It costs nothing extra: the 0.2 exe runs the same engine code (`platform::read_session`) against the same `DiscVault/session` target and `%APPDATA%\DiscVault`. The one trap is the preview's profile. `crates/shell/src/profile.rs` defaults to profile `next`, with its own credential `DiscVault/session/next` and folder `profiles\next`. T2.5 must drop that default when the bin becomes `DiscVault`, or every copy would sign in again. The `migration` job's credential check (T2.4) catches it. If it ever came to a choice, signing in once after the update is acceptable to the owner.
+- **The preview stays separate until 0.2 replaces 0.1.4.** It keeps profile `next` and never touches the owner's working install.
+
 | # | Work | Size | Check |
 |---|---|---|---|
 | T2.1 | Gate and onboarding: sign-in, Pick the channel, sign-out; the shared `Onboarding` screen. | M | Component tests for every `Gate`/`Step`; e2e-ui sign-in with the fake server. |
 | T2.2 | Downloads (save dialog / default folder, resume from `downloads.json`), delete queue (later Trash), shared-drive screens: members, invites, join, rename, leave. | M | Component tests; e2e-ui download and resume after restart; contract tests. |
 | T2.3 | Tray, close to tray (with the destroy), quit prompt, single instance + args pipe, keep-awake thread, Settings and Updates screen (engine `updates.rs`). | M | e2e-ui close → reopen; the args pipe tested in Rust; `powercfg /requests` during an upload in the e2e-ui job. |
 | T2.4 | `release.yml` on Tauri (`--framework webview2`, new size budget) + the `migration` job (section 4.3). | M | Migration job green: 0.1.4 → 0.2.0-pre, still signed in, unfinished upload listed. |
-| T2.5 | Delete `crates/app` (view, widgets, skin, motion, graphics, tests/screens, snapshots, fonts); rename the bin to `DiscVault`; drop egui, wgpu and rfd. | S | `cargo tree` has no `eframe` or `wgpu`; CI green; size step reports the new exe. |
+| T2.5 | Delete `crates/app` (view, widgets, skin, motion, graphics, tests/screens, snapshots, fonts); rename the bin to `DiscVault`; drop the preview's default profile `next` (`profile.rs`); drop egui, wgpu and rfd. | S | `cargo tree` has no `eframe` or `wgpu`; CI green; size step reports the new exe; the release exe reads `DiscVault/session` (migration job). |
 | T2.6 | Release 0.2.0 once T2.1-T2.5 and a parity checklist (everything 0.1.4 does) pass. No separate beta channel: the migration job is the rehearsal. The owner's `D:\Apps\DiscVault` updates itself. | S | The installed copy updates by itself; stays signed in; the e2e driver live run passes; the owner looks (V2). |
 
 ### Phase T3-T5: the drive features (need the server items F1-F5)
@@ -549,7 +554,7 @@ Sizes: **S** ≈ one PR under 300 changed lines; **M** ≈ one PR of 300-900 lin
    - legacy credentials are never moved or deleted;
    - `--framework webview2` for PCs without the runtime.
 4. Smaller risks:
-   - **Two UIs in the tree for weeks.** Freeze egui to fixes only, and keep T2 short.
+   - **Two UIs in the tree.** Now short: the owner's scope change (16 Dec) drops the side-by-side period. Freeze egui to fixes only.
    - **Next + Vite sharing one package** (`"use client"`, `transpilePackages`, Tailwind content paths). Prove it in T1.3 with one component used by both.
    - **Folder trees can be huge** (thousands of files). Lazy prepare, batch rows, the 10 Hz cap.
    - **Discord account switching for "Add account"** in the browser flow. Test in T4.1.

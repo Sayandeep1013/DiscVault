@@ -53,9 +53,7 @@ fn main() {
         }
     };
     // Tauri's async work runs on the engine's runtime instead of a second one.
-    if shared_runtime() {
-        tauri::async_runtime::set(worker.handle());
-    }
+    tauri::async_runtime::set(worker.handle());
     let shell = Arc::new(Shell {
         commands: worker.commands(),
         bridge: Arc::new(bridge::Bridge::default()),
@@ -99,16 +97,6 @@ fn main() {
             api.prevent_exit();
         }
     });
-}
-
-/// Whether Tauri shares the engine's Tokio runtime. CI's test-hooks build can
-/// turn it off (`DISCVAULT_TAURI_RUNTIME=own`) to compare.
-fn shared_runtime() -> bool {
-    #[cfg(feature = "test-hooks")]
-    if std::env::var("DISCVAULT_TAURI_RUNTIME").is_ok_and(|v| v == "own") {
-        return false;
-    }
-    true
 }
 
 /// The window couldn't be made, most likely because WebView2 is missing

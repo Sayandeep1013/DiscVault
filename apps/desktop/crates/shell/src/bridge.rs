@@ -77,6 +77,11 @@ impl Bridge {
 /// The thread owns the `Worker` (and so its runtime) from here on.
 pub fn spawn(worker: Worker, bridge: Arc<Bridge>, on_change: impl Fn() + Send + 'static) {
     let run = move || {
+        // Take the whole Worker, not just `events`: a closure captures only
+        // the fields it uses (Rust 2021), and the rest of the Worker (its
+        // Tokio runtime, which also runs Tauri's tasks) would be dropped when
+        // `spawn` returns, stopping the engine and the page's asset protocol.
+        let worker = worker;
         let mut coalescer = Coalescer::new(PROGRESS_EVERY);
         loop {
             let wait = coalescer
