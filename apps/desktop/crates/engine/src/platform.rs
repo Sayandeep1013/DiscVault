@@ -48,8 +48,17 @@ pub trait CredentialStore: Send + Sync {
 pub struct SystemCredentials;
 
 /// Saved sign-ins in memory, for tests.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MemoryCredentials(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+/// The targets only: a sign-in never shows up in a log or a failed test's output.
+impl std::fmt::Debug for MemoryCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryCredentials")
+            .field("targets", &self.targets())
+            .finish()
+    }
+}
 
 impl MemoryCredentials {
     fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, String>> {

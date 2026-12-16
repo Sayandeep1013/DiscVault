@@ -24,11 +24,18 @@
 //! The 0.1.x sign-in becomes the first account in place: its credential and
 //! files stay exactly where they are, so an update never signs anyone out and
 //! a 0.1.x copy still works. It goes by [`UNCONFIRMED`] until the server says
-//! who it is ([`AccountStore::confirm`]).
+//! who it is ([`AccountStore::confirm`]). If that sign-in had ended, the
+//! next sign-in takes its place ([`AccountStore::add`]).
+//!
+//! `accounts.json` is written whole (a temporary file renamed over it), and
+//! the list before each save is kept as `accounts.json.bak`. A list that
+//! can't be read is never saved over, and no account's folder is swept away
+//! on its word ([`AccountStore::open`]).
 
 use std::{
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -128,10 +135,74 @@ impl AccountIndex {
         self.active.as_deref().and_then(|id| self.get(id))
     }
 
-    /// An active account that is no longer listed falls back to the first.
-    fn settle_active(&mut self) {
-        if self.active().is_none() {
-            self.active = self.accounts.first().map(|a| a.id.clone());
+    /// The active account stays unless it is no longer listed, or it is
+    /// signed out while another account is signed in: then the first
+    /// signed-in account is shown (else the first, or none).
+    fn settle_active(&mut self, signed_in: impl Fn(&AccountRecord) -> bool) {
+        if self.active().is_some_and(&signed_in) {
+            return;
+        }
+        let next = self
+            .accounts
+            .iter()
+            .find(|a| signed_in(*a))
+            .or_else(|| self.active())
+            .or_else(|| self.accounts.first())
+            .map(|a| a.id.clone());
+        self.active = next;
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How `accounts.json` was read at launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListState {
+    /// Not read yet: saved as usual.
+    Unread,
+    /// Read as saved, or there was none yet: saved as usual, swept at launch.
+    Clean,
+    /// It was damaged (or gone while its backup wasn't): the damaged file was
+    /// set aside and the list started again from the backup, or afresh. Saved
+    /// as usual, but nothing is swept this run.
+    Recovered(String),
+    /// It couldn't be read (another program had it open): nothing is saved
+    /// over it and nothing swept until DiscVault starts again.
+    Held(String),
+}
+
+/// `accounts.json` (or its backup) as read from disk.
+enum Read {
+    Missing,
+    List(AccountIndex),
+    Damaged(String),
+    Unreadable(String),
+}
+
+/// Tries before a list another program holds counts as unreadable.
+const READ_TRIES: u32 = 5;
+
+fn read_list(path: &Path) -> Read {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                return match serde_json::from_slice::<AccountIndex>(&bytes) {
+                    Ok(index) => Read::List(index),
+                    Err(e) => Read::Damaged(e.to_string()),
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
+            Err(e) => {
+                // an antivirus scan or a backup tool can hold it for a moment
+                tries += 1;
+                if tries >= READ_TRIES {
+                    return Read::Unreadable(e.to_string());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 }
@@ -165,6 +236,7 @@ pub struct AccountStore {
     /// The profile's list and folders sit in `profiles\<p>` of the data
     /// folder; false when the data folder is the profile's own already.
     nested: bool,
+    state: Mutex<ListState>,
 }
 
 impl AccountStore {
@@ -177,6 +249,7 @@ impl AccountStore {
             profile,
             creds,
             nested,
+            state: Mutex::new(ListState::Unread),
         }
     }
 
@@ -191,7 +264,7 @@ impl AccountStore {
     /// The app's: `%APPDATA%\DiscVault` (or `DISCVAULT_DATA_DIR`),
     /// `DISCVAULT_PROFILE` and Credential Manager.
     pub fn system() -> Self {
-        let own = std::env::var_os("DISCVAULT_DATA_DIR").is_some_and(|d| !d.is_empty());
+        let own = store::own_data_dir().is_some();
         let s = Self::new(
             store::data_dir(),
             platform::profile(),
@@ -225,6 +298,10 @@ impl AccountStore {
         self.home().join("accounts.json")
     }
 
+    fn backup_file(&self) -> PathBuf {
+        self.home().join("accounts.json.bak")
+    }
+
     fn accounts_root(&self) -> PathBuf {
         self.home().join("accounts")
     }
@@ -237,10 +314,12 @@ impl AccountStore {
         }
     }
 
-    /// The folder an account's files live in.
+    /// The folder an account's files live in. The 0.1.x sign-in's are the
+    /// data folder's own; a profile sharing the data folder keeps its own in
+    /// `profiles\<p>`, never the real account's.
     pub fn dir_of(&self, rec: &AccountRecord) -> PathBuf {
         if rec.is_legacy() {
-            return self.data.clone();
+            return self.home();
         }
         let rel = Path::new(&rec.folder);
         if rel.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -261,17 +340,46 @@ impl AccountStore {
         self.creds.read(&rec.target).is_some()
     }
 
-    /// `accounts.json` as saved; empty when there is none or it can't be read.
-    pub fn load(&self) -> AccountIndex {
-        std::fs::read_to_string(self.index_file())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    /// `accounts.json` as saved; empty when there is none yet. An error when
+    /// it can't be read or is damaged: that is never "no accounts".
+    pub fn load(&self) -> Result<AccountIndex, String> {
+        match read_list(&self.index_file()) {
+            Read::Missing => Ok(AccountIndex::default()),
+            Read::List(index) => Ok(index),
+            Read::Damaged(e) => Err(format!("accounts.json is damaged ({e})")),
+            Read::Unreadable(e) => Err(format!("accounts.json can't be read ({e})")),
+        }
     }
 
+    /// What went wrong reading the list at launch, to tell the user.
+    pub fn trouble(&self) -> Option<String> {
+        match &*lock(&self.state) {
+            ListState::Recovered(why) | ListState::Held(why) => Some(why.clone()),
+            ListState::Unread | ListState::Clean => None,
+        }
+    }
+
+    fn set_state(&self, state: ListState) {
+        *lock(&self.state) = state;
+    }
+
+    /// Writes the list whole. The list it replaces, if it reads, is kept as
+    /// `accounts.json.bak` first. Refused while the list on disk couldn't be
+    /// read at launch.
     pub fn save(&self, index: &AccountIndex) -> Result<(), String> {
+        if let ListState::Held(why) = &*lock(&self.state) {
+            return Err(why.clone());
+        }
         let text = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
-        store::write_whole(&self.index_file(), &text)
+        let file = self.index_file();
+        if let Ok(old) = std::fs::read_to_string(&file) {
+            if serde_json::from_str::<AccountIndex>(&old).is_ok() {
+                if let Err(e) = store::write_whole(&self.backup_file(), &old) {
+                    tracing::warn!("couldn't keep a backup of the account list: {e}");
+                }
+            }
+        }
+        store::write_whole(&file, &text)
     }
 
     fn save_or_warn(&self, index: &AccountIndex) {
@@ -280,17 +388,87 @@ impl AccountStore {
         }
     }
 
+    /// The backup of the list, when it reads.
+    fn backup(&self) -> Option<AccountIndex> {
+        match read_list(&self.backup_file()) {
+            Read::List(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// `accounts.json` at launch, never taken for "no accounts" when it
+    /// can't be read:
+    /// - can't be read (held by another program): the backup (or nothing)
+    ///   is used for this run, and nothing is saved over the list or swept;
+    /// - damaged: it is set aside as `accounts.json.broken-<time>`, and the
+    ///   list starts again from the backup (or afresh), but isn't swept.
+    fn read_at_launch(&self) -> AccountIndex {
+        let file = self.index_file();
+        let (index, state) = match read_list(&file) {
+            Read::List(index) => (index, ListState::Clean),
+            Read::Missing => match self.backup() {
+                Some(index) => (
+                    index,
+                    ListState::Recovered(
+                        "DiscVault's list of accounts was missing, so it was restored from its backup.".into(),
+                    ),
+                ),
+                None => (AccountIndex::default(), ListState::Clean),
+            },
+            Read::Unreadable(e) => (
+                self.backup().unwrap_or_default(),
+                ListState::Held(format!(
+                    "DiscVault couldn't read its list of accounts ({e}), so it won't change it until it's \
+                     started again."
+                )),
+            ),
+            Read::Damaged(e) => {
+                let aside = self.home().join(format!("accounts.json.broken-{}", now_secs()));
+                match std::fs::rename(&file, &aside) {
+                    Ok(()) => {
+                        let backup = self.backup();
+                        let from = if backup.is_some() { "from its backup" } else { "afresh" };
+                        (
+                            backup.unwrap_or_default(),
+                            ListState::Recovered(format!(
+                                "DiscVault's list of accounts was damaged ({e}). It was kept as {} and started \
+                                 again {from}: add any account that's missing.",
+                                aside.display()
+                            )),
+                        )
+                    }
+                    Err(err) => (
+                        self.backup().unwrap_or_default(),
+                        ListState::Held(format!(
+                            "DiscVault's list of accounts is damaged ({e}) and couldn't be set aside ({err}), so \
+                             it won't change it until it's started again."
+                        )),
+                    ),
+                }
+            }
+        };
+        if let ListState::Recovered(why) | ListState::Held(why) = &state {
+            tracing::warn!("{why}");
+        }
+        let restored = matches!(state, ListState::Recovered(_));
+        self.set_state(state);
+        if restored {
+            self.save_or_warn(&index);
+        }
+        index
+    }
+
     /// The accounts at launch. The first time, the 0.1.x sign-in becomes the
     /// first account, in place: its credential and files are neither moved
     /// nor deleted. Safe to run at every launch.
     pub fn open(&self) -> AccountIndex {
-        let mut index = self.load();
+        let mut index = self.read_at_launch();
         let legacy = platform::legacy_target(self.profile());
         let adopted = index.accounts.iter().any(|a| a.target == legacy);
         if !adopted && self.creds.read(&legacy).is_some() {
             let now = now_secs();
             // the name it had, from the library as last seen, until the server says
-            let name = store::load_cache(&self.data).map(|c| c.username).unwrap_or_default();
+            let name = store::load_cache(&self.home()).map(|c| c.username).unwrap_or_default();
             index.accounts.insert(
                 0,
                 AccountRecord {
@@ -306,12 +484,12 @@ impl AccountStore {
             if index.migrated_from.is_none() {
                 index.migrated_from = Some(MIGRATED_FROM.to_owned());
             }
-            index.settle_active();
+            index.settle_active(|r| self.signed_in(r));
             self.save_or_warn(&index);
             return index;
         }
         let before = index.active.clone();
-        index.settle_active();
+        index.settle_active(|r| self.signed_in(r));
         if index.active != before {
             self.save_or_warn(&index);
         }
@@ -319,21 +497,42 @@ impl AccountStore {
     }
 
     /// A new sign-in, saved in the account's own credential. An account
-    /// already here keeps its place and files and gets the new session. The
-    /// first account becomes the active one.
+    /// already here keeps its place and files and gets the new session.
+    ///
+    /// The 0.1.x sign-in, never confirmed, whose session has ended (its
+    /// credential is gone) is a stand-in for whoever signs in next: that
+    /// account takes its place, its credential and its files (what 0.1.x did
+    /// at a new sign-in), or, when that account is listed already, the
+    /// stand-in just goes.
+    ///
+    /// The account signed in becomes the active one when the active one is
+    /// signed out (or there is none).
     pub fn add(&self, index: &mut AccountIndex, who: &Who, token: &str) -> Result<AccountRecord, String> {
         if !valid_id(&who.id) {
             return Err("The DiscVault server sent an account id this app can't use.".into());
         }
         let now = now_secs();
-        let rec = match index.get(&who.id) {
-            Some(known) => AccountRecord {
+        let known = index.get(&who.id).cloned();
+        let ghost = index
+            .accounts
+            .iter()
+            .find(|a| !a.confirmed() && !self.signed_in(a))
+            .cloned();
+        let rec = match (&known, &ghost) {
+            (Some(known), _) => AccountRecord {
                 name: who.name.clone(),
                 avatar: who.avatar.clone().or_else(|| known.avatar.clone()),
                 last_used: now,
                 ..known.clone()
             },
-            None => AccountRecord {
+            (None, Some(ghost)) => AccountRecord {
+                id: who.id.clone(),
+                name: who.name.clone(),
+                avatar: who.avatar.clone(),
+                last_used: now,
+                ..ghost.clone()
+            },
+            (None, None) => AccountRecord {
                 id: who.id.clone(),
                 name: who.name.clone(),
                 avatar: who.avatar.clone(),
@@ -343,16 +542,35 @@ impl AccountStore {
                 last_used: now,
             },
         };
+        let show_it = index
+            .active()
+            .is_none_or(|a| !self.signed_in(a) || ghost.as_ref().is_some_and(|g| g.id == a.id));
+        let had_credential = self.creds.read(&rec.target).is_some();
         self.creds.write(&rec.target, token)?;
         let mut next = index.clone();
-        match next.accounts.iter_mut().find(|a| a.id == rec.id) {
-            Some(known) => *known = rec.clone(),
-            None => next.accounts.push(rec.clone()),
+        match (&known, &ghost) {
+            (None, Some(ghost)) => {
+                if let Some(slot) = next.accounts.iter_mut().find(|a| a.id == ghost.id) {
+                    *slot = rec.clone();
+                }
+            }
+            _ => {
+                if let Some(ghost) = &ghost {
+                    next.accounts.retain(|a| a.id != ghost.id);
+                }
+                match next.accounts.iter_mut().find(|a| a.id == rec.id) {
+                    Some(known) => *known = rec.clone(),
+                    None => next.accounts.push(rec.clone()),
+                }
+            }
         }
-        next.settle_active();
+        if show_it {
+            next.active = Some(rec.id.clone());
+        }
+        next.settle_active(|r| self.signed_in(r));
         if let Err(e) = self.save(&next) {
-            // not listed, so not kept: a new account's credential goes again
-            if index.get(&rec.id).is_none() {
+            // not listed, so not kept: a credential that wasn't there goes again
+            if !had_credential {
                 self.creds.delete(&rec.target);
             }
             return Err(format!("Signed in, but DiscVault couldn't remember the account ({e})."));
@@ -380,6 +598,11 @@ impl AccountStore {
             None
         };
         let rec = index.accounts.iter_mut().find(|a| a.id == old_id)?;
+        if let Some(dup) = duplicate.as_ref().filter(|d| d.target != rec.target) {
+            // its sign-in goes before the list forgets it, so none is ever left
+            // that no listed account owns
+            self.creds.delete(&dup.target);
+        }
         let changed = rec.id != who.id
             || rec.name != who.name
             || (who.avatar.is_some() && rec.avatar != who.avatar)
@@ -396,7 +619,7 @@ impl AccountStore {
         if renamed(&index.active) {
             index.active = Some(who.id.clone());
         }
-        index.settle_active();
+        index.settle_active(|r| self.signed_in(r));
         if changed {
             self.save_or_warn(index);
         }
@@ -422,7 +645,7 @@ impl AccountStore {
         let i = index.accounts.iter().position(|a| a.id == id)?;
         let rec = index.accounts.remove(i);
         self.discard(&rec);
-        index.settle_active();
+        index.settle_active(|r| self.signed_in(r));
         self.save_or_warn(index);
         Some(rec)
     }
@@ -440,16 +663,28 @@ impl AccountStore {
         }
     }
 
-    /// Folders under `accounts\` that no listed account owns: what work that
-    /// ended after a sign-out wrote. Removed at launch.
+    /// Folders under `accounts\` that are proven orphans: no listed account
+    /// owns them, they are named for an account, and that account's sign-in
+    /// is gone too. What work that ended after a sign-out wrote. Removed at
+    /// launch, and only when the list read as saved.
     pub fn sweep(&self, index: &AccountIndex) {
+        if *lock(&self.state) != ListState::Clean {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(self.accounts_root()) else {
             return;
         };
         let owned: Vec<PathBuf> = index.accounts.iter().map(|a| self.dir_of(a)).collect();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() && !owned.contains(&path) {
+            if !path.is_dir() || owned.contains(&path) {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let signed_in = || self.creds.read(&platform::account_target(self.profile(), id)).is_some();
+            if valid_id(id) && !signed_in() {
                 let _ = std::fs::remove_dir_all(&path);
             }
         }
@@ -560,7 +795,7 @@ mod tests {
         assert!(store::transfers_dir(pc.data.path()).join("f1.json").exists());
         assert_eq!(pc.creds.targets(), vec!["DiscVault/session".to_owned()]);
         // saved, and the next launch neither adds it twice nor changes it
-        assert_eq!(s.load(), index);
+        assert_eq!(s.load().unwrap(), index);
         assert_eq!(s.open(), index);
     }
 
@@ -576,12 +811,12 @@ mod tests {
         assert!(first.avatar.is_some());
         assert_eq!(first.target, "DiscVault/session", "the credential keeps its name");
         assert_eq!(index.active.as_deref(), Some("111"));
-        assert_eq!(s.load(), index);
+        assert_eq!(s.load().unwrap(), index);
         assert_eq!(s.open(), index, "not adopted a second time");
         // an unknown account or an unusable id changes nothing
         assert_eq!(s.confirm(&mut index, "nobody", &who("5", "x")), None);
         assert_eq!(s.confirm(&mut index, "111", &who("../x", "x")), None);
-        assert_eq!(s.load(), index);
+        assert_eq!(s.load().unwrap(), index);
     }
 
     #[test]
@@ -606,7 +841,7 @@ mod tests {
         assert_eq!(again.added_at, added.added_at);
         assert_eq!(index.accounts.len(), 2);
         assert_eq!(s.slot(&again).read().as_deref(), Some("token-b2"));
-        assert_eq!(s.load(), index);
+        assert_eq!(s.load().unwrap(), index);
         // the account found by name as well as by id
         assert_eq!(index.find("SAIYAAN1013").map(|a| a.id.as_str()), Some("222"));
         assert_eq!(index.find("111").map(|a| a.name.as_str()), Some("rein1013"));
@@ -656,7 +891,7 @@ mod tests {
             Some("111"),
             "the active account moves to one left"
         );
-        assert_eq!(s.load(), index);
+        assert_eq!(s.load().unwrap(), index);
 
         // the 0.1.x account: its credential goes, the data folder stays
         std::fs::write(pc.data.path().join("settings.json"), "{}").unwrap();
@@ -681,6 +916,9 @@ mod tests {
         s.switch(&mut index, "111");
         let dup = s.confirm(&mut index, UNCONFIRMED, &who("111", "rein1013")).unwrap();
         assert_eq!(dup.target, "DiscVault/account/111");
+        // its sign-in went before the list was saved without it
+        assert_eq!(pc.creds.targets(), vec!["DiscVault/session".to_owned()]);
+        assert_eq!(s.load().unwrap().accounts.len(), 1);
         s.discard(&dup);
         assert_eq!(index.accounts.len(), 1);
         assert_eq!(
@@ -689,7 +927,7 @@ mod tests {
         );
         assert_eq!(index.active.as_deref(), Some("111"));
         assert_eq!(pc.creds.targets(), vec!["DiscVault/session".to_owned()]);
-        assert_eq!(s.load(), index);
+        assert_eq!(s.load().unwrap(), index);
     }
 
     #[test]
@@ -723,6 +961,9 @@ mod tests {
         let t = test.open();
         assert_eq!(t.accounts[0].target, "DiscVault/session/e2e");
         assert_eq!(test.slot(&t.accounts[0]).read().as_deref(), Some("legacy-e2e"));
+        // and its files are the profile's, never the real account's
+        assert_eq!(test.dir_of(&t.accounts[0]), pc.data.path().join("profiles").join("e2e"));
+        assert_eq!(t.accounts[0].name, "", "not named from the real account's library");
         // a profile name with odd characters still stays inside its folder
         assert_eq!(
             pc.store(Some("../x")).home(),
@@ -759,9 +1000,170 @@ mod tests {
         std::fs::create_dir_all(s.dir_of(&b)).unwrap();
         let stray = pc.data.path().join("accounts").join("999");
         std::fs::create_dir_all(stray.join("transfers")).unwrap();
+        // not proven orphans: an account whose sign-in is still here, and a
+        // folder no account would have
+        pc.creds.write("DiscVault/account/333", "token-c").unwrap();
+        let signed_in = pc.data.path().join("accounts").join("333");
+        std::fs::create_dir_all(&signed_in).unwrap();
+        let other = pc.data.path().join("accounts").join("my files");
+        std::fs::create_dir_all(&other).unwrap();
         s.sweep(&index);
         assert!(!stray.exists());
         assert!(s.dir_of(&b).exists());
+        assert!(signed_in.exists());
+        assert!(other.exists());
+    }
+
+    /// rein1013 on 0.1.x and saiyaan1013 added since, each with files.
+    fn two_accounts(pc: &Pc) -> (AccountStore, AccountIndex) {
+        pc.as_0_1_x_left_it(None);
+        let s = pc.store(None);
+        let mut index = s.open();
+        s.confirm(&mut index, UNCONFIRMED, &who("111", "rein1013"));
+        let b = s.add(&mut index, &who("222", "saiyaan1013"), "token-b").unwrap();
+        std::fs::create_dir_all(s.dir_of(&b)).unwrap();
+        std::fs::write(s.dir_of(&b).join("library-cache.json"), "{}").unwrap();
+        s.switch(&mut index, "222");
+        // saved again as it is, so the backup is the same list
+        s.save(&index).unwrap();
+        (s, index)
+    }
+
+    #[test]
+    fn an_unreadable_list_is_never_saved_over_or_swept() {
+        let pc = Pc::new();
+        let (_, before) = two_accounts(&pc);
+        let list = pc.data.path().join("accounts.json");
+        let saved = std::fs::read_to_string(&list).unwrap();
+        // another program has it: here a folder in its place, which can't be read either
+        std::fs::rename(&list, pc.data.path().join("held")).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        let b_dir = pc.data.path().join("accounts").join("222");
+
+        let s = pc.store(None);
+        assert!(s.load().is_err(), "unreadable is not \"no accounts\"");
+        let mut index = s.open();
+        assert!(s.trouble().is_some_and(|t| t.contains("couldn't read")));
+        // this run goes on from the backup, which had both
+        assert_eq!(index.accounts, before.accounts);
+        s.sweep(&index);
+        assert!(b_dir.join("library-cache.json").exists(), "no account's folder swept");
+        assert!(s.save(&index).is_err(), "nothing saved over it");
+        assert!(s.add(&mut index, &who("333", "third"), "token-c").is_err());
+        assert!(!pc.creds.targets().contains(&"DiscVault/account/333".to_owned()));
+        assert_eq!(pc.creds.read("DiscVault/account/222").as_deref(), Some("token-b"));
+
+        // the next launch, the list readable again: as it was
+        std::fs::remove_dir(&list).unwrap();
+        std::fs::rename(pc.data.path().join("held"), &list).unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), saved);
+        let s = pc.store(None);
+        assert_eq!(s.open(), before);
+        assert_eq!(s.trouble(), None);
+    }
+
+    #[test]
+    fn a_damaged_list_is_set_aside_and_restored_from_its_backup() {
+        let pc = Pc::new();
+        let (_, before) = two_accounts(&pc);
+        // one more save, so the backup has both accounts as well
+        let s = pc.store(None);
+        let mut index = s.open();
+        s.switch(&mut index, "111");
+        assert_eq!(
+            pc.store(None).backup().map(|b| b.accounts),
+            Some(before.accounts.clone()),
+            "the list before the last save is kept"
+        );
+        let list = pc.data.path().join("accounts.json");
+        std::fs::write(&list, "{\"accounts\": [{\"id\": ").unwrap();
+        let stray = pc.data.path().join("accounts").join("999");
+        std::fs::create_dir_all(&stray).unwrap();
+
+        let s = pc.store(None);
+        assert!(s.load().is_err());
+        let index = s.open();
+        assert_eq!(index.accounts, before.accounts, "not re-adopted as 0.1.x alone");
+        assert!(s.trouble().is_some_and(|t| t.contains("damaged")));
+        // the damaged file is kept, and the list is whole again
+        let aside: Vec<String> = std::fs::read_dir(pc.data.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("accounts.json.broken-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(s.load().unwrap(), index);
+        // and nothing is swept on its word this run
+        s.sweep(&index);
+        assert!(stray.exists());
+        assert!(pc.data.path().join("accounts").join("222").exists());
+    }
+
+    #[test]
+    fn an_ended_0_1_x_sign_in_is_replaced_by_the_next_sign_in() {
+        // the 3 who use 0.1.x today: the update adopts their sign-in, then the
+        // server says it had ended (the worker forgets it), and they sign in again
+        let pc = Pc::new();
+        pc.as_0_1_x_left_it(None);
+        let s = pc.store(None);
+        let mut index = s.open();
+        assert_eq!(index.active.as_deref(), Some(UNCONFIRMED));
+        pc.creds.delete("DiscVault/session");
+
+        let rec = s.add(&mut index, &who("111", "rein1013"), "token-new").unwrap();
+        assert_eq!(rec.id, "111");
+        assert_eq!(rec.target, "DiscVault/session", "its place: the 0.1.x credential");
+        assert!(rec.is_legacy(), "and the 0.1.x files");
+        assert_eq!(index.accounts, vec![rec.clone()], "no stand-in left behind");
+        assert_eq!(index.active.as_deref(), Some("111"));
+        assert_eq!(s.slot(&rec).read().as_deref(), Some("token-new"));
+        assert_eq!(pc.creds.targets(), vec!["DiscVault/session".to_owned()]);
+        assert_eq!(s.load().unwrap(), index);
+        assert_eq!(s.open(), index, "and the next launch keeps it");
+    }
+
+    #[test]
+    fn an_ended_0_1_x_sign_in_goes_when_a_listed_account_signs_in() {
+        let pc = Pc::new();
+        pc.as_0_1_x_left_it(None);
+        let s = pc.store(None);
+        let mut index = s.open();
+        // added while offline, before the 0.1.x one was confirmed
+        s.add(&mut index, &who("222", "saiyaan1013"), "token-b").unwrap();
+        pc.creds.delete("DiscVault/session");
+        // the next launch shows the account that is still signed in
+        let mut index = s.open();
+        assert_eq!(index.active.as_deref(), Some("222"), "not the signed-out stand-in");
+        let rec = s.add(&mut index, &who("222", "saiyaan1013"), "token-b2").unwrap();
+        assert_eq!(rec.target, "DiscVault/account/222");
+        assert_eq!(index.accounts, vec![rec]);
+        assert_eq!(index.active.as_deref(), Some("222"));
+        assert_eq!(pc.creds.targets(), vec!["DiscVault/account/222".to_owned()]);
+    }
+
+    #[test]
+    fn a_sign_in_from_a_signed_out_account_is_shown() {
+        let pc = Pc::new();
+        let s = pc.store(None);
+        let mut index = s.open();
+        s.add(&mut index, &who("111", "rein1013"), "token-a").unwrap();
+        s.add(&mut index, &who("222", "saiyaan1013"), "token-b").unwrap();
+        assert_eq!(index.active.as_deref(), Some("111"));
+        // rein1013's session ended; its window's Sign in signs in a third account
+        pc.creds.delete("DiscVault/account/111");
+        s.add(&mut index, &who("333", "third"), "token-c").unwrap();
+        assert_eq!(index.active.as_deref(), Some("333"));
+        assert_eq!(index.accounts.len(), 3, "a confirmed account stays listed");
+    }
+
+    #[test]
+    fn test_credentials_never_print_a_sign_in() {
+        let creds = MemoryCredentials::default();
+        creds.write("DiscVault/account/111", "token-secret").unwrap();
+        let shown = format!("{creds:?}");
+        assert!(shown.contains("DiscVault/account/111"), "{shown}");
+        assert!(!shown.contains("token-secret"), "{shown}");
     }
 
     #[test]

@@ -12,13 +12,25 @@ use crate::model::Prefs;
 /// `%APPDATA%\DiscVault`, or a `DiscVault` folder here when Windows doesn't say.
 /// `DISCVAULT_DATA_DIR` puts it elsewhere (a second profile, the live test).
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("DISCVAULT_DATA_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
+    if let Some(dir) = own_data_dir() {
+        return dir;
     }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("DiscVault")
+}
+
+/// `DISCVAULT_DATA_DIR` when it names a folder. Unset, empty or blank
+/// (`DISCVAULT_DATA_DIR=`) all count as not given.
+pub fn own_data_dir() -> Option<PathBuf> {
+    data_dir_from(std::env::var_os("DISCVAULT_DATA_DIR"))
+}
+
+fn data_dir_from(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value
+        .filter(|d| !d.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
 }
 
 /// Unfinished uploads, one `<fileId>.json` each.
@@ -142,6 +154,17 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::model::Skin;
+
+    #[test]
+    fn a_blank_data_dir_counts_as_unset() {
+        assert_eq!(data_dir_from(None), None);
+        assert_eq!(data_dir_from(Some("".into())), None);
+        assert_eq!(data_dir_from(Some("  ".into())), None);
+        assert_eq!(
+            data_dir_from(Some("D:\\x\\DiscVault".into())),
+            Some(PathBuf::from("D:\\x\\DiscVault"))
+        );
+    }
 
     #[test]
     fn settings_survive_a_restart() {
