@@ -708,9 +708,11 @@ export class TauriBackend implements DriveBackend {
 
   /** Every live folder: the paths the files are in, and the drive's own folders (empty ones too). */
   async folders(driveId: DriveId): Promise<DriveFolder[]> {
-    const s = await this.ready();
+    await this.ready();
     const account = this.activeId();
     const [server, stars] = await Promise.all([this.serverFolders(account, driveId), this.stars(account)]);
+    // the library as it is now, after the wait: a rename's Files event may have come meanwhile
+    const s = await this.ready();
     const paths = new Map<string, string>();
     const add = (p: string) => {
       if (!paths.has(p.toLowerCase())) paths.set(p.toLowerCase(), p);
@@ -738,9 +740,11 @@ export class TauriBackend implements DriveBackend {
       case "folder":
         break;
     }
-    const s = await this.ready();
+    await this.ready();
     const account = this.activeId();
     const [server, stars] = await Promise.all([this.serverFolders(account, place.driveId), this.stars(account)]);
+    // the library as it is now, after the wait: a rename's Files event may have come meanwhile
+    const s = await this.ready();
     const at = this.pathOf(place);
     const inDrive = this.filesOf(s, place.driveId);
     const sub = new Map<string, string>();
@@ -768,7 +772,8 @@ export class TauriBackend implements DriveBackend {
   /** What the active account starred and can still see. */
   private async starredList(): Promise<Listing> {
     const account = this.activeId();
-    const [d, s] = await Promise.all([call<EngineListed>("starred", { account }), this.ready()]);
+    const d = await call<EngineListed>("starred", { account });
+    const s = await this.ready();
     const folders = d.folders.map(folderFromEngine);
     const files = d.files.map(fileFromEngine);
     this.remember(account, [...folders, ...files]);
