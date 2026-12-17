@@ -1,52 +1,66 @@
 /**
- * Generates the G3 brand files in assets/brand from the mark's geometry (src/brand/disc.ts):
- * SVG marks, the app icon, PNG sizes, a Windows .ico (16-256 px) and a favicon set.
+ * Generates the brand files in assets/brand from the mark's geometry (src/brand/disc.ts, the one
+ * source of the logo): SVG marks, the app icon, PNG sizes, Windows .ico files (16-256 px), the
+ * favicon set, and the desktop app's icons (apps/desktop: the Tauri shell's icon.ico and the
+ * classic app's .ico, .png and raw 64 px window icon).
  *   pnpm --filter @discvault/ui brand          write everything
  *   pnpm --filter @discvault/ui brand:check    fail if the SVGs on disk differ from the geometry
- * PNG and ICO need @resvg/resvg-js (a dev dependency); CI runs this, the laptop doesn't have to.
+ * PNG and ICO need @resvg/resvg-js (a dev dependency). CI runs this; the laptop doesn't have to.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DISC_SMALL, DISC_STANDARD, type DiscGeometry, discPieces } from "../src/brand/disc";
+import { DISC_STANDARD, discPieces, liftedDots, pixelMark } from "../src/brand/disc";
 
-// The Pieces look: monochrome. The lifted piece is the same ink, lighter (38% over the page).
+// The Pieces look: monochrome. The lifted piece is the same ink, dithered: no grey, no hue.
 const INK = "#0A0A0A";
 const PAPER = "#F2F2EE";
-const LIFT_ON_PAPER = "#A0A09E";
-const LIFT_ON_INK = "#62625F";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const outDir = process.argv.find((a) => a.startsWith("--out="))?.slice(6) ?? join(root, "assets", "brand");
+const customOut = process.argv.find((a) => a.startsWith("--out="))?.slice(6);
+const outDir = customOut ?? join(root, "assets", "brand");
 const check = process.argv.includes("--check");
 
-function mark(g: DiscGeometry, pc: string, lift: string, title: string): string {
-  const paths = discPieces(g)
-    .map((p) => `  <path d="${p.d}" fill="${p.lifted ? lift : pc}"/>`)
-    .join("\n");
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="${title}">\n  <title>${title}</title>\n${paths}\n</svg>\n`;
+const head = (box: number, title: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${box} ${box}" width="${box}" height="${box}" role="img" aria-label="${title}">\n  <title>${title}</title>\n`;
+
+/** The standard mark: seven solid pieces, the lifted one as dots, all in one colour. */
+function mark(colour: string): string {
+  const paths = discPieces(DISC_STANDARD)
+    .filter((p) => !p.lifted)
+    .map((p) => `  <path d="${p.d}" fill="${colour}"/>`);
+  paths.push(`  <path d="${liftedDots(DISC_STANDARD)}" fill="${colour}"/>`);
+  return `${head(32, "DiscVault")}${paths.join("\n")}\n</svg>\n`;
+}
+
+/** The pixel mark (16 px), cell by cell, kept sharp. */
+function pixelSvg(colour: string, tile: boolean): string {
+  const { body, lifted } = pixelMark();
+  const bg = tile ? `  <rect width="16" height="16" rx="3" fill="${INK}"/>\n` : "";
+  return `${head(16, "DiscVault")}${bg}  <path d="${body}${lifted}" fill="${colour}" shape-rendering="crispEdges"/>\n</svg>\n`;
 }
 
 /** The app icon: an ink rounded tile with the reverse mark. */
-function appIcon(g: DiscGeometry, scale: number, rx: number, square = false): string {
+function appIcon(scale: number, rx: number, square = false): string {
   const off = 16 - 16 * scale;
-  const paths = discPieces(g, off, scale)
-    .map((p) => `  <path d="${p.d}" fill="${p.lifted ? LIFT_ON_INK : PAPER}"/>`)
-    .join("\n");
+  const paths = discPieces(DISC_STANDARD, off, scale)
+    .filter((p) => !p.lifted)
+    .map((p) => `  <path d="${p.d}" fill="${PAPER}"/>`);
+  paths.push(`  <path d="${liftedDots(DISC_STANDARD, off, scale)}" fill="${PAPER}"/>`);
   const tile = square ? `<rect width="32" height="32" fill="${INK}"/>` : `<rect width="32" height="32" rx="${rx}" fill="${INK}"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="DiscVault">\n  <title>DiscVault</title>\n  ${tile}\n${paths}\n</svg>\n`;
+  return `${head(32, "DiscVault")}  ${tile}\n${paths.join("\n")}\n</svg>\n`;
 }
 
 const svgs: Record<string, string> = {
-  "mark-colour.svg": mark(DISC_STANDARD, INK, LIFT_ON_PAPER, "DiscVault"),
-  "mark-reverse.svg": mark(DISC_STANDARD, PAPER, LIFT_ON_INK, "DiscVault"),
-  "mark-ink.svg": mark(DISC_STANDARD, INK, LIFT_ON_PAPER, "DiscVault"),
-  "mark-mono.svg": mark(DISC_STANDARD, "currentColor", "currentColor", "DiscVault"),
-  "mark-small.svg": mark(DISC_SMALL, INK, LIFT_ON_PAPER, "DiscVault"),
-  "mark-small-reverse.svg": mark(DISC_SMALL, PAPER, LIFT_ON_INK, "DiscVault"),
-  "app-icon.svg": appIcon(DISC_STANDARD, 0.8, 7.5),
-  "app-icon-small.svg": appIcon(DISC_SMALL, 0.92, 6),
-  "favicon.svg": appIcon(DISC_SMALL, 0.92, 6),
+  "mark-colour.svg": mark(INK),
+  "mark-reverse.svg": mark(PAPER),
+  "mark-ink.svg": mark(INK),
+  "mark-mono.svg": mark("currentColor"),
+  "mark-small.svg": pixelSvg(INK, false),
+  "mark-small-reverse.svg": pixelSvg(PAPER, false),
+  "app-icon.svg": appIcon(0.8, 7.5),
+  "app-icon-small.svg": pixelSvg(PAPER, true),
+  "favicon.svg": pixelSvg(PAPER, true),
 };
 
 if (check) {
@@ -72,8 +86,8 @@ const { Resvg } = await import("@resvg/resvg-js");
 const png = (svg: string, size: number) =>
   Buffer.from(new Resvg(svg, { fitTo: { mode: "width", value: size }, background: "rgba(0,0,0,0)" }).render().asPng());
 
-/** The right drawing for a pixel size: the small geometry up to 24 px. */
-const iconAt = (size: number) => (size <= 24 ? svgs["app-icon-small.svg"] : svgs["app-icon.svg"]) as string;
+/** The right drawing for a pixel size: the pixel mark at 16 px, the standard one above. */
+const iconAt = (size: number) => (size <= 16 ? svgs["app-icon-small.svg"] : svgs["app-icon.svg"]) as string;
 
 /** A .ico holding PNG images (supported by Windows Vista and later, at every size). */
 function ico(sizes: number[]): Buffer {
@@ -108,7 +122,7 @@ writeFileSync(join(outDir, "discvault.ico"), ico([16, 20, 24, 32, 40, 48, 64, 96
 writeFileSync(join(outDir, "favicon.ico"), ico([16, 32, 48]));
 writeFileSync(join(outDir, "favicon-16.png"), png(iconAt(16), 16));
 writeFileSync(join(outDir, "favicon-32.png"), png(iconAt(32), 32));
-writeFileSync(join(outDir, "apple-touch-icon.png"), png(appIcon(DISC_STANDARD, 0.72, 0, true), 180));
+writeFileSync(join(outDir, "apple-touch-icon.png"), png(appIcon(0.72, 0, true), 180));
 writeFileSync(join(outDir, "icon-192.png"), png(svgs["app-icon.svg"] as string, 192));
 writeFileSync(join(outDir, "icon-512.png"), png(svgs["app-icon.svg"] as string, 512));
 writeFileSync(
@@ -129,4 +143,26 @@ writeFileSync(
     2
   )}\n`
 );
+
+// Copies in the apps, when writing into the repo (not with --out).
+const apps = join(root, "..", "..", "apps");
+const web = join(apps, "web", "src", "app");
+if (!customOut && existsSync(web)) {
+  // Next serves these as the site's favicon and Apple touch icon.
+  writeFileSync(join(web, "icon.svg"), svgs["favicon.svg"] as string);
+  writeFileSync(join(web, "favicon.ico"), readFileSync(join(outDir, "favicon.ico")));
+  writeFileSync(join(web, "apple-icon.png"), readFileSync(join(outDir, "apple-touch-icon.png")));
+}
+const desktop = join(apps, "desktop", "crates");
+if (!customOut && existsSync(desktop)) {
+  // The Tauri app's exe, window and tray icon, and the classic app's exe icon (build.rs).
+  const appIco = readFileSync(join(outDir, "discvault.ico"));
+  writeFileSync(join(desktop, "shell", "icons", "icon.ico"), appIco);
+  writeFileSync(join(desktop, "app", "assets", "icon", "discvault.ico"), appIco);
+  writeFileSync(join(desktop, "app", "assets", "icon", "discvault.png"), png(iconAt(256), 256));
+  // The classic app's window and tray icon: 64 x 64 RGBA, no header.
+  const { Resvg: R } = await import("@resvg/resvg-js");
+  const raw = new R(iconAt(64), { fitTo: { mode: "width", value: 64 }, background: "rgba(0,0,0,0)" }).render();
+  writeFileSync(join(desktop, "app", "assets", "icon", "window-64.rgba"), Buffer.from(raw.pixels));
+}
 console.log(`brand files written to ${outDir}`);

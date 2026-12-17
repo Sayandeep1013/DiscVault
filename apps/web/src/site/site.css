@@ -386,27 +386,11 @@ a.dv-btn {
   color: var(--dv-text);
   overflow: hidden;
 }
-/* The only dithered image: black dots on transparent, so the light page shows ink and the dark page
-   (inverted) off-white. Pixelated so the dots stay square. */
+/* The dithered picture (DitherArt draws it in the text colour) runs edge to edge between the name
+   and the claim. */
 .dv-split__dither {
   flex: 1;
-  align-self: center;
-  width: min(560px, 82%);
-  height: auto;
-  min-height: 0;
-  margin: 24px 0;
-  object-fit: contain;
-  image-rendering: pixelated;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-.dv-root[data-theme="dark"] .dv-split__dither {
-  filter: invert(0.95);
-}
-@media (prefers-color-scheme: dark) {
-  .dv-root[data-theme="system"] .dv-split__dither {
-    filter: invert(0.95);
-  }
+  margin: 16px -40px;
 }
 .dv-split__claim {
   max-width: 380px;

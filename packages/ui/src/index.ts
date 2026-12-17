@@ -11,6 +11,7 @@ export { iconNames, iconPaths, type IconName } from "./icons";
 export { Kbd, KeyHint, type KeyHintProps } from "./components/Kbd";
 export { Spinner } from "./components/Spinner";
 export { DiscMark, type DiscMarkProps } from "./components/DiscMark";
+export { DitherArt, type DitherArtProps } from "./components/DitherArt";
 export { Button, IconButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from "./components/Button";
 export { Tooltip, TooltipBubble, type TooltipProps } from "./components/Tooltip";
 export {
@@ -85,5 +86,6 @@ export {
 export { PIECE_BYTES, formatCount, formatDate, formatSize, initials, naturalCompare, piecesOf, plural } from "./lib/format";
 export { ariaKeys, matchKeys, splitKeys } from "./lib/keys";
 export { cx } from "./lib/cx";
-export { DISC_SMALL, DISC_STANDARD, discPieces, type DiscGeometry } from "./brand/disc";
+export { DISC_STANDARD, discPieces, liftedDots, pixelCells, pixelMark, type DiscGeometry } from "./brand/disc";
+export { ditherCells, ditherTone, type DitherOptions } from "./brand/dither";
 export { durations, palette, spaceScale, vars } from "./tokens/tokens";
