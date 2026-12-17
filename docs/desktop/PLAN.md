@@ -1,5 +1,7 @@
 # DiscVault desktop app and bot-free setup: plan
 
+> **This is the plan for the 0.1 app** (Rust and egui, released as 0.1.0 to 0.1.4). Its engine (`vault-core`) and its checks still hold. One of its principles changed in the December redesign: the window of 0.2 is a Tauri web view on the screens shared with the website, so "no web view" no longer holds. See [`docs/redesign/ARCHITECTURE.md`](../redesign/ARCHITECTURE.md) and [`docs/redesign/PLAN.md`](../redesign/PLAN.md).
+
 Status: draft 2, 2026-12-14 (draft 1 reviewed blind, every finding answered in
 section 11). Owner: Sayandeep. Built by Claude, checked by CI and a blind reviewer.
 Evidence referred to below: `docs/desktop/evidence/2026-12-14-webhook-and-theme.md`.

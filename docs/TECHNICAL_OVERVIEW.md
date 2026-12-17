@@ -1,7 +1,7 @@
 # DiscVault — Technical Overview
 ### A developer's walkthrough from problem to production
 
-*Updated 15 Dec 2026. Sections 1-9 tell how the bot-based web app and CLI were built (May-Oct 2026), with the parts that have since changed brought up to date. Sections 10-12 cover what came after: vault channels without a bot, the Discord relay and the Windows app. The desktop plan, with every check and its evidence, is in [`docs/desktop/PLAN.md`](desktop/PLAN.md).*
+*Updated 17 Dec 2026. Sections 1-9 tell how the bot-based web app and CLI were built (May-Oct 2026), with the parts that have since changed brought up to date. Sections 10-12 cover what came after: vault channels without a bot, the Discord relay and the Windows app 0.1. Section 13 is the December redesign: DiscVault as a drive, one UI shared by the website and the Windows app 0.2. Its full design is in [`docs/redesign/ARCHITECTURE.md`](redesign/ARCHITECTURE.md), the plan in [`docs/redesign/PLAN.md`](redesign/PLAN.md), and every merge with its checks in [`docs/redesign/LOG.md`](redesign/LOG.md). The 0.1 desktop plan, with every check and its evidence, is in [`docs/desktop/PLAN.md`](desktop/PLAN.md).*
 
 ---
 
@@ -48,17 +48,20 @@ The project is a **pnpm monorepo** with this structure:
 DiscVault/
 ├── packages/
 │   ├── core/              # Chunker, SHA-256 hashing, manifest schema, file rebuilder
-│   └── discord-adapter/   # Discord REST API client — upload and download chunks (bot path)
+│   ├── discord-adapter/   # Discord REST API client — upload and download chunks (bot path)
+│   ├── ui/                # Design system "Pieces": tokens, components, Geist fonts, logo (section 13)
+│   ├── drive/             # DriveBackend interface + WebBackend + FakeBackend (section 13)
+│   └── screens/           # The drive's screens, shared by the website and the app (section 13)
 ├── apps/
 │   ├── cli/               # Command-line tool: discvault upload / download / list
-│   ├── web/               # Next.js website + API backend
-│   ├── desktop/           # Windows app, Rust (its own Cargo workspace, section 12)
+│   ├── web/               # Next.js website + API backend; serves packages/screens
+│   ├── desktop/           # Windows app: Rust workspace (vault-core, engine, shell, app) + ui/ (sections 12-13)
 │   └── discord-relay/     # Cloudflare Worker for the server's own Discord calls (section 11)
-├── docs/                  # This overview; docs/desktop: plan, user guide, evidence
+├── docs/                  # This overview; docs/redesign: plan, architecture, log; docs/desktop: the 0.1 app
 └── render.yaml            # Deployment config for Render.com
 ```
 
-The monorepo pattern means the core logic — chunking, hashing, manifests — is written once and shared across both the CLI and the web app. The Rust app can't import TypeScript, so it reimplements the same manifest JSON, piece names and piece size, and its tests read the same sample manifests as the TypeScript tests (`packages/core/fixtures`): a file stored from any client opens in the others.
+The monorepo pattern means the core logic — chunking, hashing, manifests — is written once and shared across both the CLI and the web app. Since the redesign the same goes for the UI: the website and the Windows app 0.2 render the same React screens (section 13). The Rust app can't import TypeScript, so it reimplements the same manifest JSON, piece names and piece size, and its tests read the same sample manifests as the TypeScript tests (`packages/core/fixtures`): a file stored from any client opens in the others.
 
 ---
 
@@ -250,7 +253,7 @@ Fix: rename the TypeScript interface fields to match the actual SQL column names
 ### 7.1 Stack
 
 - **Next.js 15** with App Router — handles both the React frontend and the backend API routes in one deployment
-- **Tailwind CSS** with a custom **blueprint engineering** theme: deep navy background, dot-grid overlay, cyan accents, monospace font
+- **The drive UI from `packages/screens`** since 16 Dec 2026 (section 13): the drive is a single-page app served from one catch-all route, in the monochrome "Pieces" look. The first look (navy blueprint with a dot grid, cyan and a monospace font) is gone
 - **PostgreSQL (Neon)** — cloud database, free tier, no data expiry
 - **Discord OAuth2** for user authentication
 
@@ -388,7 +391,14 @@ bot_configs   -- Per-user vault: kind 'bot' (encrypted bot token, guild ID, chan
 files         -- Manifests (for vault channels, the only list), webhook_id of the poster
 upload_state  -- Per-chunk upload progress (for resume)
 login_codes   -- One-time codes for the desktop sign-in (2 minutes)
+spaces, space_members, space_invites
+              -- Shared drives: one per Discord server, its members and invite links (Dec 2026)
+folders       -- The drive's folder tree (files.folder points into it)
+stars, recents
+              -- Per-user Starred and Recent
 ```
+
+Trash is columns on `files` (`trashed_at`, `trashed_by`, `trashed_with`); a purge job deletes the pieces from Discord after 30 days (`purge_next_at`, `purge_attempts`).
 
 A webhook vault is a row in `bot_configs` with `kind = 'webhook'`, not a new table: listing, sharing and download code already joined on `bot_configs.guild_id`, so they kept working. After **Change channel** the old webhook stays, marked inactive, so files in the old channel stay downloadable and deletable.
 
@@ -448,11 +458,13 @@ The bot path doesn't use the relay, which surfaced a second lesson: when Discord
 
 ## 12. The Windows App (`apps/desktop`)
 
+*This section describes 0.1.x, the released app (egui, `crates/app`). Version 0.2 replaces its window with a Tauri app on the shared screens and keeps the engine; see section 13.*
+
 The browser is the wrong place for a 30 GB file: tabs get closed, laptops sleep, and the website must relay vault-channel uploads. The Windows app posts pieces straight from the PC to Discord through the user's webhook, so DiscVault's server only ever sees manifests.
 
 ### 12.1 Why Rust and egui
 
-The plan called for an app that is idle at zero CPU, small, and testable in CI. egui (eframe 0.38) repaints only on input or progress; the release exe is 10.9 MB (0.1.1). From 0.1.2 it draws with `wgpu` on the power-saving GPU: through Vulkan when that GPU is AMD's, Direct3D 12 otherwise (`graphics.rs` `choose`). 0.1.0 and 0.1.1 used OpenGL. On a 144 Hz Radeon laptop the whole screen flickered while the app was open, with OpenGL and with Direct3D 12 when the app idled; AMD's Direct3D 12 driver also kept a CPU core at 100% while the app was idle, even in the tray. Through Vulkan neither happens (README, "Known issues"; log in `docs/desktop/evidence/2026-12-15-flicker-tray-resume.md`). Test switches, read once at start: `DISCVAULT_GPU` (`low`, `high`, `software` for WARP), `DISCVAULT_COMPOSED=1` (a DirectComposition swap chain with a transparent window, which keeps Windows from flipping the window straight to the screen), `DISCVAULT_STEADY_FPS=N` (redraw N times a second instead of on demand). `WGPU_BACKEND`, `WGPU_POWER_PREF` and `WGPU_DX12_PRESENTATION_SYSTEM` still apply. Each start writes what it used, and the GPUs it saw, to `graphics.txt` in the data folder. Tauri was rejected because its WebView2 UI brings its own browser processes. A known limit: egui does no complex text shaping (Arabic, Indic scripts), so Windows' own fonts are loaded as fallbacks to at least show CJK and emoji.
+The plan called for an app that is idle at zero CPU, small, and testable in CI. egui (eframe 0.38) repaints only on input or progress; the release exe is 10.9 MB (0.1.1). From 0.1.2 it draws with `wgpu` on the power-saving GPU: through Vulkan when that GPU is AMD's, Direct3D 12 otherwise (`graphics.rs` `choose`). 0.1.0 and 0.1.1 used OpenGL. On a 144 Hz Radeon laptop the whole screen flickered while the app was open, with OpenGL and with Direct3D 12 when the app idled; AMD's Direct3D 12 driver also kept a CPU core at 100% while the app was idle, even in the tray. Through Vulkan neither happens (README, "Known issues"; log in `docs/desktop/evidence/2026-12-15-flicker-tray-resume.md`). Test switches, read once at start: `DISCVAULT_GPU` (`low`, `high`, `software` for WARP), `DISCVAULT_COMPOSED=1` (a DirectComposition swap chain with a transparent window, which keeps Windows from flipping the window straight to the screen), `DISCVAULT_STEADY_FPS=N` (redraw N times a second instead of on demand). `WGPU_BACKEND`, `WGPU_POWER_PREF` and `WGPU_DX12_PRESENTATION_SYSTEM` still apply. Each start writes what it used, and the GPUs it saw, to `graphics.txt` in the data folder. Tauri was rejected at first because its WebView2 UI brings its own browser processes. The redesign reversed that (section 13): sharing one UI with the website was worth it, and a measured Tauri build stays well inside the budgets. A known limit: egui does no complex text shaping (Arabic, Indic scripts), so Windows' own fonts are loaded as fallbacks to at least show CJK and emoji.
 
 ### 12.2 Structure
 
@@ -500,20 +512,29 @@ Velopack packs the app on each `desktop-vX.Y.Z` tag (`.github/workflows/release.
 
 ---
 
-## 13. What Was Intentionally Left Out (for now)
+## 13. The Redesign: One Drive, Two Front Ends (Dec 2026)
+
+In December DiscVault became a drive: folders, Starred, Recent, Trash, search, shared drives and several accounts, in one monochrome look ("Pieces": Geist and Geist Mono, the reel of pieces as the one signature, a dithered disc on the first screen). The full design, with the reasons, is in [`docs/redesign/ARCHITECTURE.md`](redesign/ARCHITECTURE.md). In short:
+
+- **Three packages carry the UI.** `packages/ui` is the design system, `packages/drive` defines `DriveBackend` (accounts, listings, changes, transfers, events) and `packages/screens` is the whole drive as React screens that reach data only through that interface.
+- **The website** (`apps/web`) renders the screens with `WebBackend`, which calls `/api/v2/*`. Uploads still go through the server, one piece per request.
+- **The Windows app 0.2** renders the same screens with a Tauri backend. `crates/engine` (worker, store, accounts, whole folders with resume; no UI) does the work, `crates/shell` is the Tauri 2 app (commands, one event channel, tray, window, `discvault://` links, updates) and `apps/desktop/ui` is its web view. Velopack stays, with the same package id, so installed 0.1.4 copies will update to 0.2 in place. 0.2 is in PR #66 and not released yet.
+- **One set of demo data.** `FakeBackend` drives the screens gallery, the component tests and CI's screenshots of every screen, so screen work needs no Rust and no Discord.
+- **Checked twice.** Each merge ran CI and a live check against production; the record is [`docs/redesign/LOG.md`](redesign/LOG.md).
+
+## 14. What Was Intentionally Left Out (for now)
 
 - **Encryption at upload time** — planned: AES-256-GCM per file, key kept on the user's side, opt-in (losing the key loses the files)
 - **Code signing** for the Windows app — until then Windows shows a SmartScreen warning on first install
 - **Mac and Linux builds** of the desktop app — the engine has no Windows-only code; the app shell does
 - **Mobile app** — for browsing and smaller downloads
-- **Sharing a vault channel with friends** — friends can still share through bring-your-own-bot invite codes
 - **Redundancy/parity** — if a Discord message is deleted, the chunk is gone forever; Reed-Solomon parity chunks would fix this
 
-Done since the first version of this document: the CLI on npm (`npx discvault`), the desktop app (in Rust rather than Tauri, section 12), and bot-free setup (section 10).
+Done since the first version of this document: the CLI on npm (`npx discvault`), the desktop app (section 12), bot-free setup (section 10), sharing a drive with friends by invite link, and folders, Trash and search (section 13).
 
 ---
 
-## 14. Key Takeaways
+## 15. Key Takeaways
 
 1. **Streaming is non-negotiable for large files.** Any approach that buffers the entire file — client-side, server-side, or in the Discord API call — will OOM crash at scale. Every layer of the pipeline must stream.
 

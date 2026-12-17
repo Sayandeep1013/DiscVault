@@ -1,5 +1,7 @@
 # Handoff: where the desktop app and the webhook-vault website stand
 
+> **Superseded (17 Dec 2026).** This file is the record of the 0.1 app up to 16 Dec. Since then the website and the app have been redesigned as a drive with one shared UI. Current state: [`docs/redesign/NEXT-SESSION.md`](../redesign/NEXT-SESSION.md) and [`docs/redesign/LOG.md`](../redesign/LOG.md); design: [`docs/redesign/ARCHITECTURE.md`](../redesign/ARCHITECTURE.md).
+
 Last updated 15 Dec 2026 (evening). Read this first, then `PLAN.md` (the list with check lines) and `evidence/` (what was tested live, with numbers).
 
 ## Update, 16 Dec 2026: shared servers, desktop 0.1.3 released
