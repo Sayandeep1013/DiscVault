@@ -59,6 +59,8 @@ export class DriveStore {
   private listeners = new Set<() => void>();
   private inflight = new Map<string, Promise<unknown>>();
   private loaders = new Map<string, () => Promise<unknown>>();
+  /** Invalidated while a load ran: what it brings may be from before the change, so it loads again. */
+  private changedMeanwhile = new Set<string>();
 
   /** Whose lists the saved cache holds: from the saved "me" until the live one arrives. */
   private user: string | null;
@@ -137,13 +139,16 @@ export class DriveStore {
     const running = this.inflight.get(key);
     if (running) return running as Promise<T | undefined>;
     const prev = this.get<T>(key);
+    this.changedMeanwhile.delete(key);
     this.put(key, { ...prev, loading: true, stale: prev?.stale ?? false });
     const gen = this.generation;
     const p = loader()
       .then((data) => {
         if (gen !== this.generation) return undefined;
+        // done before it says so: a list that must load again starts a new load, not this one
+        if (this.inflight.get(key) === p) this.inflight.delete(key);
         if (key === "me") this.setUser((data as { id?: string } | null)?.id ?? null);
-        this.put(key, { data, loading: false, stale: false });
+        this.put(key, { data, loading: false, stale: this.changedMeanwhile.delete(key) });
         const sk = data == null ? null : this.storageKey(key);
         if (sk && this.storage) {
           try {
@@ -158,9 +163,11 @@ export class DriveStore {
         if (gen !== this.generation) return undefined;
         const error = err instanceof DriveError ? err : new DriveError(err instanceof Error ? err.message : String(err));
         const cur = this.get<T>(key);
+        if (this.inflight.get(key) === p) this.inflight.delete(key);
         // Not stale: a failed load waits for Try again, a change, or the connection coming back
-        // (retryFailed), instead of refetching in a loop on every render.
-        this.put(key, { data: cur?.data, error, loading: false, stale: false });
+        // (retryFailed), instead of refetching in a loop on every render. A change while it ran
+        // counts: it loads again once.
+        this.put(key, { data: cur?.data, error, loading: false, stale: this.changedMeanwhile.delete(key) });
         return undefined;
       })
       .finally(() => {
@@ -181,6 +188,7 @@ export class DriveStore {
     let any = false;
     for (const [key, e] of this.entries) {
       if (!match(key)) continue;
+      if (this.inflight.has(key)) this.changedMeanwhile.add(key);
       this.entries.set(key, { ...e, stale: true });
       any = true;
     }
@@ -205,6 +213,7 @@ export class DriveStore {
     this.generation += 1;
     this.entries.clear();
     this.inflight.clear();
+    this.changedMeanwhile.clear();
     this.user = null;
     try {
       this.storage?.removeItem(`${this.ns}me`);

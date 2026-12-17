@@ -179,6 +179,55 @@ describe("Trash", () => {
   });
 });
 
+describe("a change while a list loads", () => {
+  /** A load that lands when told to. */
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it("loads again: what the running load brings may be from before the change", async () => {
+    const store = new DriveStore();
+    const first = deferred<string[]>();
+    const loading = store.load("list:folder:sp_a:", () => first.promise);
+    // the desktop: a rename's Files event says "changed" while the list waits on the server
+    store.invalidate();
+    first.resolve(["e2e-upload.bin"]);
+    await loading;
+    expect(store.get("list:folder:sp_a:")).toMatchObject({ data: ["e2e-upload.bin"], stale: true, loading: false });
+    // the next load is a new one, not the one that just landed
+    await store.load("list:folder:sp_a:", async () => ["e2e-moved.bin"]);
+    expect(store.get("list:folder:sp_a:")).toMatchObject({ data: ["e2e-moved.bin"], stale: false });
+  });
+
+  it("a change before a load, or none at all, doesn't load twice", async () => {
+    const store = new DriveStore();
+    await store.load("drives", async () => [1]);
+    expect(store.get("drives")?.stale).toBe(false);
+    store.invalidate();
+    expect(store.get("drives")?.stale).toBe(true);
+    await store.load("drives", async () => [2]);
+    expect(store.get("drives")).toMatchObject({ data: [2], stale: false });
+  });
+
+  it("a failed load with a change meanwhile tries once more", async () => {
+    const store = new DriveStore();
+    const first = deferred<number[]>();
+    const loading = store.load("drives", () => first.promise);
+    store.invalidate();
+    first.reject(new DriveError("Something broke", 500));
+    await loading;
+    expect(store.get("drives")).toMatchObject({ stale: true, loading: false });
+    await store.load("drives", () => Promise.reject(new DriveError("Something broke", 500)));
+    expect(store.get("drives")?.stale).toBe(false); // no change this time: it waits for Try again
+  });
+});
+
 describe("failed loads say so instead of waiting forever", () => {
   it("drives: an error in the rail and the view, and Try again loads them", async () => {
     const user = userEvent.setup();
