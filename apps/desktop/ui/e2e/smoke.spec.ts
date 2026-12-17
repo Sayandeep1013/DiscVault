@@ -316,7 +316,10 @@ test("a folder the drive doesn't have fails to download, and Retry runs it again
   const id = await be<string>("downloadFolder", { driveId: "sp_ci", folderId: "sp_ci/No Such Folder" }, app.dataDir);
   expect(id.error).toBeUndefined();
   const failed = async () =>
-    (await app.page.evaluate(() => window.__discvaultTest!.transfers())).filter((t) => t.direction === "down" && t.status === "failed");
+    (await app.page.evaluate(() => window.__discvaultTest!.transfers())).filter(
+      // folder batches only (the file download above may have failed too)
+      (t) => t.direction === "down" && t.status === "failed" && t.id.includes("|batch:"),
+    );
   await expect.poll(async () => (await failed()).length).toBe(1);
   expect((await failed())[0]?.error).toContain("isn't in the drive");
   const again = await be("retry", id.value);
