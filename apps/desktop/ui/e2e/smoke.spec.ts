@@ -2,15 +2,16 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Account, AllAccountsListing, AppSettings, SignedInAccount, UpdateStatus } from "@discvault/drive";
+import type { Account, AllAccountsListing, AppSettings, Listing, SignedInAccount, UpdateStatus, UploadPlan } from "@discvault/drive";
 import type { TauriBackend } from "../src/TauriBackend";
 import { launchApp } from "./app";
 import { startFakeServer } from "./fake-server.mjs";
 
-// The T1.4 smoke test (ARCHITECTURE §8): the list shows the fixtures; an
-// upload of a dropped path (the test hook enters the same handler as an
-// Explorer drop) shows progress, then done; Cancel removes the row and what
-// reached Discord.
+// The desktop window is the drive (@discvault/screens DriveApp on TauriBackend).
+// Smoke test (ARCHITECTURE §8): the open drive lists the fixtures; a dropped
+// path (the test hook enters the same handler as an Explorer drop, the open
+// folder's) uploads with progress in the Transfers panel, then lands in the
+// list; Cancel ends the row and removes what reached Discord.
 
 const MiB = 1024 * 1024;
 let server: Awaited<ReturnType<typeof startFakeServer>>;
@@ -44,7 +45,31 @@ function makeFile(name: string, bytes: number): string {
 
 async function drop(paths: string[]) {
   await app.page.waitForFunction(() => window.__discvaultTest !== undefined);
+  // the drop goes to the folder on screen: wait for it
+  await expect(files()).toBeVisible();
   await app.page.evaluate((p) => window.__discvaultTest?.drop(p), paths);
+}
+
+/** The open folder's list (DriveApp's "Files in <folder>"). */
+const files = () => app.page.getByRole("grid", { name: /^Files in / });
+
+/** The Transfers panel, opened with Ctrl+J if it isn't. */
+async function transfersPanel() {
+  const panel = app.page.getByRole("complementary", { name: "Transfers" });
+  if (!(await panel.isVisible())) await app.page.keyboard.press("Control+J");
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/** A transfer's row in the panel, by its name. */
+async function transferRow(name: string) {
+  return (await transfersPanel()).getByRole("listitem").filter({ has: app.page.getByTitle(name, { exact: true }) });
+}
+
+/** The newest transfer event the screens got for `name`. */
+async function lastTransfer(name: string) {
+  const all = await app.page.evaluate(() => window.__discvaultTest?.transfers() ?? []);
+  return all.filter((t) => t.name === name).pop();
 }
 
 test("the page is served from the exe, not a dev server", async () => {
@@ -52,10 +77,13 @@ test("the page is served from the exe, not a dev server", async () => {
   expect(app.page.url()).toMatch(/^http:\/\/tauri\.localhost\//);
 });
 
-test("the list shows the fixtures", async () => {
-  const grid = app.page.getByRole("grid", { name: "Files" });
+test("the drive opens on its files, with the rail", async () => {
+  await expect(app.page.getByTestId("app")).toHaveAttribute("data-gate", "ready");
+  await expect(app.page.getByRole("navigation", { name: "Views" })).toBeVisible();
+  await expect(app.page.getByRole("heading", { name: "CI vault" })).toBeVisible();
+  const grid = files();
   for (const name of server.fixtureNames) {
-    await expect(grid.getByText(name, { exact: true })).toBeVisible();
+    await expect(grid.getByTitle(name, { exact: true })).toBeVisible();
   }
 });
 
@@ -76,18 +104,16 @@ test("a dropped path uploads with progress, then done", async () => {
   server.setPieceDelay(1500);
   const path = makeFile("e2e-upload.bin", 20 * MiB); // 3 pieces
   await drop([path]);
-  const row = app.page.locator('[data-testid="transfer"][data-name="e2e-upload.bin"]');
+  const row = await transferRow("e2e-upload.bin");
   await expect(row).toBeVisible();
-  await expect(row.getByRole("progressbar")).toBeVisible();
+  await expect(row.getByRole("progressbar", { name: "e2e-upload.bin" })).toBeVisible();
   // progress: some bytes done before the end
   await expect
-    .poll(async () => Number((await row.getAttribute("data-done", { timeout: 1000 })) ?? 0), { intervals: [100] })
+    .poll(async () => (await lastTransfer("e2e-upload.bin"))?.bytesDone ?? 0, { intervals: [100] })
     .toBeGreaterThan(0);
-  await expect(app.page.locator('[data-testid="finished"][data-name="e2e-upload.bin"]')).toBeVisible({ timeout: 60_000 });
-  await expect(row).toHaveCount(0);
-  await expect(app.page.getByRole("grid", { name: "Files" }).getByText("e2e-upload.bin", { exact: true })).toBeVisible();
-  // the drop's full path, as the engine got it
-  await expect(app.page.getByTestId("last-drop")).toContainText(path);
+  await expect(row.getByText("Uploaded to the top")).toBeVisible({ timeout: 60_000 });
+  expect((await lastTransfer("e2e-upload.bin"))?.status).toBe("done");
+  await expect(files().getByTitle("e2e-upload.bin", { exact: true })).toBeVisible();
   expect(server.stats().saved).toBe(1);
 });
 
@@ -111,8 +137,8 @@ $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { "$($_.Pro
 // the window open. Nothing may animate, no engine event may arrive, and our
 // exe may use no CPU (it was 2.3 % of a core there, WebView2 ~9 %).
 test("idle after an upload: no animations, no events, no CPU in our exe", async () => {
-  await expect(app.page.locator('[data-testid="finished"][data-name="e2e-upload.bin"]')).toBeVisible();
-  // the refresh after an upload, and anything else it starts, settles first
+  await expect((await transferRow("e2e-upload.bin")).getByText("Uploaded to the top")).toBeVisible();
+  // the refresh after an upload (and the "Uploading" toast), and anything else it starts, settles first
   await app.page.waitForTimeout(5000);
   const pid = app.child.pid ?? 0;
   const before = { events: await app.page.evaluate(() => window.__discvaultTest?.events() ?? []), cpu: cpuTree(pid) };
@@ -148,13 +174,12 @@ test("cancel removes the row and what reached Discord", async () => {
   server.setPieceDelay(4000);
   const path = makeFile("e2e-cancel.bin", 45 * MiB); // 5 pieces
   await drop([path]);
-  const row = app.page.locator('[data-testid="transfer"][data-name="e2e-cancel.bin"]');
+  const row = await transferRow("e2e-cancel.bin");
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Cancel e2e-cancel.bin" }).click();
-  await expect(row).toHaveAttribute("data-state", "cancelling");
-  await expect(row).toHaveCount(0, { timeout: 60_000 });
-  await expect(app.page.locator('[data-testid="finished"][data-name="e2e-cancel.bin"]')).toHaveCount(0);
-  await expect(app.page.getByRole("grid", { name: "Files" }).getByText("e2e-cancel.bin")).toHaveCount(0);
+  await expect(row.getByText("Cancelled")).toBeVisible({ timeout: 60_000 });
+  expect((await lastTransfer("e2e-cancel.bin"))?.status).toBe("cancelled");
+  await expect(files().getByTitle("e2e-cancel.bin")).toHaveCount(0);
   expect(server.stats().saved).toBe(1);
   // pieces already posted are deleted again
   await expect.poll(() => server.stats().orphans, { timeout: 60_000 }).toBe(0);
@@ -248,7 +273,41 @@ test("a folder goes up whole through the engine's folder upload", async () => {
     .poll(async () => (await app.page.evaluate(() => window.__discvaultTest!.transfers())).find((t) => t.id === id.value && t.status === "done")?.name)
     .toBe("e2e-folder");
   expect(server.stats().inFolders.sort()).toEqual(["e2e-folder/a.bin", "e2e-folder/inner/b.bin"]);
-  await expect(app.page.locator('[data-testid="finished"][data-name="e2e-folder"]')).toBeVisible();
+  await expect((await transferRow("e2e-folder")).getByText("Uploaded to the top")).toBeVisible();
+  // and the drive shows the folder
+  await expect(files().getByTitle("e2e-folder", { exact: true })).toBeVisible({ timeout: 30_000 });
+});
+
+test("planUpload: where each file goes, and what's there already", async () => {
+  const plan = await be<UploadPlan>("planUpload", {
+    to: { driveId: "sp_ci", folderId: null },
+    files: [
+      { path: "e2e-folder/a.bin", size: 1000 },
+      { path: "e2e-new/deep/x.bin", size: 5 },
+    ],
+  });
+  expect(plan.error).toBeUndefined();
+  const [a, x] = plan.value?.files ?? [];
+  expect(a?.folder).toBe("e2e-folder");
+  expect(a?.existing?.size).toBe(1000);
+  expect(x?.folder).toBe("e2e-new/deep");
+  expect(x?.existing).toBeNull();
+  expect(plan.value?.folders.map((f) => `${f.path} ${f.created}`)).toEqual(["e2e-folder false", "e2e-new true", "e2e-new/deep true"]);
+  expect(plan.value?.totals).toEqual({ files: 2, bytes: 1005, folders: 3, newFolders: 2 });
+});
+
+test("a file downloads through the engine, into the download folder", async () => {
+  await be<AppSettings>("setSettings", { downloadFolder: app.dataDir });
+  const top = await be<Listing>("list", { view: "folder", driveId: "sp_ci", folderId: null });
+  const photo = top.value?.files.find((f) => f.name === "photo.jpg");
+  expect(photo).toBeDefined();
+  const got = await be("download", [{ kind: "file", id: photo?.id }]);
+  expect(got.error).toBeUndefined();
+  // the fake server has no pieces to give, so it may fail; the engine took it either way
+  await expect.poll(async () => (await lastTransfer("photo.jpg"))?.direction).toBe("down");
+  const missing = await be("download", [{ kind: "file", id: "no-such-file" }]);
+  expect(missing.error).toContain("isn't in the library");
+  await be<AppSettings>("setSettings", { downloadFolder: null });
 });
 
 test("a folder the drive doesn't have fails to download, and Retry runs it again", async () => {
@@ -268,4 +327,5 @@ test("signOutAccount: the last account out, the welcome screen", async () => {
   expect(out.error).toBeUndefined();
   expect((await be<SignedInAccount[]>("accounts")).value).toEqual([]);
   await expect(app.page.getByTestId("app")).toHaveAttribute("data-gate", "welcome");
+  await expect(app.page.getByRole("button", { name: "Sign in with Discord" })).toBeVisible();
 });

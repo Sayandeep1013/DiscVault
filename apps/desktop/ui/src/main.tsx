@@ -1,4 +1,5 @@
 import "@discvault/ui/styles.css";
+import "@discvault/screens/styles.css";
 import "./app.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -30,7 +31,7 @@ if (window.__DISCVAULT_TEST_HOOKS__) {
     if (e.type === "transfer" && transfers.length < 10_000) transfers.push(e.transfer);
   });
   // Playwright can't make a native drop over CDP; this enters the same path
-  // (TauriBackend.dispatchDrop -> App's drop handler -> upload(paths)).
+  // (TauriBackend.dispatchDrop -> the open folder's drop handler in DriveApp -> upload(paths)).
   window.__discvaultTest = {
     drop: (paths) => backend.dispatchDrop({ type: "drop", paths }),
     // every engine event this page got, for "nothing arrives while idle"

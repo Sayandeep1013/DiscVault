@@ -1,359 +1,278 @@
-import type { DriveFile, Transfer } from "@discvault/drive";
-import {
-  Badge,
-  Button,
-  DiscMark,
-  DvRoot,
-  EmptyState,
-  type FileItem,
-  FileList,
-  formatSize,
-  Icon,
-  IconButton,
-  kindOf,
-  ProgressBar,
-  StatusPill,
-} from "@discvault/ui";
-import { useEffect, useMemo, useReducer, useState } from "react";
-import type { AccountTransfer } from "./generated/AccountTransfer";
+import { DriveApp, type Pickers, useMemoryNav } from "@discvault/screens";
+import { Button, cx, DiscMark, DvRoot, Icon, type Theme, ToastView } from "@discvault/ui";
+import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import type { AppUpdate } from "./generated/AppUpdate";
 import type { Gate } from "./generated/Gate";
+import type { Snapshot } from "./generated/Snapshot";
 import type { Status } from "./generated/Status";
-import { initialState, reduce } from "./state";
-import { type About, splitTransferId, type TauriBackend } from "./TauriBackend";
+import type { About, TauriBackend } from "./TauriBackend";
 
 /**
- * The T1.4 preview: the file list and a transfers panel from @discvault/ui,
- * fed through the real DriveBackend interface (@discvault/drive). The shared
- * drive screens (@discvault/screens DriveApp) take over in T2, once the engine
- * has the catalogue commands and the screens take Explorer drops.
+ * The desktop window: the same drive as the website (@discvault/screens DriveApp) on the engine
+ * (TauriBackend), with in-memory routes (back and forward, the mouse's buttons too) and Windows'
+ * own pickers. Before the library there is the engine's sign-in gate, drawn as the drive's
+ * first-run screen; over everything, what the engine has to say (a download saved, a problem)
+ * and a downloaded update.
  */
 export function App({ backend }: { backend: TauriBackend }) {
-  const [state, dispatch] = useReducer(reduce, initialState);
+  const [view, setView] = useState<EngineView | null>(null);
   const [about, setAbout] = useState<About | null>(null);
-  const preview = about?.edition === "preview";
 
   useEffect(() => {
     backend.about().then(setAbout, () => {});
   }, [backend]);
 
   useEffect(() => {
-    let alive = true;
-    // the top level of every drive, again whenever the engine says the library changed
-    const refresh = async () => {
-      try {
-        const drives = await backend.drives();
-        const lists = await Promise.all(drives.map((d) => backend.list({ view: "folder", driveId: d.id, folderId: null })));
-        if (alive) dispatch({ type: "files", files: lists.flatMap((l) => l.files) });
-      } catch (e: unknown) {
-        if (alive) dispatch({ type: "problem", message: e instanceof Error ? e.message : String(e) });
-      }
-    };
-    const offEngine = backend.onSnapshot((snapshot) => dispatch({ type: "engine", snapshot }));
-    const offDrive = backend.subscribe((event) => {
-      dispatch({ type: "drive", event });
-      if (event.type === "changed") void refresh();
-    });
-    backend.start().catch((e: unknown) => dispatch({ type: "problem", message: String(e) }));
-    return () => {
-      alive = false;
-      offEngine();
-      offDrive();
-    };
+    // Every engine event comes with a snapshot; only what this page shows sets state, so a
+    // transfer's progress doesn't redraw the drive from here (DriveApp has its own events).
+    const off = backend.onSnapshot((s) => setView((v) => (v && sameView(v, s) ? v : viewOf(s))));
+    backend.start().catch((e: unknown) => console.error("start failed", e));
+    return off;
   }, [backend]);
 
-  useEffect(() => {
-    if (!backend.onNativeDrop) return;
-    return backend.onNativeDrop((e) => {
-      if (e.type === "enter" || e.type === "over") dispatch({ type: "drag", over: true });
-      else if (e.type === "leave") dispatch({ type: "drag", over: false });
-      else {
-        dispatch({ type: "dropped", paths: e.paths });
-        if (e.paths.length > 0) {
-          // files as 0.1.x: into the newest vault, at the top; folders whole into the first drive
-          backend
-            .uploadDropped(e.paths)
-            .then(() => dispatch({ type: "problem", message: null }))
-            .catch((err: unknown) => dispatch({ type: "problem", message: err instanceof Error ? err.message : String(err) }));
-        }
-      }
-    });
-  }, [backend]);
-
-  const engine = state.engine;
-  // only when the library changes, not on every progress event
-  const items = useMemo(() => state.files.map(toItem), [state.files]);
-  const ready = engine?.gate.kind === "ready";
-
-  const retry = (id: string) => {
-    backend.retry(id).catch((err: unknown) => dispatch({ type: "problem", message: String(err) }));
-  };
-
-  const cancel = (id: string) => {
-    dispatch({ type: "cancel", id });
-    backend.cancel(id).catch((err: unknown) => dispatch({ type: "problem", message: String(err) }));
-  };
-
+  const gate = view?.gate.kind ?? "loading";
+  const theme = savedTheme();
   return (
-    <DvRoot theme="system" className="app" data-testid="app" data-gate={engine?.gate.kind ?? "loading"}>
-      <header className="app__top">
-        <DiscMark size={22} />
-        <strong className="app__name">DiscVault</strong>
-        {preview ? (
-          <Badge variant="tag" tone="marigold">
-            Preview
-          </Badge>
-        ) : null}
-        <span className="app__spacer" />
-        {engine ? <UpdateNote update={engine.update} onRestart={() => backend.restartToUpdate().catch(() => {})} /> : null}
-        {engine?.account ? <span className="app__account">{engine.account.username}</span> : null}
-        {/* a background refresh says "Refreshing…" in the status line; no spinner here for it */}
-        <StatusPill status={engine ? "connected" : "connecting"} />
-      </header>
-
-      <main className="app__main">
-        {!engine ? null : !ready ? (
-          <GateView
-            gate={engine.gate}
-            preview={preview}
+    <div className="desk" data-testid="app" data-gate={gate}>
+      {!view ? (
+        <DvRoot theme={theme} className="desk__screen" />
+      ) : view.gate.kind === "ready" ? (
+        <Drive backend={backend} />
+      ) : (
+        <DvRoot theme={theme} className="desk__screen">
+          <GateScreen
+            gate={view.gate}
+            preview={about?.edition === "preview"}
             onSignIn={() => backend.signIn().catch(() => {})}
+            onCancel={() => backend.cancelAddAccount().catch(() => {})}
             onPickChannel={() => backend.pickChannel().catch(() => {})}
           />
-        ) : (
-          <FileList
-            items={items}
-            label="Files"
-            columns={["name", "pieces", "size", "modified"]}
-            empty={
-              <EmptyState title="No files yet" art="upload">
-                Drop files from Explorer onto this window to upload them.
-              </EmptyState>
-            }
-          />
-        )}
-      </main>
-
-      <aside className="app__transfers" aria-label="Transfers">
-        <h2 className="app__h2">
-          <Icon name="transfer" size={15} /> Transfers
-        </h2>
-        {engine && state.transfers.length === 0 && state.finished.length === 0 ? (
-          <p className="app__quiet">Nothing moving. Drop files on the window to upload.</p>
-        ) : null}
-        <ul className="app__list">
-          {state.transfers.map((t) => (
-            <TransferItem
-              key={t.id}
-              row={t}
-              speed={speedOf(engine?.transfers, t.id)}
-              cancelling={state.cancelling.includes(t.id)}
-              onCancel={() => cancel(t.id)}
-              onRetry={() => retry(t.id)}
-            />
-          ))}
-          {state.finished.map((f) => (
-            <li key={`done-${f.id}`} className="xfer is-done" data-testid="finished" data-name={f.name}>
-              <Icon name="check" size={15} />
-              <span className="xfer__name">{f.name}</span>
-              <span className="xfer__meta">Done</span>
-            </li>
-          ))}
-        </ul>
-        {state.finished.length > 0 ? (
-          <Button variant="quiet" size="s" onClick={() => dispatch({ type: "clearFinished" })}>
-            Clear finished
-          </Button>
-        ) : null}
-        {state.lastDrop ? (
-          <div className="app__drop" data-testid="last-drop">
-            <h3 className="app__h3">Last drop</h3>
-            <ul>
-              {state.lastDrop.map((p) => (
-                <li key={p}>
-                  <code>{p}</code>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </aside>
-
-      <footer className="app__status" role="status" data-testid="status">
-        {state.problem ?? statusText(engine?.status)}
-      </footer>
-
-      {state.dragging ? (
-        <div className="app__dropzone" aria-hidden="true">
-          <Icon name="upload" size={28} />
-          <span>Drop to upload</span>
-        </div>
-      ) : null}
-    </DvRoot>
-  );
-}
-
-/** The engine's speed for a running transfer (the drive Transfer has none). */
-function speedOf(rows: AccountTransfer[] | undefined, id: string): number {
-  const { account, row } = splitTransferId(id);
-  const st = rows?.find((r) => r.id === row && (account === null || r.account === account))?.state;
-  return st?.kind === "running" ? st.bytesPerSec : 0;
-}
-
-function TransferItem({
-  row,
-  speed,
-  cancelling,
-  onCancel,
-  onRetry,
-}: {
-  row: Transfer;
-  speed: number;
-  cancelling: boolean;
-  onCancel: () => void;
-  onRetry: () => void;
-}) {
-  const done = row.bytesDone;
-  const label =
-    cancelling ? "Cancelling…"
-    : row.status === "failed" ? (row.error ?? "Failed")
-    : row.status === "queued" ? "Waiting"
-    : `${formatSize(done)} of ${formatSize(row.size)}${speed > 0 ? ` · ${formatSize(speed)}/s` : ""}`;
-  return (
-    <li
-      className="xfer"
-      data-testid="transfer"
-      data-id={row.id}
-      data-name={row.name}
-      data-state={cancelling ? "cancelling" : row.status}
-      data-done={done}
-      data-size={row.size}
-    >
-      <Icon name={row.direction === "up" ? "upload" : "download"} size={15} />
-      <span className="xfer__name" title={row.name}>
-        {row.name}
-      </span>
-      <span className="xfer__actions">
-        {row.status === "failed" ? (
-          <IconButton icon="retry" label={`Retry ${row.name}`} size="s" onClick={onRetry} disabled={cancelling} />
-        ) : null}
-        <IconButton icon="x" label={`Cancel ${row.name}`} size="s" onClick={onCancel} disabled={cancelling} />
-      </span>
-      <ProgressBar
-        className="xfer__bar"
-        label={`${row.name} ${row.direction === "up" ? "upload" : "download"}`}
-        done={row.piecesDone}
-        total={row.pieces}
-        value={row.size > 0 ? done / row.size : 0}
-        status={row.status === "failed" ? "failed" : row.status === "queued" ? "paused" : "running"}
-        size="s"
+        </DvRoot>
+      )}
+      <Notes
+        theme={theme}
+        status={view?.status ?? { kind: "quiet" }}
+        update={view?.update ?? { kind: "idle" }}
+        onRestart={() => backend.restartToUpdate().catch(() => {})}
       />
-      <span className="xfer__meta">{label}</span>
-    </li>
+    </div>
   );
 }
 
-/** A newer DiscVault: downloading, then ready with Restart to update. */
-function UpdateNote({ update, onRestart }: { update: AppUpdate; onRestart: () => void }) {
-  switch (update.kind) {
-    case "downloading":
-      return (
-        <span className="app__quiet" data-testid="update">
-          Downloading an update… {update.value}%
-        </span>
-      );
-    case "ready":
-      return (
-        <Button variant="primary" size="s" icon="download" onClick={onRestart} data-testid="update">
-          Restart to update to {update.value}
-        </Button>
-      );
-    case "restarting":
-      return (
-        <span className="app__quiet" data-testid="update">
-          Restarting…
-        </span>
-      );
-    default:
-      return null;
+/** What this page draws from the engine's snapshot. */
+interface EngineView {
+  gate: Gate;
+  status: Status;
+  update: AppUpdate;
+}
+
+const viewOf = (s: Snapshot): EngineView => ({ gate: s.gate, status: s.status, update: s.update });
+
+function sameView(v: EngineView, s: Snapshot): boolean {
+  return (
+    JSON.stringify(v.gate) === JSON.stringify(s.gate) &&
+    JSON.stringify(v.status) === JSON.stringify(s.status) &&
+    JSON.stringify(v.update) === JSON.stringify(s.update)
+  );
+}
+
+/** The theme the drive saved (Settings > Appearance), for the screens drawn outside it. */
+function savedTheme(): Theme {
+  try {
+    const t = window.localStorage.getItem("dv-theme");
+    return t === "light" || t === "dark" || t === "system" ? t : "system";
+  } catch {
+    return "system";
   }
 }
 
-function GateView({
+/** The drive, signed in. Its routes live as long as it does. */
+const Drive = memo(function Drive({ backend }: { backend: TauriBackend }) {
+  const nav = useMemoryNav();
+  const pickers = useMemo(
+    (): Pickers => ({
+      files: () => backend.pickFiles(),
+      folder: () => backend.pickFolder(),
+      fromPaths: (paths) => backend.fromPaths(paths),
+    }),
+    [backend],
+  );
+  return <DriveApp backend={backend} nav={nav} pickers={pickers} />;
+});
+
+interface Step {
+  title: string;
+  done: boolean;
+  body: ReactNode;
+  action?: ReactNode;
+}
+
+/**
+ * Signing in and choosing the vault channel, as the drive's first-run screen: the disc on the
+ * left, the steps on the right. The engine opens the browser and carries on when it's done.
+ */
+function GateScreen({
   gate,
   preview,
   onSignIn,
+  onCancel,
   onPickChannel,
 }: {
-  gate: Gate;
+  gate: Exclude<Gate, { kind: "ready" }>;
   preview: boolean;
   onSignIn: () => void;
+  onCancel: () => void;
   onPickChannel: () => void;
 }) {
-  if (gate.kind === "chooseChannel") {
-    const step = gate.step;
-    return (
-      <EmptyState
-        title="Choose a vault channel"
-        art="hash"
-        actions={
-          <Button variant="primary" icon="hash" busy={step.kind === "waking" || step.kind === "waitingForBrowser"} onClick={onPickChannel}>
-            Choose in the browser
-          </Button>
-        }
-      >
-        {step.kind === "failed"
+  const step = gate.step;
+  const waiting = step.kind === "waitingForBrowser";
+  const busy = step.kind === "waking" || waiting;
+  const signedIn = gate.kind === "chooseChannel";
+  const words = (idle: ReactNode, inBrowser: string) =>
+    step.kind === "waking"
+      ? "Waking up DiscVault's server…"
+      : waiting
+        ? inBrowser
+        : step.kind === "failed"
           ? step.message
-          : step.kind === "waitingForBrowser"
-            ? "Finish choosing in your browser."
-            : "DiscVault keeps your files in one Discord channel. Pick it once; it stays chosen."}
-      </EmptyState>
-    );
-  }
-  const step = gate.kind === "welcome" ? gate.step : { kind: "idle" as const };
-  const busy = step.kind === "waking" || step.kind === "waitingForBrowser";
+          : idle;
+  const steps: Step[] = [
+    {
+      title: "Sign in with Discord",
+      done: signedIn,
+      body: signedIn
+        ? "Signed in."
+        : words(
+            <>
+              Your browser opens on Discord. Press <b>Authorize</b>, then come back: DiscVault carries on by itself.
+              {preview ? " This preview keeps its own sign-in, separate from the installed DiscVault." : ""}
+            </>,
+            "Finish signing in in your browser, then come back here.",
+          ),
+      action: signedIn ? undefined : (
+        <GateButtons busy={busy} waiting={waiting} icon="user" label={step.kind === "failed" ? "Try again" : "Sign in with Discord"} onGo={onSignIn} onCancel={onCancel} />
+      ),
+    },
+    {
+      title: "Choose a channel for your files",
+      done: false,
+      body: words(
+        "Pick a channel in a Discord server you own. Your files' pieces go there, and only people you invite can see them. Pick it once; it stays chosen.",
+        "Finish choosing in your browser, then come back here.",
+      ),
+      action: <GateButtons busy={busy} waiting={false} icon="hash" label={step.kind === "failed" ? "Try again" : "Choose in the browser"} onGo={onPickChannel} onCancel={onCancel} />,
+    },
+    {
+      title: "Upload your first file",
+      done: false,
+      body: "Drop a file or a whole folder on the window. Big ones are fine: each is cut into 9 MB pieces.",
+    },
+  ];
+  const current = steps.findIndex((s) => !s.done);
   return (
-    <EmptyState
-      title="Sign in to DiscVault"
-      actions={
-        <Button variant="primary" icon="user" busy={busy} onClick={onSignIn}>
-          Sign in with Discord
-        </Button>
-      }
-    >
-      {step.kind === "waking"
-        ? "Waking up DiscVault's server…"
-        : step.kind === "waitingForBrowser"
-          ? "Finish signing in in your browser."
-          : step.kind === "failed"
-            ? step.message
-            : preview
-              ? "This preview keeps its own sign-in, separate from the installed DiscVault."
-              : "DiscVault opens your browser to sign in with Discord."}
-    </EmptyState>
+    <div className="dv-welcome">
+      <div className="dv-welcome__art" data-surface="rail">
+        <div className="dv-welcome__brand">
+          <DiscMark size={26} variant="reverse" />
+          <span>DiscVault</span>
+        </div>
+        <DiscMark size={300} variant="reverse" assemble className="dv-welcome__disc" />
+        <p className="dv-welcome__claim">
+          Every file is cut into 9 MB pieces and posted to a channel only you control. Downloads join them back and check every piece.
+        </p>
+      </div>
+      <div className="dv-welcome__steps">
+        <h1 className="dv-title dv-welcome__h">Keep big files in your own Discord server</h1>
+        <p className="dv-welcome__lead">Three steps, about five minutes, once. DiscVault never sees your Discord password.</p>
+        <ol className="dv-steps">
+          {steps.map((s, i) => (
+            <li key={s.title} className={cx("dv-step", s.done && "is-done", i === current && "is-current")}>
+              <span className="dv-step__n" aria-hidden="true">
+                {s.done ? <Icon name="check" size={14} /> : i + 1}
+              </span>
+              <div className="dv-step__body">
+                <b>
+                  {s.title}
+                  {s.done ? <span className="dv-visually-hidden"> (done)</span> : null}
+                </b>
+                {i === current || s.done ? <p>{s.body}</p> : null}
+                {i === current && s.action ? <div className="dv-step__act">{s.action}</div> : null}
+              </div>
+            </li>
+          ))}
+        </ol>
+        <p className="dv-welcome__foot">
+          Already use DiscVault on another PC? Sign in with the same Discord account and your files are all here.
+        </p>
+      </div>
+    </div>
   );
 }
 
-function statusText(s: Status | undefined): string {
-  if (!s) return "Starting…";
-  switch (s.kind) {
-    case "quiet":
-      return "";
-    case "updating":
-      return "Refreshing…";
-    case "note":
-    case "problem":
-      return s.text;
-  }
+function GateButtons({
+  busy,
+  waiting,
+  icon,
+  label,
+  onGo,
+  onCancel,
+}: {
+  busy: boolean;
+  waiting: boolean;
+  icon: "user" | "hash";
+  label: string;
+  onGo: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <>
+      <Button variant="primary" icon={icon} busy={busy} onClick={onGo}>
+        {label}
+      </Button>
+      {waiting ? (
+        <Button variant="quiet" onClick={onCancel}>
+          Cancel
+        </Button>
+      ) : null}
+    </>
+  );
 }
 
-function toItem(f: DriveFile): FileItem {
-  return {
-    id: f.id,
-    name: f.name,
-    kind: kindOf(f.name),
-    size: f.size,
-    pieces: f.pieces,
-    // the engine sends it formatted for now (see TauriBackend.fileOf)
-    dateText: f.addedAt,
-  };
+/**
+ * What the engine says (a file saved to the Downloads folder, a problem) and a downloaded update,
+ * as toasts at the bottom of the window. A note goes after 8 s; a problem and the update stay
+ * until dismissed. One timer, only while a note shows: nothing runs while idle.
+ */
+function Notes({ theme, status, update, onRestart }: { theme: Theme; status: Status; update: AppUpdate; onRestart: () => void }) {
+  const text = status.kind === "note" || status.kind === "problem" ? status.text : null;
+  const [gone, setGone] = useState<string | null>(null);
+  const [updateGone, setUpdateGone] = useState<string | null>(null);
+  useEffect(() => {
+    if (!text || status.kind !== "note") return;
+    const t = setTimeout(() => setGone(text), 8000);
+    return () => clearTimeout(t);
+  }, [text, status.kind]);
+  const ready = update.kind === "ready" ? update.value : null;
+  const showText = text && text !== gone ? text : null;
+  const showUpdate = ready && ready !== updateGone ? ready : null;
+  return (
+    <DvRoot theme={theme} className="desk-notes" role="status" data-testid="status">
+      {showUpdate ? (
+        <ToastView
+          icon="download"
+          message={`DiscVault ${showUpdate} is ready.`}
+          action={{ label: "Restart to update", onClick: onRestart }}
+          onDismiss={() => setUpdateGone(showUpdate)}
+        />
+      ) : null}
+      {showText ? (
+        <ToastView
+          icon={status.kind === "problem" ? "warn" : "info"}
+          tone={status.kind === "problem" ? "warn" : "default"}
+          message={showText}
+          onDismiss={() => setGone(showText)}
+        />
+      ) : null}
+    </DvRoot>
+  );
 }
