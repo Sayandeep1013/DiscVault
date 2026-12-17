@@ -402,6 +402,8 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
   const atTop = route.view === "drive" && !!drive && route.path.length === 0;
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued");
   const failed = transfers.filter((t) => t.status === "failed");
+  // Stopped when the app closed: they wait for Resume (the card opens the panel that has it).
+  const paused = transfers.filter((t) => t.status === "paused");
   const ups = transfers.filter((t) => t.direction === "up" && t.status !== "cancelled");
   const batch = active[0]?.batchId;
   const inBatch = batch ? transfers.filter((t) => t.batchId === batch) : [];
@@ -414,7 +416,7 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
   const frames = Math.min(64, piecesAll);
   const sentFrames = piecesAll ? Math.floor((frames * piecesSent) / piecesAll) : 0;
   const reel: PieceState[] = Array.from({ length: frames }, (_, i) =>
-    i < sentFrames ? "done" : i > sentFrames ? "pending" : active.length ? "active" : failed.length ? "failed" : "done"
+    i < sentFrames ? "done" : i > sentFrames ? "pending" : active.length ? "active" : failed.length ? "failed" : paused.length ? "pending" : "done"
   );
 
   return (
@@ -475,9 +477,9 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
       {transfers.length ? (
         <button type="button" className="dv-app__tr" onClick={() => setPanel("transfers")} aria-keyshortcuts={ariaKeys(keys.transfers)}>
           <span className="dv-app__tr-top">
-            {active.length ? plural(active.length, "transfer") : failed.length ? "Transfers" : "Transfers done"}
-            {failed.length ? (
-              <Badge tone="marigold">{failed.length} need you</Badge>
+            {active.length ? plural(active.length, "transfer") : failed.length || paused.length ? "Transfers" : "Transfers done"}
+            {failed.length || paused.length ? (
+              <Badge tone="marigold">{failed.length + paused.length} need you</Badge>
             ) : piecesAll ? (
               <span className="dv-app__tr-count">
                 {piecesSent.toLocaleString("en-GB")} of {piecesAll.toLocaleString("en-GB")}
@@ -489,10 +491,12 @@ export function Rail({ drive, folder, route, trashCount, open, onNavigate, onClo
               ? `${root}, ${batchDone} of ${plural(inBatch.length, "file")}`
               : failed.length
                 ? `${plural(failed.length, "file")} couldn't go up`
-                : `${plural(transfers.filter((t) => t.status === "done").length, "file")} done`}
+                : paused.length
+                  ? `${plural(paused.length, "transfer")} stopped. Resume`
+                  : `${plural(transfers.filter((t) => t.status === "done").length, "file")} done`}
           </span>
           {frames ? (
-            active.length || failed.length ? (
+            active.length || failed.length || paused.length ? (
               <PiecesStrip states={reel} max={64} label={`${piecesSent.toLocaleString("en-GB")} of ${plural(piecesAll, "piece")} sent`} />
             ) : (
               <PiecesStrip total={frames} max={64} label={`${plural(piecesAll, "piece")} sent`} />

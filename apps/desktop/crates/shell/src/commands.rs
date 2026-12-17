@@ -520,6 +520,13 @@ pub fn retry(shell: State<'_, Arc<Shell>>, id: String, account: Option<String>) 
     row_command(&shell, account.as_deref(), &id, Cmd::Retry(id.clone()))
 }
 
+/// Carries on an interrupted upload or download (`paused`): what it sent, or
+/// the checked pieces it saved, is kept.
+#[tauri::command]
+pub fn resume(shell: State<'_, Arc<Shell>>, id: String, account: Option<String>) -> Result<(), CmdError> {
+    row_command(&shell, account.as_deref(), &id, Cmd::Resume(id.clone()))
+}
+
 /// Only full paths come from Explorer and the pickers; anything else is a bug
 /// in the page, never a file to read.
 fn check_paths(paths: &[PathBuf]) -> Result<(), CmdError> {

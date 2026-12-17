@@ -1,5 +1,5 @@
 "use client";
-import type { Drive, DriveItem, Transfer } from "@discvault/drive";
+import type { Drive, DriveBackend, DriveItem, Transfer } from "@discvault/drive";
 import {
   Badge,
   Button,
@@ -260,9 +260,27 @@ export function DetailsPanel({ loc, selection, drives, onClose }: DetailsPanelPr
   );
 }
 
+/** What a stopped transfer's row says under its name: why it stopped and what it kept. */
+export function pausedWords(t: Transfer): string {
+  const kept = t.direction === "up" ? "sent" : "saved";
+  return `Stopped when DiscVault closed · ${formatCount(t.piecesDone)} of ${plural(t.pieces, "piece")} ${kept}`;
+}
+
+/** Carries on a stopped transfer; a backend without resume runs it again. */
+export function resumeTransfer(backend: DriveBackend, id: string): Promise<void> {
+  return backend.resume ? backend.resume(id) : backend.retry(id);
+}
+
 function TransferRow({ t }: { t: Transfer }) {
   const { backend } = useDrive();
-  const running = t.status === "running" || t.status === "queued";
+  const [busy, setBusy] = useState(false);
+  const moving = t.status === "running" || t.status === "queued";
+  const paused = t.status === "paused";
+  const failed = t.status === "failed";
+  const act = (fn: () => Promise<void>) => {
+    setBusy(true);
+    fn().finally(() => setBusy(false));
+  };
   return (
     <li className={cx("dv-tx", `is-${t.status}`)}>
       <Icon name={kindIcon[kindOf(t.name)]} size={16} className="dv-tx__icon" />
@@ -271,7 +289,7 @@ function TransferRow({ t }: { t: Transfer }) {
           <b title={t.name}>{t.name}</b>
           <span className="dv-tx__size">{formatSize(t.size)}</span>
         </div>
-        {t.status === "failed" ? (
+        {failed ? (
           <p className="dv-tx__err">{t.error ?? "Couldn't finish"}</p>
         ) : (
           <ProgressBar
@@ -279,7 +297,7 @@ function TransferRow({ t }: { t: Transfer }) {
             done={t.piecesDone}
             total={Math.max(1, t.pieces)}
             size="s"
-            status={t.status === "done" ? "done" : t.status === "cancelled" ? "paused" : "running"}
+            status={t.status === "done" ? "done" : t.status === "cancelled" || paused ? "paused" : "running"}
           />
         )}
         <span className="dv-tx__sub">
@@ -289,18 +307,34 @@ function TransferRow({ t }: { t: Transfer }) {
               : "Downloaded"
             : t.status === "queued"
               ? "Waiting"
-              : t.status === "cancelled"
-                ? "Cancelled"
-                : t.status === "failed"
-                  ? "Failed"
-                  : `${formatCount(t.piecesDone)} of ${plural(t.pieces, "piece")}`}
+              : paused
+                ? pausedWords(t)
+                : t.status === "cancelled"
+                  ? "Cancelled"
+                  : failed
+                    ? t.piecesDone > 0
+                      ? `Failed · ${formatCount(t.piecesDone)} of ${plural(t.pieces, "piece")} kept`
+                      : "Failed"
+                    : `${formatCount(t.piecesDone)} of ${plural(t.pieces, "piece")}`}
         </span>
+        {paused || failed ? (
+          <div className="dv-tx__acts">
+            {paused ? (
+              <Button size="s" variant="primary" icon="play" busy={busy} aria-label={`Resume ${t.name}`} onClick={() => act(() => resumeTransfer(backend, t.id))}>
+                Resume
+              </Button>
+            ) : t.canRetry !== false ? (
+              <Button size="s" icon="retry" busy={busy} aria-label={`Try ${t.name} again`} onClick={() => act(() => backend.retry(t.id))}>
+                Try again
+              </Button>
+            ) : null}
+            <Button size="s" variant="quiet" aria-label={`Cancel ${t.name}`} onClick={() => void backend.cancel(t.id)}>
+              Cancel
+            </Button>
+          </div>
+        ) : null}
       </div>
-      {running ? (
-        <IconButton icon="x" size="s" label={`Cancel ${t.name}`} onClick={() => void backend.cancel(t.id)} />
-      ) : t.status === "failed" ? (
-        <IconButton icon="retry" size="s" label={`Retry ${t.name}`} onClick={() => void backend.retry(t.id)} />
-      ) : null}
+      {moving ? <IconButton icon="x" size="s" label={`Cancel ${t.name}`} onClick={() => void backend.cancel(t.id)} /> : null}
     </li>
   );
 }
@@ -308,6 +342,8 @@ function TransferRow({ t }: { t: Transfer }) {
 /** Transfers: uploads and downloads, grouped by the folder upload they belong to. */
 export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Transfer[]; onClose: () => void; onClear: () => void }) {
   const keys = useKeys();
+  const { backend } = useDrive();
+  const [resuming, setResuming] = useState(false);
   const groups = useMemo(() => {
     const m = new Map<string, Transfer[]>();
     for (const t of transfers) {
@@ -318,17 +354,35 @@ export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Tra
     return [...m.values()].reverse();
   }, [transfers]);
   const finished = transfers.filter((t) => t.status === "done" || t.status === "cancelled").length;
+  const paused = transfers.filter((t) => t.status === "paused");
+  const resumeAll = () => {
+    setResuming(true);
+    Promise.allSettled(paused.map((t) => resumeTransfer(backend, t.id))).finally(() => setResuming(false));
+  };
   return (
     <aside className="dv-panel" aria-label="Transfers">
       <div className="dv-panel__head">
         <h2 className="dv-title dv-panel__t">Transfers</h2>
+        {paused.length > 1 ? (
+          <Button size="s" variant="primary" icon="play" busy={resuming} onClick={resumeAll}>
+            Resume all
+          </Button>
+        ) : null}
         <IconButton icon="x" label="Close transfers" keys={keys.transfers} size="s" onClick={onClose} />
       </div>
+      {paused.length ? (
+        <p className="dv-panel__p dv-tx__note" role="note">
+          {paused.length === 1
+            ? "DiscVault closed while this was moving. What it sent is kept: Resume carries on from there."
+            : `DiscVault closed while ${paused.length} transfers were moving. What they sent is kept: Resume carries each on from there.`}
+        </p>
+      ) : null}
       {groups.length ? (
         <>
           {groups.map((g) => {
             const done = g.filter((t) => t.status === "done").length;
             const failed = g.filter((t) => t.status === "failed").length;
+            const stopped = g.filter((t) => t.status === "paused").length;
             const name = g[0]?.folder.split("/")[0] || (g.length === 1 ? g[0]?.name : `${g.length} files`);
             return (
               <section key={g[0]?.batchId} className="dv-txgroup">
@@ -338,6 +392,7 @@ export function TransfersPanel({ transfers, onClose, onClear }: { transfers: Tra
                     {done} of {plural(g.length, "file")}
                   </span>
                   {failed ? <Badge tone="warn">{failed} failed</Badge> : null}
+                  {stopped ? <Badge tone="marigold">{stopped} stopped</Badge> : null}
                 </h3>
                 <ul className="dv-txlist">
                   {g.map((t) => (

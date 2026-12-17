@@ -1,7 +1,7 @@
 "use client";
 import type { Drive, DriveItem, FolderRef, InvitePreview } from "@discvault/drive";
 import { Button, Dialog, formatCount, KeyHint, Switch, TextField } from "@discvault/ui";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useActions } from "../app/actions";
 import { useDrive } from "../app/context";
 import { isSingleKey, type KeyMap, useKeys, WEB_KEYS } from "../app/keys";
@@ -229,9 +229,10 @@ export function codeFrom(text: string): string | null {
   return m?.[1] ?? null;
 }
 
-export function JoinDialog({ onClose }: { onClose: () => void }) {
+/** Join a drive by its invite link. With `code` (a link opened in the app), it's looked up at once. */
+export function JoinDialog({ code: given, onClose }: { code?: string; onClose: () => void }) {
   const { backend, nav, refresh } = useDrive();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(given ?? "");
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -249,6 +250,14 @@ export function JoinDialog({ onClose }: { onClose: () => void }) {
       setBusy(false);
     }
   };
+  // A link's code: show where it leads straight away (joining still takes the Join button).
+  const looked = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, for the code it opened with
+  useEffect(() => {
+    if (!given || looked.current) return;
+    looked.current = true;
+    void look();
+  }, []);
   const join = async () => {
     if (!code) return;
     setBusy(true);

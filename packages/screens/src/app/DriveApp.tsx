@@ -43,6 +43,17 @@ import { defaultDrive, useLoc } from "./location";
 import { type DriveNav, hrefOf, type Route } from "./routes";
 import { DriveStore, LAST_DRIVE_KEY, type StorageLike, useResource } from "./store";
 
+/**
+ * Something the host asks the drive to do now, once per `id` (a new id acts again):
+ * - "transfers": open the Transfers panel (desktop: the "uploads were interrupted" note);
+ * - "join": the Join dialog with this invite code, already looked up (a `discvault://join/<code>` link);
+ * - "open": go to this route (a `discvault://drive/<id>/<folder>?file=<id>` link).
+ */
+export type HostRequest =
+  | { id: number; kind: "transfers" }
+  | { id: number; kind: "join"; code: string }
+  | { id: number; kind: "open"; route: Route };
+
 /** Opening state for the gallery and tests: what's selected, which dialog or panel is open. */
 export interface Scene {
   selected?: string[];
@@ -65,6 +76,8 @@ export interface DriveAppProps {
   now?: () => Date;
   /** A message for the top of Settings, from the host ("You cancelled on Discord's screen"). */
   settingsNotice?: string | null;
+  /** What the host asks for now (a link from outside, a note's button); see HostRequest. */
+  request?: HostRequest | null;
   className?: string;
 }
 
@@ -176,6 +189,7 @@ function Shell({
   look,
   now = realNow,
   settingsNotice = null,
+  request = null,
 }: DriveAppProps & { look: Look; storage: StorageLike | null }) {
   const { theme, setTheme } = look;
   const [settingFocus, setSettingFocus] = useState<string | null>(null);
@@ -324,6 +338,16 @@ function Shell({
     },
     [site]
   );
+
+  // The host's request, once per id: a link from outside the app, or a note's button.
+  const doneRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!request || doneRequest.current === request.id) return;
+    doneRequest.current = request.id;
+    if (request.kind === "transfers") setPanel("transfers");
+    else if (request.kind === "join") setDialog({ kind: "join", code: request.code });
+    else nav.go(request.route);
+  }, [request, nav]);
 
   const route = nav.route;
   const ctx: DriveContextValue = {
@@ -670,7 +694,7 @@ function Screen({
       case "invite":
         return <InviteDialog driveId={dialog.driveId} onClose={closeDialog} />;
       case "join":
-        return <JoinDialog onClose={closeDialog} />;
+        return <JoinDialog key={dialog.code ?? ""} code={dialog.code} onClose={closeDialog} />;
       case "keys":
         return <KeysDialog onClose={closeDialog} />;
       case "folderDownload":

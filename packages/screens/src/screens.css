@@ -702,6 +702,19 @@
 .dv-tx.is-done .dv-tx__icon {
   color: var(--dv-ok);
 }
+/* A stopped or failed transfer says what you can do, in words. */
+.dv-tx__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.dv-tx.is-paused .dv-tx__icon {
+  color: var(--dv-marigold, var(--dv-text-2));
+}
+.dv-tx__note {
+  color: var(--dv-text-2);
+}
 
 /* ----------------------------------------------------------- shared view */
 

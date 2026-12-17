@@ -68,6 +68,22 @@ describe("FakeBackend", () => {
     await vi.waitFor(() => expect(transfers().filter((t) => t.id === id).at(-1)?.status).toBe("done"), { timeout: 3000 });
   });
 
+  it("an interrupted upload waits for Resume, then carries on from the pieces it had sent", async () => {
+    const b = new FakeBackend();
+    const { transfers } = watch(b);
+    const t = b.interrupted({ driveId: V, folderId: null }, { name: "Film.mkv", size: 90 * MiB, folder: "", source: blob }, 4);
+    expect(t).toMatchObject({ status: "paused", pieces: 10, piecesDone: 4 });
+    await b.whenIdle();
+    expect(transfers().filter((x) => x.id === t.id).at(-1)?.status).toBe("paused");
+    await b.resume(t.id);
+    await b.whenIdle();
+    const seen = transfers().filter((x) => x.id === t.id);
+    expect(seen.at(-1)).toMatchObject({ status: "done", piecesDone: 10 });
+    // never back to nothing sent
+    expect(seen.every((x) => x.piecesDone >= 4)).toBe(true);
+    expect((await b.list({ view: "folder", driveId: V, folderId: null })).files.some((f) => f.name === "Film.mkv")).toBe(true);
+  });
+
   it("downloads: Recent notes it, and a done transfer is reported", async () => {
     const b = new FakeBackend();
     const { transfers } = watch(b);

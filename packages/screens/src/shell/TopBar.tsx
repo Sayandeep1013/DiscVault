@@ -20,6 +20,8 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
   const keys = useKeys();
   const active = transfers.filter((t) => t.status === "running" || t.status === "queued").length;
   const failed = transfers.filter((t) => t.status === "failed").length;
+  // Stopped part way (the app closed): they wait for Resume in the panel.
+  const paused = transfers.filter((t) => t.status === "paused").length;
   // Several accounts: the same menu as the sidebar's switcher (it has its own Sign out entries).
   const accounts = useAccountMenu();
 
@@ -30,7 +32,13 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
     ...(links.classic ? [{ id: "classic", label: "Back to the classic site", icon: "external" as const, onSelect: () => go(links.classic) }] : []),
     {
       id: "transfers",
-      label: active ? `Transfers (${active} moving)` : failed ? `Transfers (${failed} failed)` : "Transfers",
+      label: active
+        ? `Transfers (${active} moving)`
+        : failed
+          ? `Transfers (${failed} failed)`
+          : paused
+            ? `Transfers (${paused} stopped)`
+            : "Transfers",
       icon: "transfer",
       keys: keys.transfers,
       onSelect: () => setPanel("transfers"),
@@ -71,12 +79,14 @@ export function TopBar({ onMenu, menuOpen, menuRef }: { onMenu?: () => void; men
           className="dv-app__status"
         />
       ) : null}
-      {active || failed ? (
+      {active || failed || paused ? (
         <IconButton
           icon="transfer"
-          label={failed && !active ? `Transfers: ${failed} failed` : `Transfers: ${active} moving`}
+          label={
+            active ? `Transfers: ${active} moving` : failed ? `Transfers: ${failed} failed` : `Transfers: ${paused} stopped, Resume in Transfers`
+          }
           keys={keys.transfers}
-          badge={active || failed}
+          badge={active || failed || paused}
           pressed={panel === "transfers"}
           onClick={() => setPanel(panel === "transfers" ? null : "transfers")}
           className="dv-app__tx"

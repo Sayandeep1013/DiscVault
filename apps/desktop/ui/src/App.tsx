@@ -1,11 +1,22 @@
-import { DriveApp, type HostLinks, type Pickers, useMemoryNav } from "@discvault/screens";
+import { DriveApp, type HostLinks, type HostRequest, type Pickers, useMemoryNav } from "@discvault/screens";
 import { Button, cx, DiscMark, DvRoot, Icon, type Theme, ToastView } from "@discvault/ui";
-import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { AppUpdate } from "./generated/AppUpdate";
 import type { Gate } from "./generated/Gate";
 import type { Snapshot } from "./generated/Snapshot";
 import type { Status } from "./generated/Status";
-import type { About, TauriBackend } from "./TauriBackend";
+import type { About, DeepLink, TauriBackend } from "./TauriBackend";
+
+/** A request for the drive, without its id (ask() numbers it). */
+type Ask = { kind: "transfers" } | { kind: "join"; code: string } | { kind: "open"; route: Extract<HostRequest, { kind: "open" }>["route"] };
+
+let asked = 0;
+
+/** What a `discvault://` link asks the drive for. */
+export function askOf(link: DeepLink): Ask {
+  if (link.kind === "join") return { kind: "join", code: link.code };
+  return { kind: "open", route: { view: "drive", driveId: link.drive, path: link.path, ...(link.file ? { select: link.file } : {}) } };
+}
 
 /**
  * The desktop window: the same drive as the website (@discvault/screens DriveApp) on the engine
@@ -17,6 +28,12 @@ import type { About, TauriBackend } from "./TauriBackend";
 export function App({ backend }: { backend: TauriBackend }) {
   const [view, setView] = useState<EngineView | null>(null);
   const [about, setAbout] = useState<About | null>(null);
+  // What a link or a note asks the drive to do (each once).
+  const [request, setRequest] = useState<HostRequest | null>(null);
+  const ask = useCallback((a: Ask) => {
+    asked += 1;
+    setRequest({ ...a, id: asked } as HostRequest);
+  }, []);
 
   useEffect(() => {
     backend.about().then(setAbout, () => {});
@@ -37,7 +54,7 @@ export function App({ backend }: { backend: TauriBackend }) {
       {!view ? (
         <DvRoot theme={theme} className="desk__screen" />
       ) : view.gate.kind === "ready" ? (
-        <Drive backend={backend} />
+        <Drive backend={backend} request={request} ask={ask} />
       ) : (
         <DvRoot theme={theme} className="desk__screen">
           <GateScreen
@@ -53,7 +70,12 @@ export function App({ backend }: { backend: TauriBackend }) {
         theme={theme}
         status={view?.status ?? { kind: "quiet" }}
         update={view?.update ?? { kind: "idle" }}
+        paused={view?.paused ?? 0}
         onRestart={() => backend.restartToUpdate().catch(() => {})}
+        onResume={() => {
+          backend.resumeAll().catch(() => {});
+          ask({ kind: "transfers" });
+        }}
       />
     </div>
   );
@@ -64,15 +86,20 @@ interface EngineView {
   gate: Gate;
   status: Status;
   update: AppUpdate;
+  /** Transfers stopped when the app last closed, waiting for Resume. */
+  paused: number;
 }
 
-const viewOf = (s: Snapshot): EngineView => ({ gate: s.gate, status: s.status, update: s.update });
+const pausedIn = (s: Snapshot) => s.transfers.filter((t) => t.state.kind === "paused").length;
+
+const viewOf = (s: Snapshot): EngineView => ({ gate: s.gate, status: s.status, update: s.update, paused: pausedIn(s) });
 
 function sameView(v: EngineView, s: Snapshot): boolean {
   return (
     JSON.stringify(v.gate) === JSON.stringify(s.gate) &&
     JSON.stringify(v.status) === JSON.stringify(s.status) &&
-    JSON.stringify(v.update) === JSON.stringify(s.update)
+    JSON.stringify(v.update) === JSON.stringify(s.update) &&
+    v.paused === pausedIn(s)
   );
 }
 
@@ -86,9 +113,25 @@ function savedTheme(): Theme {
   }
 }
 
-/** The drive, signed in. Its routes live as long as it does. Copy link gives the website's link. */
-const Drive = memo(function Drive({ backend }: { backend: TauriBackend }) {
+/**
+ * The drive, signed in. Its routes live as long as it does. Copy link gives the website's link.
+ * A `discvault://` link (the one DiscVault was opened with, or one clicked since) waits in the
+ * shell until the drive is open, then goes to the drive: Join for an invite, or that drive or file.
+ */
+const Drive = memo(function Drive({ backend, request, ask }: { backend: TauriBackend; request: HostRequest | null; ask: (a: Ask) => void }) {
   const nav = useMemoryNav();
+  useEffect(() => {
+    const take = () => {
+      backend.takeLink().then(
+        (link) => {
+          if (link) ask(askOf(link));
+        },
+        () => {},
+      );
+    };
+    take();
+    return backend.onLink(take);
+  }, [backend, ask]);
   const [site, setSite] = useState<string | null>(null);
   useEffect(() => {
     backend.about().then((a) => setSite(a.site), () => {});
@@ -102,7 +145,7 @@ const Drive = memo(function Drive({ backend }: { backend: TauriBackend }) {
     }),
     [backend],
   );
-  return <DriveApp backend={backend} nav={nav} pickers={pickers} links={links} />;
+  return <DriveApp backend={backend} nav={nav} pickers={pickers} links={links} request={request} />;
 });
 
 interface Step {
@@ -247,16 +290,34 @@ function GateButtons({
  * What the engine says (a file saved to the Downloads folder, a problem) and a downloaded update,
  * as toasts at the bottom of the window. A note goes after 8 s; a problem and the update stay
  * until dismissed. One timer, only while a note shows: nothing runs while idle.
+ *
+ * "1 upload was interrupted": it stays while something waits for Resume, with Resume on it
+ * (which also opens Transfers, where each one shows what it sent).
  */
-function Notes({ theme, status, update, onRestart }: { theme: Theme; status: Status; update: AppUpdate; onRestart: () => void }) {
+function Notes({
+  theme,
+  status,
+  update,
+  paused,
+  onRestart,
+  onResume,
+}: {
+  theme: Theme;
+  status: Status;
+  update: AppUpdate;
+  paused: number;
+  onRestart: () => void;
+  onResume: () => void;
+}) {
   const text = status.kind === "note" || status.kind === "problem" ? status.text : null;
   const [gone, setGone] = useState<string | null>(null);
   const [updateGone, setUpdateGone] = useState<string | null>(null);
+  const interrupted = status.kind === "note" && paused > 0 && /interrupted/i.test(status.text);
   useEffect(() => {
-    if (!text || status.kind !== "note") return;
+    if (!text || status.kind !== "note" || interrupted) return;
     const t = setTimeout(() => setGone(text), 8000);
     return () => clearTimeout(t);
-  }, [text, status.kind]);
+  }, [text, status.kind, interrupted]);
   const ready = update.kind === "ready" ? update.value : null;
   const showText = text && text !== gone ? text : null;
   const showUpdate = ready && ready !== updateGone ? ready : null;
@@ -275,6 +336,17 @@ function Notes({ theme, status, update, onRestart }: { theme: Theme; status: Sta
           icon={status.kind === "problem" ? "warn" : "info"}
           tone={status.kind === "problem" ? "warn" : "default"}
           message={showText}
+          action={
+            interrupted
+              ? {
+                  label: paused > 1 ? "Resume all" : "Resume",
+                  onClick: () => {
+                    setGone(showText);
+                    onResume();
+                  },
+                }
+              : undefined
+          }
           onDismiss={() => setGone(showText)}
         />
       ) : null}

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { JoinView } from "@/site/JoinView";
+import { appJoinHref, JoinView } from "@/site/JoinView";
 import { botIdFromToken, botInviteUrl, driveHrefFromHome, signInError, signInHref } from "@/site/links";
 
 // The website around the drive: the invite page's words, sign-in errors, and the small rules the
@@ -24,6 +24,16 @@ describe("the invite page", () => {
     expect(view({ kind: "preview", server, signedIn: true })).toContain("Join Film Night");
     expect(view({ kind: "joining", server })).toContain("Joining");
     expect(view({ kind: "failed", server, message: "You were removed from this server" })).toContain("You were removed from this server");
+  });
+
+  it("offers the desktop app too, quietly, with the same code", () => {
+    for (const signedIn of [false, true]) {
+      const html = view({ kind: "preview", server, signedIn });
+      expect(html).toContain('href="discvault://join/AbCd1234efgh"');
+      expect(html).toContain("Open in the DiscVault app");
+    }
+    expect(appJoinHref("a b/c")).toBe("discvault://join/a%20b%2Fc");
+    expect(view({ kind: "invalid", message: "This invite is invalid or has expired" })).not.toContain("discvault://");
   });
 
   it("an invalid link says so and what to do", () => {
