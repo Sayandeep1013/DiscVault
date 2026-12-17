@@ -1,5 +1,5 @@
 import { DriveApp, type HostLinks, type HostRequest, type Pickers, useMemoryNav } from "@discvault/screens";
-import { Button, cx, DiscMark, DvRoot, Icon, type Theme, ToastView } from "@discvault/ui";
+import { Button, cx, DiscMark, DitherArt, DvRoot, Icon, type Theme, ToastView } from "@discvault/ui";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import type { AppUpdate } from "./generated/AppUpdate";
 import type { Gate } from "./generated/Gate";
@@ -224,7 +224,7 @@ function GateScreen({
           <DiscMark size={26} variant="reverse" />
           <span>DiscVault</span>
         </div>
-        <DiscMark size={300} variant="reverse" assemble className="dv-welcome__disc" />
+        <DitherArt className="dv-welcome__disc" />
         <p className="dv-welcome__claim">
           Every file is cut into 9 MB pieces and posted to a channel only you control. Downloads join them back and check every piece.
         </p>
