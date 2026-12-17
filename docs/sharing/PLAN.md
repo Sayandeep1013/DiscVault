@@ -213,3 +213,10 @@ decides yes or no.
 
 ### Live
 - [x] L1 Spare account owns a server, invites a second account; the second downloads a file it doesn't own (SHA-256 equal); the owner removes it; the removed account loses the server. *Check: evidence file.* Passed 16 Dec: `evidence/2026-12-16-live-L1.md`.
+
+## Research kept in the repo
+
+- `speed-kit/`: webhook post limits and piece download speed measurements (P1), with `speedkit.py`.
+- `telegram/`: research, design sketch and spike steps for a Telegram backend (T1), with `spike_telethon.py`.
+
+Both were on the `feat/sharing-spikes` branch until 17 Dec; neither is wired into the product.
