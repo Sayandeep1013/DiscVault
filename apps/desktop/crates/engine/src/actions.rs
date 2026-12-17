@@ -444,7 +444,7 @@ impl Actions {
 
     /// The pieces this app removes itself go on the delete list, and the
     /// list starts on them.
-    async fn hand_off(&self, a: &Access, p: &Purged, name_of: &dyn Fn(&str) -> Option<String>) {
+    async fn hand_off(&self, a: &Access, p: &Purged, name_of: &(dyn Fn(&str) -> Option<String> + Sync)) {
         for h in &p.removed_by_app {
             if h.message_ids.is_empty() {
                 continue;
