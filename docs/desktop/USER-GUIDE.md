@@ -2,7 +2,9 @@
 
 DiscVault keeps your files in a channel of your own Discord server, and gets them back whenever you need them. It cuts each file into pieces of up to 9 MB, posts them to your channel, and joins them again when you download, checking every piece.
 
-![The DiscVault library](../../screenshots/readme/desktop-library.png)
+This guide covers the Windows app **0.1.4**, the one you download today, and the website. Version 0.2 of the app brings the website's new look (folders, Starred, Recent, Trash, search, several accounts) and is coming soon; installed copies will update to it by themselves.
+
+![The DiscVault library in the Windows app 0.1.4](../../screenshots/desktop-0.1/library.png)
 
 **Contents**
 
@@ -50,7 +52,7 @@ Optional:
 
 ### 3. Sign in and connect your channel
 
-![The first screen: Sign in with Discord](../../screenshots/readme/desktop-welcome.png)
+![The first screen: Sign in with Discord](../../screenshots/desktop-0.1/welcome.png)
 
 1. Press **Sign in with Discord**. Your browser opens Discord's page. Press **Authorize**, then go back to DiscVault: it carries on by itself.
    - If it says **"Waking up DiscVault…"**, wait. DiscVault's server sleeps when nobody uses it, and waking it takes up to a minute.
@@ -98,7 +100,7 @@ Only share files you have the right to share. Sharing films or other copyrighted
 
 ### The Transfers page
 
-![Transfers: an upload with speed and time left, a paused download, an error with Try again](../../screenshots/readme/desktop-transfers.png)
+![Transfers: an upload with speed and time left, a paused download, an error with Try again](../../screenshots/desktop-0.1/transfers.png)
 
 Every upload and download shows its progress, speed and time left.
 
@@ -127,7 +129,7 @@ Every download is checked piece by piece against what was uploaded, so a finishe
 
 ### Settings
 
-![Settings, with an update ready to install](../../screenshots/readme/desktop-settings-update.png)
+![Settings, with an update ready to install](../../screenshots/desktop-0.1/settings-update.png)
 
 - **Look:** four to choose from. **Graphite** (charcoal, like Windows 11; files as a list, the default), **Blueprint** (blue drafting paper), **Midnight** (navy with a dot grid and cyan, the website's first look) and **Discord** (Discord's dark client). Click one; it changes straight away.
 - **Reduce motion:** fewer animations.
@@ -151,13 +153,14 @@ Windows Settings, Apps, Installed apps, **DiscVault**, **Uninstall**. Your files
 
 [discvault.onrender.com](https://discvault.onrender.com) works in any browser, including on a phone, Mac or Linux. Sign in with Discord, and if you haven't connected a channel yet, follow the same two steps: make a server and a **discvault** channel, then **Pick the channel**.
 
-| Sign in | Choose your vault channel |
+| Sign in | Your drive |
 |---|---|
-| ![Sign in with Discord](../../screenshots/readme/web-signin.png) | ![Make a server and channel, then Pick the channel](../../screenshots/readme/web-setup.png) |
+| ![Sign in with Discord](../../screenshots/readme/sign-in-light.png) | ![The drive: folders on the left, files in the middle, details on the right](../../screenshots/readme/drive-light.png) |
 
-It's the same library as the Windows app: upload on one, download on the other. Compared with the Windows app:
+The website is a full drive: folders, Starred, Recent, Shared with me, Trash (kept 30 days), search (Ctrl+K), invite links and Settings. You can upload and download whole folders. It holds the same files as the Windows app: upload on one, download on the other. Compared with the Windows app:
 
 - **100 MB per file** at most.
+- Downloading a whole folder at once needs Chrome or Edge. Firefox saves the files one by one.
 - Slower: files pass through DiscVault's server on their way to and from Discord (browsers aren't allowed to talk to Discord's file storage directly). The Windows app sends files straight between your PC and Discord.
 - The first page can take up to a minute when the server has been asleep.
 - If a page says **Discord is busy**, Discord has asked DiscVault's server to wait. The page says for how long; try again after that.
