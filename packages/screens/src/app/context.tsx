@@ -46,6 +46,11 @@ export interface HostLinks {
   codes?: string;
   /** An older site to go back to, if the host still has one. */
   classic?: string;
+  /**
+   * The website's address, for Copy link from a host that isn't the website (desktop:
+   * https://discvault.onrender.com), so the link opens in anyone's browser. Default: this page's origin.
+   */
+  site?: string;
 }
 
 export type DialogState =
@@ -56,7 +61,8 @@ export type DialogState =
   | { kind: "palette"; query?: string }
   | { kind: "members"; driveId: string }
   | { kind: "invite"; driveId: string }
-  | { kind: "join" }
+  /** `code`: from a link (desktop: `discvault://join/<code>`), looked up straight away. */
+  | { kind: "join"; code?: string }
   | { kind: "keys" }
   /** Copy didn't work (no clipboard permission): the link in a field to copy by hand. */
   | { kind: "copy"; title: string; url: string }

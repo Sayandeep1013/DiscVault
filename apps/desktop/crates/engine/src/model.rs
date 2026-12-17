@@ -469,7 +469,11 @@ pub enum Status {
 }
 
 /// A newer DiscVault, for an app installed with Setup (plan R3).
+///
+/// JSON: `{ "kind": "idle" }`, `{ "kind": "downloading", "value": 40 }`, `{ "kind": "ready", "value": "0.2.1" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum AppUpdate {
     /// Nothing known yet, or this copy wasn't installed with Setup.
     #[default]
@@ -500,9 +504,14 @@ pub struct FolderUpload {
     pub paths: Vec<std::path::PathBuf>,
     /// The drive (DiscVault server id).
     pub drive: String,
-    /// The folder it goes into, by id; `None`: the drive's top level.
+    /// The folder it goes into, by id; wins over `folder`. With neither:
+    /// the drive's top level.
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// The folder it goes into, by path, e.g. `The Series/Book 1` (the
+    /// desktop app knows folders by their paths); `""`: the top level.
+    #[serde(default)]
+    pub folder: String,
     /// Leave out files already there with the same name and size (resuming a
     /// stopped or failed upload). On unless turned off.
     #[serde(default = "yes")]

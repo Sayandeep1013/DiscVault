@@ -10,6 +10,7 @@ on:
       - "packages/core/fixtures/**"
       - "packages/ui/**"
       - "packages/drive/**"
+      - "packages/screens/**"
       - "pnpm-workspace.yaml"
       - ".github/workflows/desktop.yml"
   pull_request:
@@ -18,6 +19,7 @@ on:
       - "packages/core/fixtures/**"
       - "packages/ui/**"
       - "packages/drive/**"
+      - "packages/screens/**"
       - "pnpm-workspace.yaml"
       - ".github/workflows/desktop.yml"
 
@@ -35,7 +37,7 @@ env:
 
 jobs:
   # The desktop webview (apps/desktop/ui): typecheck, build, bundle budget.
-  # Its dist/ is embedded in DiscVaultNext.exe, so the Rust jobs need it.
+  # Its dist/ is embedded in DiscVault.exe and DiscVaultNext.exe, so the Rust jobs need it.
   ui:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -52,7 +54,7 @@ jobs:
       - name: Install pnpm
         run: npm install -g pnpm
 
-      - name: Install dependencies (desktop UI and packages/ui)
+      - name: Install dependencies (desktop UI, packages/ui, drive and screens)
         run: pnpm install --no-frozen-lockfile --filter "@discvault/desktop-ui..."
 
       - name: Typecheck
@@ -134,22 +136,18 @@ jobs:
           path: apps/desktop/crates/app/tests/snapshots/
           if-no-files-found: ignore
 
-      - name: Release build
+      # The egui app (crates/app) as DiscVaultClassic.exe: no longer released
+      # (0.2 ships crates/shell as DiscVault.exe); built until crates/app goes.
+      - name: Release build (egui, not released)
         run: cargo build --release --locked -p discvault
 
-      - name: Size
+      - name: Size (egui)
         shell: pwsh
         run: |
-          $exe = Get-Item target/release/DiscVault.exe
+          $exe = Get-Item target/release/DiscVaultClassic.exe
           $mb = [math]::Round($exe.Length / 1MB, 2)
-          "DiscVault.exe: $mb MB (budget 15 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          "DiscVaultClassic.exe (egui, not released): $mb MB (budget 15 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           if ($mb -gt 15) { throw "Exe is over the 15 MB budget" }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DiscVault-windows-x64
-          path: apps/desktop/target/release/DiscVault.exe
-          if-no-files-found: error
 
       # The headless live-test driver (plan E1); never shipped
       - name: Build the live-test driver
@@ -171,6 +169,17 @@ jobs:
           path: apps/desktop/target/release/examples/e2e_folders.exe
           if-no-files-found: error
 
+      # The headless drive-actions live driver (0.2): folders, renames, moves,
+      # stars, Recent, Trash, invites, members, delete for good; never shipped
+      - name: Build the drive-actions live-test driver
+        run: cargo build --release --locked -p discvault-engine --example e2e_actions
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-actions-driver
+          path: apps/desktop/target/release/examples/e2e_actions.exe
+          if-no-files-found: error
+
       # The headless limits-test driver (sizes, names, many files, big file); never shipped
       - name: Build the limits-test driver
         run: cargo build --release --locked -p discvault-engine --example limits
@@ -181,8 +190,10 @@ jobs:
           path: apps/desktop/target/release/examples/limits.exe
           if-no-files-found: error
 
-  # The Tauri app (crates/shell, bin DiscVaultNext), built with plain cargo (no
-  # Tauri CLI): the preview for the owner, and the CI build with test hooks.
+  # The Tauri app (crates/shell), built with plain cargo (no Tauri CLI):
+  # DiscVault.exe, the released app (release.yml packs the same build);
+  # DiscVaultNext.exe, the same app as profile `next` for trying a change next
+  # to an installed copy; and the CI build with test hooks.
   next:
     needs: ui
     runs-on: windows-latest
@@ -205,12 +216,21 @@ jobs:
         with:
           workspaces: apps/desktop
 
-      - name: Release build (preview)
+      - name: Release build (DiscVault.exe and the preview)
         run: cargo build --release --locked -p discvault-shell
 
       - name: Size, imports and no test hooks
         shell: pwsh
         run: |
+          foreach ($name in 'DiscVault.exe', 'DiscVaultNext.exe') {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Get-Item "target/release/$name").FullName))
+            $hooks = @('DISCVAULT_TEST_SESSION', 'DISCVAULT_TRAY_DESTROY_SECS', '__DISCVAULT_TEST_HOOKS__ = true') | Where-Object { $text.Contains($_) }
+            if ($hooks) { throw "Test hooks in $name`: $hooks" }
+          }
+          $release = Get-Item target/release/DiscVault.exe
+          $releaseMb = [math]::Round($release.Length / 1MB, 2)
+          "DiscVault.exe: $releaseMb MB (budget 12 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          if ($releaseMb -gt 12) { throw "DiscVault.exe is over the 12 MB budget" }
           $exe = Get-Item target/release/DiscVaultNext.exe
           $mb = [math]::Round($exe.Length / 1MB, 2)
           # DLLs the exe loads: is WebView2Loader.dll needed next to it, or linked in?
@@ -237,6 +257,12 @@ jobs:
         with:
           name: DiscVaultNext-preview
           path: apps/desktop/target/release/DiscVaultNext.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscVault-windows-x64
+          path: apps/desktop/target/release/DiscVault.exe
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
@@ -280,7 +306,7 @@ jobs:
           name: DiscVaultNext-test-hooks
           path: ${{ runner.temp }}/next
 
-      - name: Smoke test (list, upload with progress, cancel)
+      - name: Smoke test (the drive, upload with progress, cancel, downloads, accounts)
         env:
           DISCVAULT_NEXT_EXE: ${{ runner.temp }}\next\DiscVaultNext.exe
         run: pnpm e2e
@@ -339,3 +365,132 @@ jobs:
         with:
           name: t15-measurements
           path: ${{ runner.temp }}/t15/
+
+  # 0.1.4 (egui) updates into this build and keeps its data and sign-in
+  # (ARCHITECTURE 4.3): install the released 0.1.4 with its Setup, seed a
+  # session and settings, pack this DiscVault.exe the way release.yml does,
+  # apply it with the installed Update.exe, and ask the new exe what it loads.
+  migration:
+    needs: next
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FROM: "0.1.4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiscVault-windows-x64
+          path: ${{ runner.temp }}/publish
+
+      - name: Velopack CLI
+        run: |
+          dotnet tool install -g vpk
+          vpk -H | Select-Object -First 3
+
+      - name: Install DiscVault ${{ env.FROM }} with its Setup
+        run: |
+          $dl = Join-Path $env:RUNNER_TEMP from
+          gh release download "desktop-v$env:FROM" --repo ${{ github.repository }} --pattern DiscVault-win-Setup.exe --dir $dl
+          Start-Process (Join-Path $dl DiscVault-win-Setup.exe) -ArgumentList '--silent' -Wait
+          # Setup starts the app when it's done: stop it, it holds the files
+          Start-Sleep -Seconds 10
+          Get-Process DiscVault -ErrorAction SilentlyContinue | Stop-Process -Force
+          $root = Join-Path $env:LOCALAPPDATA DiscVault
+          Get-ChildItem $root | Format-Table Name, Length
+          if (-not (Test-Path "$root\current\DiscVault.exe")) { throw "$env:FROM isn't installed in $root" }
+          "INSTALL=$root" >> $env:GITHUB_ENV
+
+      - name: Seed a session and settings, as ${{ env.FROM }} leaves them
+        run: |
+          $data = Join-Path $env:APPDATA DiscVault
+          New-Item -ItemType Directory -Force $data | Out-Null
+          '{ "piecesAtOnce": 2, "keepAwake": true, "lastUpdateCheck": 0 }' | Set-Content -Encoding utf8NoBOM (Join-Path $data settings.json)
+          # The engine's credential: generic, target DiscVault/session, UTF-8 blob (engine/src/platform.rs)
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Cred {
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct CREDENTIAL {
+              public int Flags; public int Type; public string TargetName; public string Comment;
+              public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob;
+              public int Persist; public int AttributeCount; public IntPtr Attributes;
+              public string TargetAlias; public string UserName;
+            }
+            [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            public static extern bool CredWriteW(ref CREDENTIAL c, int flags);
+            public static void Write(string target, string user, byte[] blob) {
+              var c = new CREDENTIAL { Type = 1, TargetName = target, UserName = user, Persist = 2,
+                CredentialBlobSize = blob.Length, CredentialBlob = Marshal.AllocHGlobal(blob.Length) };
+              Marshal.Copy(blob, 0, c.CredentialBlob, blob.Length);
+              try { if (!CredWriteW(ref c, 0)) throw new System.ComponentModel.Win32Exception(); }
+              finally { Marshal.FreeHGlobal(c.CredentialBlob); }
+            }
+          }
+          '@
+          [Cred]::Write('DiscVault/session', 'DiscVault', [Text.Encoding]::UTF8.GetBytes('ci-migration-session'))
+          cmdkey /list:DiscVault/session
+
+      - name: Pack this build as an update (release.yml's pack)
+        working-directory: apps/desktop
+        run: |
+          $version = "0.2.0-ci.${{ github.run_number }}"
+          vpk pack `
+            --packId DiscVault `
+            --packVersion $version `
+            --packDir "$env:RUNNER_TEMP\publish" `
+            --mainExe DiscVault.exe `
+            --packTitle DiscVault `
+            --packAuthors DiscVault `
+            --framework webview2 `
+            --icon crates/shell/icons/icon.ico `
+            --shortcuts StartMenuRoot `
+            --outputDir "$env:RUNNER_TEMP\Releases"
+          if ($LASTEXITCODE -ne 0) { throw "vpk pack failed" }
+          Get-ChildItem "$env:RUNNER_TEMP\Releases" | Format-Table Name, Length
+          "TO=$version" >> $env:GITHUB_ENV
+
+      - name: Update ${{ env.FROM }} into this build with the installed Update.exe
+        run: |
+          $pkg = Get-ChildItem "$env:RUNNER_TEMP\Releases" -Filter "DiscVault-$env:TO-full.nupkg" | Select-Object -First 1
+          if (-not $pkg) { throw "No full package for $env:TO" }
+          $p = Start-Process "$env:INSTALL\Update.exe" -ArgumentList 'apply', '--silent', '--norestart', '--package', "`"$($pkg.FullName)`"" -Wait -PassThru
+          "Update.exe apply exited $($p.ExitCode)"
+          Start-Sleep -Seconds 5
+          Get-Process DiscVault -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-ChildItem "$env:INSTALL\current" | Format-Table Name, Length
+          if ($p.ExitCode -ne 0) { throw "Update.exe apply failed" }
+
+      - name: The updated copy is this build, with the same data and sign-in
+        run: |
+          $exe = "$env:INSTALL\current\DiscVault.exe"
+          $new = Get-FileHash $exe
+          $built = Get-FileHash "$env:RUNNER_TEMP\publish\DiscVault.exe"
+          $out = Join-Path $env:RUNNER_TEMP self-check.json
+          $p = Start-Process $exe -ArgumentList '--self-check', "`"$out`"" -Wait -PassThru
+          if (-not (Test-Path $out)) { throw "DiscVault.exe --self-check wrote nothing (exit $($p.ExitCode))" }
+          $check = Get-Content -Raw $out | ConvertFrom-Json
+          $check | Format-List | Out-String | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          $problems = @()
+          if ($new.Hash -ne $built.Hash) { $problems += "current\DiscVault.exe isn't this build" }
+          if ($check.edition -ne 'release') { $problems += "edition is $($check.edition)" }
+          if ($check.dataDir -ne (Join-Path $env:APPDATA DiscVault)) { $problems += "data folder is $($check.dataDir)" }
+          if (-not $check.settingsFound) { $problems += "settings.json wasn't read" }
+          if (-not $check.signedIn) { $problems += "the DiscVault/session sign-in wasn't read" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DiscVault.lnk")) { $problems += "the Start menu shortcut is gone" }
+          if ($problems) { throw ($problems -join '; ') }
+          "$env:FROM -> ${env:TO}: same data folder, settings and sign-in" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: Clean up
+        if: always()
+        run: |
+          Get-Process DiscVault -ErrorAction SilentlyContinue | Stop-Process -Force
+          cmdkey /delete:DiscVault/session
+          if (Test-Path "$env:INSTALL\Update.exe") { Start-Process "$env:INSTALL\Update.exe" -ArgumentList 'uninstall', '--silent' -Wait }
+          $global:LASTEXITCODE = 0

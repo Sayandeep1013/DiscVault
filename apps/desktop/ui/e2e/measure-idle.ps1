@@ -67,3 +67,14 @@ $cpu = ($rows | Measure-Object 'CPU %' -Sum).Sum
 "CPU: {0:N3} % of one core" -f $cpu
 ""
 "Budgets (ARCHITECTURE 5.3): window open <= 220 MB and <= 0.5 % CPU; hidden <= 0.3 % CPU; tray (2 min after close) <= 60 MB and <= 0.1 % CPU."
+
+# What kept the app busy: the app writes events.log in its data folder (a line
+# a minute while engine events flow, and what the page still animates 15 s
+# after the last one). Read-only here.
+foreach ($log in "$env:APPDATA\DiscVault\profiles\next\events.log", "$env:APPDATA\DiscVault\events.log") {
+  if (Test-Path $log) {
+    ""
+    "Last lines of ${log}:"
+    Get-Content $log -Tail 15 | Write-Output
+  }
+}

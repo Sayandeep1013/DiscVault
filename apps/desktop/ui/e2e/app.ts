@@ -30,6 +30,44 @@ export type CdpRoute = "tauri-args" | "env";
 
 const ATTEMPTS: CdpRoute[] = ["tauri-args", "env"];
 
+export interface LaunchOptions {
+  /** Start on this data folder (a second run of the same profile); default a new one. */
+  dataDir?: string;
+  /** More environment for the app. */
+  env?: Record<string, string>;
+}
+
+/** The app's environment for the fake server, its own profile `ci` and data folder. */
+export function appEnv(server: string, dataDir: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    DISCVAULT_PROFILE: "ci",
+    DISCVAULT_DATA_DIR: dataDir,
+    DISCVAULT_SERVER: server,
+    DISCVAULT_DISCORD_API: server,
+    DISCVAULT_TEST_SESSION: "ci-device-session",
+  };
+}
+
+/**
+ * Starts the exe again with `args` (a `discvault://` link), as Windows does when one is clicked,
+ * with the same profile and data folder as the running app, and waits for it to end: the copy
+ * that's running takes the link and this one exits. Returns its exit code.
+ */
+export async function launchAgain(server: string, dataDir: string, args: string[]): Promise<number | null> {
+  const child = spawn(exePath(), args, { env: appEnv(server, dataDir), stdio: "ignore" });
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      killTree(child.pid);
+      resolve(null);
+    }, 30_000);
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
+}
+
 /**
  * Starts the app against the fake server with its own profile and data
  * folder, with WebView2's remote debugging on, then connects Playwright to
@@ -41,21 +79,18 @@ const ATTEMPTS: CdpRoute[] = ["tauri-args", "env"];
 export async function launchApp(
   server: string,
   cdpPort: number,
+  opts: LaunchOptions = {},
 ): Promise<RunningApp & { route: CdpRoute; notes: string[] }> {
   const notes: string[] = [];
-  const dataDir = mkdtempSync(join(tmpdir(), "dvnext-e2e-"));
+  const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), "dvnext-e2e-"));
   for (const [i, route] of ATTEMPTS.entries()) {
     const last = i === ATTEMPTS.length - 1;
     const port = cdpPort + i;
     const what = route;
     const child = spawn(exePath(), [], {
       env: {
-        ...process.env,
-        DISCVAULT_PROFILE: "ci",
-        DISCVAULT_DATA_DIR: dataDir,
-        DISCVAULT_SERVER: server,
-        DISCVAULT_DISCORD_API: server,
-        DISCVAULT_TEST_SESSION: "ci-device-session",
+        ...appEnv(server, dataDir),
+        ...opts.env,
         ...(route === "env"
           ? { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` }
           : { DISCVAULT_CDP_PORT: String(port) }),

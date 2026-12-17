@@ -237,7 +237,7 @@ New, per account:
   - a strict CSP: `default-src 'self'`, Tauri's IPC origins, `img-src 'self' data: blob:`, no remote scripts;
   - `build.removeUnusedCommands: true` (Tauri ≥ 2.4).
 - **Capabilities** (`capabilities/main.json`): `core:default`, `dialog:allow-open` and `dialog:allow-save`, and the app's own commands. No `fs`, `shell` or `http` plugin: the webview can't read disk or reach the network by itself.
-- **Bin name**: until the egui crate is removed, the Tauri bin is `DiscVaultNext`. Two bins named `DiscVault` in one workspace would overwrite each other in `target/release`. It's renamed `DiscVault` in T2.5.
+- **Bin names** (since the T2 cut-over): `crates/shell` is a library with two small bins. `DiscVault` (`src/main.rs`) is the released app, with 0.1.x's identity. `DiscVaultNext` (`src/next.rs`) is the same app as profile `next`, for trying a CI build next to an installed copy. The egui bin is `DiscVaultClassic` until `crates/app` is deleted, because two bins named `DiscVault` would overwrite each other in `target/release`. Only the shell's `DiscVault.exe` is released.
 
 ---
 
@@ -271,6 +271,11 @@ New, per account:
   - The deep-link plugin's `register` and `register_all` do the same at runtime, so either the plugin or 30 lines of `windows-sys` registry code works.
   - The website's `/join/[code]` page gets an "Open in DiscVault" button.
   - Invite codes are secrets (D9). A code in argv is visible to other processes of the same user for a moment. That's acceptable; `Secret` keeps it out of logs.
+- **As built (T5.2, `shell/src/links.rs`):**
+  - Links: `discvault://join/<code>` opens the drive's Join dialog on that code, already looked up (joining still takes the Join button); `discvault://drive/<drive>[/<folder>/…][?file=<id>]` opens that drive or folder with the file selected, the same shape as the website's `/drive/…`. Anything else is ignored. Rust tests cover the parsing.
+  - Registered under `HKCU\Software\Classes\discvault` (`"<exe>" "%1"`) at every start, so a moved, portable or preview exe takes the links over, and in Velopack's after-install hook; the before-uninstall hook removes it if it still opens that exe. A copy started with a `DISCVAULT_PROFILE` of its own (tests, live drivers) doesn't register: a clicked link would start the exe without that profile. CI's e2e asks for it with `DISCVAULT_REGISTER_LINKS=1` (test-hooks builds only).
+  - Hand-over: instead of the named pipe, a launch with a link writes it to `link-inbox.txt` in the profile's data folder (a temporary file renamed over it) *before* asking for single-instance, so the copy that runs takes it when it is asked to show its window, or at its own start. A link older than two minutes is dropped. `platform::single_instance` is unchanged (the egui app uses it too).
+  - The link waits in the shell until the drive is on screen: the page is told (`discvault-link`) and takes it once with `take_link`; before sign-in it keeps waiting. The website's `/join/<code>` has a quiet "Open in the DiscVault app" link.
 - **Sign-in stays on the loopback redirect + PKCE** (`vault-core/src/browser.rs`, `apps/web/src/lib/desktop-auth.ts`). It works, it's RFC 8252, and the server needs no change. A custom scheme for the OAuth callback would be weaker: any app can register `discvault://`. "Add account" runs the same flow again. Discord must let the user pick a different Discord account in the browser. Check whether the authorize URL needs `prompt=consent` for the "Not you?" switch **(unverified)**.
 
 ### 3.4 Credential Manager (several accounts)
@@ -358,14 +363,18 @@ The migration is idempotent, and it never deletes the legacy credential.
 
 **No downgrade.** Velopack doesn't roll back. A bad 0.2.0 is fixed forward with 0.2.1. The egui code stays reachable at the `desktop-v0.1.4` tag in case a 0.1.5 is ever needed before 0.2 ships.
 
-**Rehearsal in CI** (step T2.4), a `migration` job on `windows-latest`, run for release PRs and by hand:
-1. Download the 0.1.4 `DiscVault-win-Setup.exe` and install it silently **(unverified: check Setup's silent flag)**.
-2. Seed a fake `DiscVault/session` credential and a 0.1.x data dir (settings, a cache, an unfinished `transfers/<id>.json`).
-3. `vpk pack` the new build into a local folder and point the installed copy's update check at it with a test-only `DISCVAULT_UPDATE_FEED`.
-4. Run the update, then assert:
-   - `DiscVault.exe` reports 0.2.x;
-   - the credential is still read (through a `--self-check` flag that prints what the engine loaded and exits);
-   - the settings and the unfinished upload are there.
+**Rehearsal in CI** (step T2.4): the `migration` job in `desktop.yml`, on every desktop run:
+1. Download the released 0.1.4 `DiscVault-win-Setup.exe` and install it with `--silent` (Setup's flag, from Velopack's CLI reference).
+2. Seed a `DiscVault/session` credential (generic, UTF-8 blob, as `platform.rs` writes it) and `%APPDATA%\DiscVault\settings.json`.
+3. `vpk pack` this build as `0.2.0-ci.<run>` with `release.yml`'s arguments (`--framework webview2`).
+4. Apply it with the installed `Update.exe apply --silent --norestart --package <full.nupkg>`. That is the same step an update from the feed ends in, without a test-only feed setting in the exe.
+5. Run `current\DiscVault.exe --self-check <file>`. It writes what this copy would load and exits before any window: version, edition, data folder, whether settings and a sign-in were found. Then assert:
+   - `current\DiscVault.exe` is this build;
+   - the edition is `release` and the data folder is `%APPDATA%\DiscVault`;
+   - the settings and the `DiscVault/session` sign-in are read;
+   - the Start menu shortcut is still there.
+
+An unfinished upload carried across is not checked yet: the engine reads `transfers/` the same way in both, and T4.1's account migration extends this job anyway.
 
 ---
 
@@ -547,6 +556,29 @@ Sizes: **S** ≈ one PR under 300 changed lines; **M** ≈ one PR of 300-900 lin
 - **Staying signed in.** It costs nothing extra: the 0.2 exe runs the same engine code (`platform::read_session`) against the same `DiscVault/session` target and `%APPDATA%\DiscVault`. The one trap is the preview's profile. `crates/shell/src/profile.rs` defaults to profile `next`, with its own credential `DiscVault/session/next` and folder `profiles\next`. T2.5 must drop that default when the bin becomes `DiscVault`, or every copy would sign in again. The `migration` job's credential check (T2.4) catches it. If it ever came to a choice, signing in once after the update is acceptable to the owner.
 - **The preview stays separate until 0.2 replaces 0.1.4.** It keeps profile `next` and never touches the owner's working install.
 
+**Cut-over done (16 Dec, PR "T2 cut-over"):** T2.4 and the release half of T2.5 are in, with the update parts of T2.3.
+- `DiscVault.exe` is the Tauri app, and the `next` profile applies only to `DiscVaultNext.exe`.
+- Velopack's start hook runs first; the shell checks for updates at most once a day and offers Restart to update.
+- Keep-awake runs while transfers move.
+- `release.yml` packs the shell under `packId DiscVault` with `--framework webview2`, and the `migration` job is green.
+- Still to do in T2.5: delete `crates/app`. Until then it builds as `DiscVaultClassic.exe` and is not released.
+
+**Next T2 step: the engine's catalogue commands.** After them the desktop app renders `@discvault/screens` `DriveApp` instead of its preview page (the website restyle lands there too). `TauriBackend` answers each of these with 501 today.
+- **Already in the engine, still to expose as shell commands:**
+  - `download` → `Cmd::Download`;
+  - `deleteForever` → `Cmd::Delete`;
+  - `rename` and `move` of files → `Cmd::EditFile`;
+  - sharing → `Cmd::Members`, `RemoveMember`, `Leave`, `Invites`, `MakeInvite`, `RevokeInvite`, `PreviewInvite`, `AcceptInvite`, `RenameServer`;
+  - `signOut` → `Cmd::SignOut`.
+- **New in the engine, against the server's v2 API (`apps/web/src/app/api/v2`):**
+  - folders as rows: `folders`, `createFolder`, rename and move of folders;
+  - `star` (`/stars`);
+  - `trash`, `restore` and `emptyTrash` (`/trash`, `/trash/restore`), with Trash and Starred listings;
+  - Recent;
+  - ISO `addedAt` on `FileRow` (it is a formatted string today).
+- **From the other helpers:** folder upload and download (`folders.rs`) and accounts (`accounts.rs`).
+- **From the screens:** a native-drop hook, `backend.onNativeDrop?`, because Tauri turns off HTML5 drop; and path pickers in place of `<input type=file>`.
+
 | # | Work | Size | Check |
 |---|---|---|---|
 | T2.1 | Gate and onboarding: sign-in, Pick the channel, sign-out; the shared `Onboarding` screen. | M | Component tests for every `Gate`/`Step`; e2e-ui sign-in with the fake server. |
@@ -636,5 +668,5 @@ Still not confirmed: check during the step named.
 | Item | Step |
 |---|---|
 | Memory and CPU of this app on the owner's AMD laptop (CI numbers: `evidence/2026-12-16-t15-measurements.md`) | T1.5 owner run |
-| Velopack Rust hook method names (`on_after_install_fast_callback`, `on_before_uninstall_fast_callback`; seen in the Python and C++ references), Setup's silent-install flag, and the `current\DiscVault.exe` path staying put | T2.4 |
+| Velopack Rust hook method names (`on_after_install_fast_callback`, `on_before_uninstall_fast_callback`; seen in the Python and C++ references), for `discvault://` registration. Setup's `--silent` and `current\DiscVault.exe` staying put are checked by the `migration` job. | T5.2 |
 | Discord's account switch in the browser for "Add account" (`prompt=consent`?) | T4.1 |

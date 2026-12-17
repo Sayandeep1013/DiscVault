@@ -41,6 +41,10 @@ windows-sys = { version = "0.61", features = [
 name = "e2e_folders"
 test = true
 
+[[example]]
+name = "e2e_actions"
+test = true
+
 [dev-dependencies]
 wiremock.workspace = true
 tempfile.workspace = true

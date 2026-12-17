@@ -235,7 +235,11 @@ export interface FileStream {
   size: number | null;
 }
 
-export type TransferStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+/**
+ * "paused": stopped part way and waiting for Resume, with what was sent kept (desktop: DiscVault
+ * closed while it ran). Nothing resumes it by itself.
+ */
+export type TransferStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
 
 export interface Transfer {
   id: string;
@@ -251,6 +255,8 @@ export interface Transfer {
   piecesDone: number;
   status: TransferStatus;
   error?: string;
+  /** Failed: false when Try again can't help (you left that drive's server), so only Cancel is offered. */
+  canRetry?: boolean;
   /** Once uploaded. */
   fileId?: string;
 }

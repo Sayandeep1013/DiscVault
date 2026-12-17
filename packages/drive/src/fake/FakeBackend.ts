@@ -475,7 +475,8 @@ export class FakeBackend implements DriveBackend {
         }
         t.status = "running";
         this.publish(t);
-        for (let p = 0; p < t.pieces; p++) {
+        // a resumed upload carries on after the pieces it had sent
+        for (let p = t.piecesDone; p < t.pieces; p++) {
           await sleep(this.msPerPiece);
           if (t.status !== "running") break;
           t.piecesDone = p + 1;
@@ -589,7 +590,7 @@ export class FakeBackend implements DriveBackend {
     return this.call("cancel", () => {
       const t = this.transfers.get(transferId);
       if (!t) throw new DriveError("Transfer not found", 404);
-      if (t.status === "queued" || t.status === "running") {
+      if (t.status === "queued" || t.status === "running" || t.status === "paused" || t.status === "failed") {
         t.status = "cancelled";
         this.queue = this.queue.filter((x) => x !== transferId);
         this.publish(t);
@@ -607,6 +608,47 @@ export class FakeBackend implements DriveBackend {
       this.queue.push(t.id);
       void this.pump();
     });
+  }
+
+  /** A paused transfer carries on from the pieces it had sent. */
+  resume(transferId: string): Promise<void> {
+    return this.call("resume", () => {
+      const t = this.transfers.get(transferId);
+      if (!t) throw new DriveError("Transfer not found", 404);
+      if (t.status !== "paused") return;
+      Object.assign(t, { status: "queued", error: undefined });
+      this.publish(t);
+      this.queue.push(t.id);
+      void this.pump();
+    });
+  }
+
+  /**
+   * Tests and the gallery: an upload stopped part way, as the desktop app finds one after it was
+   * closed mid-upload ("paused", `piecesDone` kept). Resume carries it on; Cancel drops it.
+   */
+  interrupted(to: FolderRef, item: UploadItem, piecesDone: number): Transfer {
+    this.seq += 1;
+    const pieces = piecesOf(item.size);
+    const done = Math.max(0, Math.min(pieces - 1, piecesDone));
+    const t: Transfer & { item?: UploadItem } = {
+      id: `i${this.seq}`,
+      batchId: `i${this.seq}`,
+      direction: "up",
+      name: item.name,
+      driveId: to.driveId,
+      folder: item.folder,
+      size: item.size,
+      bytesDone: Math.min(item.size, done * PIECE_BYTES),
+      pieces,
+      piecesDone: done,
+      status: "paused",
+      item,
+    };
+    this.transfers.set(t.id, t);
+    this.publish(t);
+    const { item: _item, ...plain } = t;
+    return plain;
   }
 
   /* ------------------------------------------------------------ settings */

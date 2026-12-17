@@ -7,7 +7,7 @@
  *   import "@discvault/screens/styles.css";
  *   <DriveApp backend={backend} nav={nav} />
  */
-export { DriveApp, type DriveAppProps, type Scene } from "./app/DriveApp";
+export { DriveApp, type DriveAppProps, type HostRequest, type Scene } from "./app/DriveApp";
 export { useDrive, useDriveNav, type DialogState, type HostLinks, type Panel, type ViewMode } from "./app/context";
 export {
   type DriveNav,

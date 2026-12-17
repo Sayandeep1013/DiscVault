@@ -3,6 +3,8 @@ name: Release
 # Push a tag desktop-vX.Y.Z (X.Y.Z = the workspace version in apps/desktop/Cargo.toml)
 # to publish DiscVault-win-Setup.exe and the update packages on GitHub Releases.
 # Installed copies find the new version there and update themselves (plan R3).
+# From 0.2 the exe is the Tauri app (crates/shell); 0.1.x copies update into it
+# under the same app id, data folder and sign-in (desktop.yml's migration job).
 # Plain vX.Y.Z tags belong to the CLI on npm.
 
 on:
@@ -43,6 +45,22 @@ jobs:
           "VERSION=$version" >> $env:GITHUB_ENV
           "NOTES=$((Resolve-Path $notes).Path)" >> $env:GITHUB_ENV
 
+      # crates/shell embeds the webview at compile time (tauri.conf.json frontendDist)
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Desktop webview (apps/desktop/ui)
+        working-directory: apps/desktop/ui
+        run: |
+          npm install -g pnpm
+          pnpm install --no-frozen-lockfile --filter "@discvault/desktop-ui..."
+          if ($LASTEXITCODE -ne 0) { throw "pnpm install failed" }
+          pnpm build
+          if ($LASTEXITCODE -ne 0) { throw "pnpm build failed" }
+          pnpm size
+          if ($LASTEXITCODE -ne 0) { throw "The webview is over its size budget" }
+
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal
@@ -53,13 +71,21 @@ jobs:
           workspaces: apps/desktop
 
       - name: Release build
-        run: cargo build --release --locked -p discvault
+        run: cargo build --release --locked -p discvault-shell --bin DiscVault
 
-      - name: Size
+      - name: Size, no test hooks, and it starts as the released app
         run: |
-          $mb = [math]::Round((Get-Item target/release/DiscVault.exe).Length / 1MB, 2)
-          "DiscVault.exe: $mb MB (budget 15 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-          if ($mb -gt 15) { throw "Exe is over the 15 MB budget" }
+          $exe = Get-Item target/release/DiscVault.exe
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          "DiscVault.exe: $mb MB (budget 12 MB)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          if ($mb -gt 12) { throw "Exe is over the 12 MB budget" }
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName))
+          $hooks = @('DISCVAULT_TEST_SESSION', 'DISCVAULT_TRAY_DESTROY_SECS', '__DISCVAULT_TEST_HOOKS__ = true') | Where-Object { $text.Contains($_) }
+          if ($hooks) { throw "Test hooks in the release exe: $hooks" }
+          $out = Join-Path $env:RUNNER_TEMP self-check.json
+          Start-Process $exe.FullName -ArgumentList '--self-check', "`"$out`"" -Wait
+          $check = Get-Content -Raw $out | ConvertFrom-Json
+          if ($check.edition -ne 'release' -or $check.version -ne $env:VERSION) { throw "Unexpected self-check: $(Get-Content -Raw $out)" }
 
       - name: Velopack CLI
         run: |
@@ -82,7 +108,8 @@ jobs:
             --mainExe DiscVault.exe `
             --packTitle DiscVault `
             --packAuthors DiscVault `
-            --icon crates/app/assets/icon/discvault.ico `
+            --framework webview2 `
+            --icon crates/shell/icons/icon.ico `
             --shortcuts StartMenuRoot `
             --releaseNotes $env:NOTES `
             --outputDir Releases
