@@ -136,7 +136,7 @@ pub fn row_command(shell: &Shell, account: Option<&str>, id: &str, cmd: Cmd) -> 
 }
 
 /// To that account (checked), or with none named to the active one.
-fn to_account(shell: &Shell, account: Option<&str>, cmd: Cmd) -> Result<(), CmdError> {
+pub(crate) fn to_account(shell: &Shell, account: Option<&str>, cmd: Cmd) -> Result<(), CmdError> {
     match account {
         Some(a) => {
             check_account(a)?;
@@ -149,7 +149,7 @@ fn to_account(shell: &Shell, account: Option<&str>, cmd: Cmd) -> Result<(), CmdE
 
 /// An account id as the engine has them (a Discord id, or `0.1.x` until the
 /// server confirms the 0.1.x sign-in).
-fn check_account(id: &str) -> Result<(), CmdError> {
+pub(crate) fn check_account(id: &str) -> Result<(), CmdError> {
     if accounts::valid_id(id) || id == UNCONFIRMED {
         Ok(())
     } else {
@@ -433,7 +433,7 @@ pub fn folder_cancel_as(shell: &Shell, account: Option<String>, id: &str) -> Res
     }
 }
 
-fn folders_of(shell: &Shell, account: Option<&str>) -> Result<discvault_engine::folders::Folders, CmdError> {
+pub(crate) fn folders_of(shell: &Shell, account: Option<&str>) -> Result<discvault_engine::folders::Folders, CmdError> {
     if let Some(a) = account {
         check_account(a)?;
     }
@@ -466,16 +466,19 @@ pub fn diag(shell: State<'_, Arc<Shell>>, text: String) {
 pub struct About {
     version: &'static str,
     edition: &'static str,
+    /// The website (the DiscVault server), for Copy link.
+    site: String,
 }
 
 #[tauri::command]
-pub fn about() -> About {
+pub fn about(shell: State<'_, Arc<Shell>>) -> About {
     About {
         version: env!("CARGO_PKG_VERSION"),
         edition: match crate::edition() {
             crate::Edition::Release => "release",
             crate::Edition::Preview => "preview",
         },
+        site: shell.engine.site(),
     }
 }
 

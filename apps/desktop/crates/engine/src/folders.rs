@@ -444,6 +444,12 @@ impl Folders {
         Self { host, rt }
     }
 
+    /// New folders, renames, moves, stars, Trash and sharing on the same
+    /// sign-in (`actions`).
+    pub fn actions(&self) -> crate::actions::Actions {
+        crate::actions::Actions::new(self.host.clone())
+    }
+
     /// Starts uploading; the batch id comes back at once, the rest as events.
     pub fn upload(&self, req: FolderUpload) -> String {
         let label = match req.paths.as_slice() {

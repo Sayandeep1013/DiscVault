@@ -8,7 +8,7 @@ use super::{path_part, ApiClient, ApiError, Session};
 /// One file of a folder upload, announced before it goes up: its path from
 /// the folder it goes into (`/`-separated, the top folder's name first) and
 /// its size in bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchFile {
     pub path: String,
     pub size: u64,
@@ -16,7 +16,7 @@ pub struct BatchFile {
 
 /// Where the server put each file of a folder upload
 /// (`POST /api/v2/uploads/batch`). Every folder on the way now exists.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchPlan {
     pub server_id: String,
@@ -25,7 +25,7 @@ pub struct BatchPlan {
     pub files: Vec<PlannedFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedFolder {
     pub id: String,
@@ -35,7 +35,7 @@ pub struct PlannedFolder {
     pub created: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedFile {
     /// The path as it was sent.
@@ -52,7 +52,7 @@ pub struct PlannedFile {
     pub existing: Option<ExistingFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingFile {
     pub file_id: String,

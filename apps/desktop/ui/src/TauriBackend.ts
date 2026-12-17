@@ -13,6 +13,7 @@ import {
   type DriveFile,
   type DriveFolder,
   type DriveId,
+  type DriveItem,
   type DropPosition,
   type FolderRef,
   type Invite,
@@ -25,6 +26,7 @@ import {
   type NewInvite,
   PIECE_SIZE,
   type Place,
+  type Refusal,
   type SearchHit,
   type SearchQuery,
   type SignedInAccount,
@@ -35,6 +37,8 @@ import {
   type UploadPlanRequest,
   type UploadSource,
   type UserId,
+  withStats,
+  withTrashStats,
 } from "@discvault/drive";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -60,9 +64,14 @@ import type { TransferRow } from "./generated/TransferRow";
  * download folder, cancel and retry, transfer and change events, Explorer
  * drops and Windows' pickers; several accounts at once (T4: the switcher, Add
  * account, sign out of one, All accounts); the app's settings and updates
- * (T5); whole folders up and down (T3). The rest of the interface (new,
- * renamed and moved folders and files, Trash, Starred, sharing) answers "not
- * in the desktop app yet" until the engine has those commands.
+ * (T5); whole folders up and down (T3); new, renamed and moved folders and
+ * files, stars, Trash, Starred and Recent, a folder upload's plan (empty
+ * folders made too) and sharing (members, invites, joining), each through the
+ * engine's drive actions as the account whose item it is (engine/src/actions.rs).
+ *
+ * Folders: live ones by their path in a drive (`<drive>/<path>`, as the engine
+ * keeps folders), from the files' paths and the drive's own folder list (empty
+ * folders too); folders in Trash by their server id (`trash:<id>`).
  *
  * Every signed-in account runs at once in the engine. The gate, library and
  * drives are the active account's; transfers are every account's, and a
@@ -72,8 +81,9 @@ import type { TransferRow } from "./generated/TransferRow";
  *
  * Desktop extras outside the interface: start(), signIn(), onSnapshot() for the
  * sign-in gate and the engine's notes, the screens' Pickers (pickFiles(),
- * pickFolder(), and fromPaths() for walking Explorer drops), and
- * uploadFolders() / downloadFolder() for whole folders.
+ * pickFolder(), and fromPaths() for walking Explorer drops),
+ * uploadFolders() / downloadFolder() for whole folders, and about().site for
+ * Copy link (the website's address).
  */
 
 /**
@@ -97,8 +107,6 @@ function cssPosition(p: { x: number; y: number }): DropPosition {
 /** The drive for files in no shared server (an account without shared servers has only this one). */
 export const OWN_DRIVE: DriveId = "";
 
-const notYet = (what: string) => Promise.reject(new DriveError(`${what} isn't in the desktop app yet.`, 501));
-
 function asError(e: unknown): DriveError {
   if (e && typeof e === "object" && "message" in e) {
     return new DriveError((e as CmdError).message, 400);
@@ -111,6 +119,8 @@ export interface About {
   version: string;
   /** "release": DiscVault.exe, installed and updated. "preview": CI's DiscVaultNext.exe, its own profile. */
   edition: "release" | "preview";
+  /** The website (the DiscVault server it talks to): Copy link points there. */
+  site: string;
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -217,6 +227,177 @@ function parentPath(path: string): string {
   return i < 0 ? "" : path.slice(0, i);
 }
 
+/* What the engine's drive actions answer (engine/src/actions.rs; vault-core api/drive.rs). */
+
+interface EnginePerson {
+  id: string;
+  name: string;
+}
+
+/** A folder of a drive's list, Starred or Trash. */
+export interface EngineFolder {
+  id: string;
+  serverId: string;
+  parentId: string | null;
+  name: string;
+  path: string;
+  createdBy: EnginePerson | null;
+  createdAt: string;
+  trashedAt: string | null;
+  trashedBy: string | null;
+  trashedWith: string | null;
+  canEdit: boolean;
+  starred: boolean;
+}
+
+/** A file of Starred, Recent or Trash. */
+export interface EngineFile {
+  id: string;
+  name: string;
+  originalFilename: string;
+  size: number;
+  mimeType: string;
+  pieces: number;
+  sha256: string;
+  serverId: string | null;
+  folder: string;
+  folderId: string | null;
+  addedAt: string;
+  uploader: EnginePerson | null;
+  canEdit: boolean;
+  starred: boolean;
+  trashedAt: string | null;
+  trashedBy: string | null;
+  trashedWith: string | null;
+  openedAt: string | null;
+}
+
+interface EngineListed {
+  files: EngineFile[];
+  folders: EngineFolder[];
+}
+
+/** A bulk action's answer: what it didn't do, by the item's place in the request. */
+interface EngineOutcome {
+  done: number;
+  refused: Array<{ index: number; error: string }>;
+}
+
+/** An item as the engine takes it: a file, a live folder by its path, a folder in Trash by its id. */
+type EngineItem = { kind: "file"; id: string; name: string } | { kind: "folder"; id?: string; drive?: string; path?: string };
+
+interface EnginePlan {
+  serverId: string;
+  folders: Array<{ id: string; path: string; created: boolean }>;
+  files: Array<{ path: string; name: string; folder: string; folderId: string | null; size: number; existing: { fileId: string; size: number } | null }>;
+}
+
+interface EngineServer {
+  id: string;
+  guildId: string;
+  name: string;
+  role: "owner" | "member";
+  canUpload: boolean;
+  memberCount: number;
+  fileCount: number;
+  totalBytes: number;
+}
+
+/** A folder in Trash: by its server id (a live folder of that path may be there too). */
+const TRASHED = "trash:";
+
+/** The page's id for a folder of the engine's lists: live ones by path, those in Trash by id. */
+export function folderIdOf(f: { id: string; serverId: string; path: string; trashedAt: string | null }): string {
+  return f.trashedAt ? `${TRASHED}${f.id}` : folderId(f.serverId, f.path);
+}
+
+export function folderFromEngine(f: EngineFolder): DriveFolder {
+  const parent = parentPath(f.path);
+  return {
+    kind: "folder",
+    id: folderIdOf(f),
+    driveId: f.serverId,
+    parentId: !f.trashedAt && parent ? folderId(f.serverId, parent) : null,
+    name: f.name,
+    path: f.path,
+    createdBy: f.createdBy,
+    createdAt: f.createdAt,
+    starred: f.starred,
+    canEdit: f.canEdit,
+    trashedAt: f.trashedAt,
+    trashedBy: f.trashedBy,
+    trashedWith: f.trashedWith ? `${TRASHED}${f.trashedWith}` : null,
+  };
+}
+
+export function fileFromEngine(f: EngineFile): DriveFile {
+  const driveId = f.serverId ?? OWN_DRIVE;
+  const out: DriveFile = {
+    kind: "file",
+    id: f.id,
+    driveId,
+    name: f.name,
+    originalFilename: f.originalFilename || f.name,
+    size: f.size,
+    mimeType: f.mimeType,
+    pieces: f.pieces,
+    sha256: f.sha256,
+    folderId: f.folder ? folderId(driveId, f.folder) : null,
+    folderPath: f.folder,
+    addedAt: f.addedAt,
+    uploader: f.uploader,
+    starred: f.starred,
+    canEdit: f.canEdit,
+  };
+  if (f.trashedAt) {
+    out.trashedAt = f.trashedAt;
+    out.trashedBy = f.trashedBy;
+    out.trashedWith = f.trashedWith ? `${TRASHED}${f.trashedWith}` : null;
+  }
+  if (f.openedAt) out.openedAt = f.openedAt;
+  return out;
+}
+
+function driveOfEngine(s: EngineServer): Drive {
+  return {
+    id: s.id,
+    name: s.name,
+    role: s.role,
+    canUpload: s.canUpload,
+    uploadLimitBytes: null,
+    memberCount: s.memberCount,
+    fileCount: s.fileCount,
+    totalBytes: s.totalBytes,
+    guildId: s.guildId,
+  };
+}
+
+/** How long a list waits for a drive's folders or the stars before it shows what it has. */
+const WAIT_MS = 1500;
+
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** The folders the files are in, as one string to compare. */
+function folderKey(files: FileRow[]): string {
+  return [...new Set(files.map((f) => `${f.server}/${f.folder.toLowerCase()}`))].sort().join("\n");
+}
+
+/** `p`, or `fallback` when it fails or takes longer than `ms`. */
+function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([p.catch(() => fallback), wait(ms).then(() => fallback)]);
+}
+
+/** The server's words for a name taken in a folder (engine/src/actions.rs FOLDER_EXISTS). */
+const FOLDER_EXISTS = "A folder with this name is already here";
+
+/** A server read kept until the next change. */
+interface Cached<T> {
+  value: T | null;
+  /** A list went ahead without it: say "changed" when it comes. */
+  late: boolean;
+  ready: Promise<void>;
+}
+
 export class TauriBackend implements DriveBackend {
   readonly kind = "desktop" as const;
   readonly capabilities: Capabilities = {
@@ -251,6 +432,10 @@ export class TauriBackend implements DriveBackend {
   private checkAsked = false;
   /** The installed version, once `about` has answered ("" before). */
   private version = "";
+  /** A drive's folders and the stars, by account, read from the server until the next change. */
+  private cache = new Map<string, Cached<unknown>>();
+  /** Items a server list (Starred, Recent, Trash) showed: whose, and a file's name. */
+  private owners = new Map<string, { account: string; name: string }>();
 
   constructor() {
     this.firstSnapshot = new Promise((resolve) => {
@@ -456,14 +641,28 @@ export class TauriBackend implements DriveBackend {
     );
   }
 
-  /** Every account's drives together (Recent and Starred come with the engine's v2 catalogue). */
+  /**
+   * Every account's drives, Recent and Starred together. Each account's Recent and Starred come
+   * from the server; one that doesn't answer in a few seconds shows its drives without them.
+   */
   async allAccounts(): Promise<AllAccountsListing> {
     const [cats, s] = await Promise.all([call<EngineCatalogue[]>("account_catalogues"), this.ready()]);
-    const parts: AccountCatalogue[] = cats.map((c) => {
-      const drives = drivesOf(c.drives, c.files);
-      const hasVault = c.account.active && s.account ? s.account.vault !== null : c.drives.some((d) => d.canUpload);
-      return { account: signedInOf(c.account, { hasVault, hasDrives: drives.length > 0 }), drives, recent: [], starred: [] };
-    });
+    const parts: AccountCatalogue[] = await Promise.all(
+      cats.map(async (c) => {
+        const drives = drivesOf(c.drives, c.files);
+        const hasVault = c.account.active && s.account ? s.account.vault !== null : c.drives.some((d) => d.canUpload);
+        const account = c.account.id;
+        const none: EngineListed = { files: [], folders: [] };
+        const [starredL, recentL] = await Promise.all([
+          within(call<EngineListed>("starred", { account }), 4000, none),
+          within(call<EngineFile[]>("recent", { account }), 4000, []),
+        ]);
+        const starred: DriveItem[] = [...starredL.folders.map(folderFromEngine), ...starredL.files.map(fileFromEngine)];
+        const recent = recentL.map(fileFromEngine);
+        this.remember(account, [...starred, ...recent]);
+        return { account: signedInOf(c.account, { hasVault, hasDrives: drives.length > 0 }), drives, recent, starred };
+      }),
+    );
     return mergeAccounts(parts);
   }
 
@@ -507,33 +706,97 @@ export class TauriBackend implements DriveBackend {
     return drivesOf(s.servers, s.files);
   }
 
-  /** The engine knows folders as paths on files, so these are the paths in use. */
+  /** Every live folder: the paths the files are in, and the drive's own folders (empty ones too). */
   async folders(driveId: DriveId): Promise<DriveFolder[]> {
     const s = await this.ready();
-    const paths = new Set<string>();
-    for (const f of this.filesOf(s, driveId)) {
-      for (let p = f.folder; p; p = parentPath(p)) paths.add(p);
+    const account = this.activeId();
+    const [server, stars] = await Promise.all([this.serverFolders(account, driveId), this.stars(account)]);
+    const paths = new Map<string, string>();
+    const add = (p: string) => {
+      if (!paths.has(p.toLowerCase())) paths.set(p.toLowerCase(), p);
+    };
+    const inDrive = this.filesOf(s, driveId);
+    for (const f of inDrive) {
+      for (let p = f.folder; p; p = parentPath(p)) add(p);
     }
-    return [...paths].sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).map((p) => this.folderOf(driveId, p));
+    for (const f of server) add(f.path);
+    const files = inDrive.map((f) => this.fileOf(driveId, f, stars));
+    const folders = [...paths.values()]
+      .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))
+      .map((p) => this.folderOf(driveId, p, server, stars));
+    return withStats(folders, files);
   }
 
   async list(place: Place): Promise<Listing> {
+    switch (place.view) {
+      case "starred":
+        return this.starredList();
+      case "recent":
+        return this.recentList();
+      case "trash":
+        return this.trashList(place.driveId);
+      case "folder":
+        break;
+    }
     const s = await this.ready();
-    if (place.view !== "folder") return { folders: [], files: [] }; // Starred, Recent and Trash: T3
-    const at = place.folderId === null ? "" : place.folderId.slice(place.driveId.length + 1);
+    const account = this.activeId();
+    const [server, stars] = await Promise.all([this.serverFolders(account, place.driveId), this.stars(account)]);
+    const at = this.pathOf(place);
     const inDrive = this.filesOf(s, place.driveId);
-    const sub = new Set<string>();
+    const sub = new Map<string, string>();
+    const add = (p: string) => {
+      if (!sub.has(p.toLowerCase())) sub.set(p.toLowerCase(), p);
+    };
     for (const f of inDrive) {
       if (f.folder !== at && (at === "" || f.folder.startsWith(`${at}/`))) {
         const rest = at === "" ? f.folder : f.folder.slice(at.length + 1);
         const next = rest.split("/")[0] ?? rest;
-        sub.add(at === "" ? next : `${at}/${next}`);
+        add(at === "" ? next : `${at}/${next}`);
       }
     }
+    for (const f of server) if (parentPath(f.path).toLowerCase() === at.toLowerCase()) add(f.path);
+    const files = inDrive.map((f) => this.fileOf(place.driveId, f, stars));
     return {
-      folders: [...sub].sort().map((p) => this.folderOf(place.driveId, p)),
-      files: inDrive.filter((f) => f.folder === at).map((f) => this.fileOf(place.driveId, f)),
+      folders: withStats(
+        [...sub.values()].sort().map((p) => this.folderOf(place.driveId, p, server, stars)),
+        files,
+      ),
+      files: files.filter((f) => f.folderPath === at),
     };
+  }
+
+  /** What the active account starred and can still see. */
+  private async starredList(): Promise<Listing> {
+    const account = this.activeId();
+    const [d, s] = await Promise.all([call<EngineListed>("starred", { account }), this.ready()]);
+    const folders = d.folders.map(folderFromEngine);
+    const files = d.files.map(fileFromEngine);
+    this.remember(account, [...folders, ...files]);
+    const live = s.files.map((f) => this.fileOf(f.server, f));
+    return { folders: withStats(folders, live), files };
+  }
+
+  /** The files the active account opened lately (on the website too). */
+  private async recentList(): Promise<Listing> {
+    const account = this.activeId();
+    const files = (await call<EngineFile[]>("recent", { account })).map(fileFromEngine);
+    this.remember(account, files);
+    return { folders: [], files };
+  }
+
+  /** The active account's Trash (or one drive's), as the website shows it: a folder with what went with it. */
+  private async trashList(driveId?: DriveId): Promise<Listing> {
+    const account = this.activeId();
+    const d = await call<EngineListed>("trash_list", { account, drive: driveId ? driveId : null });
+    const all = d.files.map(fileFromEngine);
+    const folders = withTrashStats(
+      d.folders.map(folderFromEngine).filter((f) => !f.trashedWith || f.trashedWith === f.id),
+      all,
+    );
+    const shown = new Set(folders.map((f) => f.id));
+    const files = all.filter((f) => !f.trashedWith || !shown.has(f.trashedWith));
+    this.remember(account, [...folders, ...all]);
+    return { folders, files };
   }
 
   async search(query: SearchQuery): Promise<SearchHit[]> {
@@ -553,63 +816,164 @@ export class TauriBackend implements DriveBackend {
 
   /* ------------------------------------------------------------ changes */
 
-  createFolder(): Promise<DriveFolder> {
-    return notYet("Making folders");
+  /** A new empty folder, as the account that has the drive. "A folder with this name is already here": 409. */
+  async createFolder(at: FolderRef, name: string): Promise<DriveFolder> {
+    const account = await this.ownerOfDrive(at.driveId);
+    try {
+      const f = await call<EngineFolder>("create_folder", { account, drive: at.driveId, parent: this.pathOf(at), name });
+      return { ...folderFromEngine(f), stats: { files: 0, bytes: 0, pieces: 0 } };
+    } catch (e) {
+      if (e instanceof DriveError && e.message === FOLDER_EXISTS) throw new DriveError(FOLDER_EXISTS, 409);
+      throw e;
+    } finally {
+      this.changedNow(at.driveId);
+    }
   }
-  rename(): Promise<void> {
-    return notYet("Renaming");
+
+  async rename(item: ItemRef, name: string): Promise<void> {
+    const [account] = await this.ownersOf([item]);
+    try {
+      await call("rename_item", { account, item: this.engineItem(item), name });
+    } catch (e) {
+      if (e instanceof DriveError && e.message === FOLDER_EXISTS) throw new DriveError(FOLDER_EXISTS, 409);
+      throw e;
+    } finally {
+      this.changedNow();
+    }
   }
-  move(): Promise<ActionResult> {
-    return notYet("Moving");
+
+  /** Into a folder of `to`'s drive, each item as its own account. */
+  move(items: ItemRef[], to: FolderRef): Promise<ActionResult> {
+    return this.bulk(items, (account, engineItems) =>
+      call<EngineOutcome>("move_items", { account, items: engineItems, drive: to.driveId, to: this.pathOf(to) }),
+    );
   }
-  star(): Promise<ActionResult> {
-    return notYet("Starring");
+
+  star(items: ItemRef[], on: boolean): Promise<ActionResult> {
+    return this.bulk(items, (account, engineItems) => call<EngineOutcome>("star_items", { account, items: engineItems, on }));
   }
-  trash(): Promise<ActionResult> {
-    return notYet("Trash");
+
+  trash(items: ItemRef[]): Promise<ActionResult> {
+    return this.bulk(items, (account, engineItems) => call<EngineOutcome>("trash_items", { account, items: engineItems }));
   }
-  restore(): Promise<ActionResult> {
-    return notYet("Restoring");
+
+  restore(items: ItemRef[]): Promise<ActionResult> {
+    return this.bulk(items, (account, engineItems) => call<EngineOutcome>("restore_items", { account, items: engineItems }));
   }
-  deleteForever(): Promise<ActionResult> {
-    return notYet("Deleting");
+
+  /** For good, from Trash: the pieces leave Discord (the engine removes the ones its webhook posted). */
+  deleteForever(items: ItemRef[]): Promise<ActionResult> {
+    return this.bulk(items, (account, engineItems) => call<EngineOutcome>("delete_forever", { account, items: engineItems }));
   }
-  emptyTrash(): Promise<ActionResult> {
-    return notYet("Emptying Trash");
+
+  /** The active account's Trash (or one drive's), for good. */
+  async emptyTrash(driveId?: DriveId): Promise<ActionResult> {
+    try {
+      const d = await call<{ done: number; refused: Refusal[] }>("empty_trash", { account: this.activeId(), drive: driveId ? driveId : null });
+      return {
+        done: d.done,
+        refused: d.refused.map((r) => ({ kind: r.kind, id: r.kind === "folder" ? `${TRASHED}${r.id}` : r.id, error: r.error })),
+      };
+    } finally {
+      this.changedNow(driveId);
+    }
   }
 
   /* ------------------------------------------------------------ sharing */
 
-  members(): Promise<Member[]> {
-    return notYet("Members");
+  async members(driveId: DriveId): Promise<Member[]> {
+    const account = await this.ownerOfDrive(driveId);
+    const d = await call<Array<{ userId: string; name: string; avatarUrl: string | null; role: "owner" | "member"; canUpload: boolean; joinedAt: string }>>(
+      "members",
+      { account, drive: driveId },
+    );
+    return d.map((m) => ({ id: m.userId, name: m.name, avatarUrl: m.avatarUrl, role: m.role, canUpload: m.canUpload, joinedAt: m.joinedAt }));
   }
-  invites(): Promise<Invite[]> {
-    return notYet("Invites");
+
+  async invites(driveId: DriveId): Promise<Invite[]> {
+    const account = await this.ownerOfDrive(driveId);
+    const d = await call<Invite[]>("invites", { account, drive: driveId });
+    return d.map(({ hint, createdAt, expiresAt, maxUses, uses }) => ({ hint, createdAt, expiresAt, maxUses, uses }));
   }
-  makeInvite(): Promise<NewInvite> {
-    return notYet("Invites");
+
+  /** The link is the website's (`<site>/join/<code>`), as on the website. */
+  async makeInvite(driveId: DriveId, opts: { days: 1 | 7 | 30 | null; maxUses: number | null }): Promise<NewInvite> {
+    const account = await this.ownerOfDrive(driveId);
+    const d = await call<NewInvite>("make_invite", { account, drive: driveId, days: opts.days, maxUses: opts.maxUses });
+    const { hint, createdAt, expiresAt, maxUses, uses, code, url } = d;
+    return { hint, createdAt, expiresAt, maxUses, uses, code, url };
   }
-  revokeInvite(): Promise<void> {
-    return notYet("Invites");
+
+  async revokeInvite(driveId: DriveId, hint: string): Promise<void> {
+    const account = await this.ownerOfDrive(driveId);
+    await call("revoke_invite", { account, drive: driveId, hint });
   }
-  removeMember(): Promise<void> {
-    return notYet("Members");
+
+  /** Removes someone (the owner), or leaves (your own id): then the drive goes from your list. */
+  async removeMember(driveId: DriveId, userId: UserId): Promise<void> {
+    const account = await this.ownerOfDrive(driveId);
+    await call("remove_member", { account, drive: driveId, user: userId });
+    this.changedNow(driveId);
   }
-  previewInvite(): Promise<InvitePreview> {
-    return notYet("Joining");
+
+  /** A website invite link (`…/join/<code>`) or its code. */
+  async previewInvite(code: string): Promise<InvitePreview> {
+    const d = await call<{ name: string; ownerName: string; memberCount: number; fileCount: number }>("preview_invite", {
+      account: this.activeId(),
+      code,
+    });
+    return { driveName: d.name, ownerName: d.ownerName, memberCount: d.memberCount, fileCount: d.fileCount };
   }
-  acceptInvite(): Promise<Drive> {
-    return notYet("Joining");
+
+  /** Joins as the active account; its drives are read again. */
+  async acceptInvite(code: string): Promise<Drive> {
+    const d = await call<EngineServer>("accept_invite", { account: this.activeId(), code });
+    this.changedNow(d.id);
+    return driveOfEngine(d);
   }
 
   /* ---------------------------------------------------------- transfers */
 
   /**
-   * A folder upload announced (the screens' confirmation, then `upload`): where each file goes, and
-   * which files are there already, from the library as the engine last read it. The engine keeps
-   * folders as paths on files, so a folder comes to be with its first file; empty ones don't.
+   * A folder upload announced (the screens' confirmation, then `upload`), as the website does it:
+   * the server makes every folder on the way, the empty ones too, and says where each file goes and
+   * which are there already. The one drive of an older server (no shared drives) has no folders of
+   * its own: there the plan comes from the library as the engine last read it.
    */
   async planUpload(req: UploadPlanRequest): Promise<UploadPlan> {
+    if (req.to.driveId !== OWN_DRIVE) {
+      const account = await this.ownerOfDrive(req.to.driveId);
+      try {
+        const d = await call<EnginePlan>("plan_upload", {
+          account,
+          drive: req.to.driveId,
+          folder: this.pathOf(req.to),
+          files: req.files,
+          folders: req.folders ?? [],
+        });
+        const drive = req.to.driveId;
+        const folders = d.folders.map((f) => ({ id: folderId(drive, f.path), path: f.path, created: f.created }));
+        const files = d.files.map((f) => ({ ...f, folderId: f.folder ? folderId(drive, f.folder) : null }));
+        return {
+          to: { ...req.to },
+          folders,
+          files,
+          totals: {
+            files: files.length,
+            bytes: files.reduce((n, f) => n + f.size, 0),
+            folders: folders.length,
+            newFolders: folders.filter((f) => f.created).length,
+          },
+        };
+      } finally {
+        if (req.folders?.length || req.files.length) this.changedNow(req.to.driveId);
+      }
+    }
+    return this.planFromLibrary(req);
+  }
+
+  /** The plan from the library as the engine last read it (the one drive of an older server). */
+  private async planFromLibrary(req: UploadPlanRequest): Promise<UploadPlan> {
     const s = await this.ready();
     const base = this.pathOf(req.to);
     const join = (a: string, b: string) => [a, b].filter(Boolean).join("/");
@@ -745,6 +1109,152 @@ export class TauriBackend implements DriveBackend {
     return at.folderId === null ? "" : at.folderId.slice(at.driveId.length + 1);
   }
 
+  /** Anything changed by an action here: the server's lists are read again, and the screens list again. */
+  private changedNow(driveId?: DriveId): void {
+    this.cache.clear();
+    this.emit(driveId === undefined ? { type: "changed" } : { type: "changed", driveId });
+  }
+
+  private emit(e: DriveEvent): void {
+    for (const l of this.listeners) l(e);
+  }
+
+  /** Keeps whose the items of a server list are (and a file's name), for the actions on them. */
+  private remember(account: string | null, items: DriveItem[]): void {
+    if (!account) return;
+    if (this.owners.size > 20_000) this.owners.clear();
+    for (const it of items) this.owners.set(`${it.kind}:${it.id}`, { account, name: it.kind === "file" ? it.name : "" });
+  }
+
+  /** The account a drive's action goes through: the active one if it has the drive, else one that has. */
+  private async ownerOfDrive(driveId: DriveId): Promise<string | null> {
+    const active = this.activeId();
+    if ((this.snapshot?.accounts.length ?? 0) <= 1 || driveId === OWN_DRIVE) return active;
+    const cats = await call<EngineCatalogue[]>("account_catalogues");
+    const has = (c: EngineCatalogue) => c.drives.some((d) => d.id === driveId);
+    if (cats.some((c) => c.account.id === active && has(c))) return active;
+    return cats.find(has)?.account.id ?? active;
+  }
+
+  /**
+   * Whose each item is: the account a server list showed it for, else one whose library has the file
+   * (or the folder's drive), the active account first; else the active one. As `send_to` does.
+   */
+  private async ownersOf(refs: ItemRef[]): Promise<Array<string | null>> {
+    const active = this.activeId();
+    let cats: EngineCatalogue[] | null = null;
+    const out: Array<string | null> = [];
+    for (const r of refs) {
+      const known = this.owners.get(`${r.kind}:${r.id}`);
+      if (known) {
+        out.push(known.account);
+        continue;
+      }
+      if ((this.snapshot?.accounts.length ?? 0) <= 1) {
+        out.push(active);
+        continue;
+      }
+      cats ??= await call<EngineCatalogue[]>("account_catalogues");
+      const drive = r.kind === "folder" ? r.id.slice(0, Math.max(0, r.id.indexOf("/"))) : null;
+      const has = (c: EngineCatalogue) => (drive === null ? c.files.some((f) => f.id === r.id) : c.drives.some((d) => d.id === drive));
+      const mine = cats.find((c) => c.account.id === active && has(c)) ?? cats.find(has);
+      out.push(mine?.account.id ?? active);
+    }
+    return out;
+  }
+
+  /** An item as the engine takes it. */
+  private engineItem(r: ItemRef): EngineItem {
+    if (r.kind === "file") {
+      const name = this.owners.get(`file:${r.id}`)?.name || this.snapshot?.files.find((f) => f.id === r.id)?.name || "";
+      return { kind: "file", id: r.id, name };
+    }
+    if (r.id.startsWith(TRASHED)) return { kind: "folder", id: r.id.slice(TRASHED.length) };
+    const i = r.id.indexOf("/");
+    return i < 0 ? { kind: "folder", drive: r.id, path: "" } : { kind: "folder", drive: r.id.slice(0, i), path: r.id.slice(i + 1) };
+  }
+
+  /**
+   * A bulk action, each item as its own account (one request per account), the answers added up.
+   * With several accounts, one that fails refuses its items with why; the rest still count.
+   */
+  private async bulk(refs: ItemRef[], run: (account: string | null, items: EngineItem[]) => Promise<EngineOutcome>): Promise<ActionResult> {
+    if (!refs.length) return { done: 0, refused: [] };
+    const owners = await this.ownersOf(refs);
+    const groups = new Map<string | null, number[]>();
+    owners.forEach((a, i) => groups.set(a, [...(groups.get(a) ?? []), i]));
+    let done = 0;
+    const refused: Refusal[] = [];
+    try {
+      for (const [account, at] of groups) {
+        try {
+          const out = await run(
+            account,
+            at.map((i) => this.engineItem(refs[i] as ItemRef)),
+          );
+          done += out.done;
+          for (const r of out.refused) {
+            const ref = refs[at[r.index] ?? -1];
+            if (ref) refused.push({ kind: ref.kind, id: ref.id, error: r.error });
+          }
+        } catch (e) {
+          if (groups.size === 1) throw e;
+          const error = e instanceof Error ? e.message : String(e);
+          for (const i of at) {
+            const ref = refs[i];
+            if (ref) refused.push({ kind: ref.kind, id: ref.id, error });
+          }
+        }
+      }
+    } finally {
+      this.changedNow();
+    }
+    return { done, refused };
+  }
+
+  /**
+   * A server read kept until the next change. A list waits for it up to WAIT_MS (the server may be
+   * waking up); after that it goes ahead without it, and "changed" goes out when it comes. A read
+   * that fails counts as empty until the next change.
+   */
+  private cached<T>(key: string, empty: T, load: () => Promise<T>, driveId?: DriveId): Promise<T> {
+    let entry = this.cache.get(key) as Cached<T> | undefined;
+    if (!entry) {
+      const e: Cached<T> = { value: null, late: false, ready: Promise.resolve() };
+      e.ready = load()
+        .catch(() => empty)
+        .then((v) => {
+          e.value = v;
+          if (e.late && this.cache.get(key) === e) this.emit(driveId === undefined ? { type: "changed" } : { type: "changed", driveId });
+        });
+      this.cache.set(key, e as Cached<unknown>);
+      entry = e;
+    }
+    const e = entry;
+    if (e.value !== null) return Promise.resolve(e.value);
+    return Promise.race([
+      e.ready.then(() => e.value ?? empty),
+      wait(WAIT_MS).then(() => {
+        e.late = e.value === null;
+        return e.value ?? empty;
+      }),
+    ]);
+  }
+
+  /** A drive's own live folders (empty ones too). The one drive of an older server has none. */
+  private serverFolders(account: string | null, driveId: DriveId): Promise<EngineFolder[]> {
+    if (driveId === OWN_DRIVE) return Promise.resolve([]);
+    return this.cached(`folders|${account ?? ""}|${driveId}`, [] as EngineFolder[], () => call<EngineFolder[]>("drive_folders", { account, drive: driveId }), driveId);
+  }
+
+  /** What the account starred: `file:<id>`, `folder:<drive>/<lower-case path>`. */
+  private stars(account: string | null): Promise<Set<string>> {
+    return this.cached(`stars|${account ?? ""}`, new Set<string>(), async () => {
+      const d = await call<EngineListed>("starred", { account });
+      return new Set([...d.files.map((f) => `file:${f.id}`), ...d.folders.map((f) => `folder:${f.serverId}/${f.path.toLowerCase()}`)]);
+    });
+  }
+
   private async startFolder(req: FolderRequest): Promise<string> {
     const id =
       req.kind === "up"
@@ -839,6 +1349,13 @@ export class TauriBackend implements DriveBackend {
     const s: Snapshot = before ? { ...before } : emptySnapshot();
     const out: DriveEvent[] = [];
     const sameRow = (t: AccountTransfer, account: string, id: string) => t.account === account && t.id === id;
+    // The server's lists (a drive's folders, the stars) are read again when the drives or the account
+    // change, and a drive's folders when the files' folders do (not after every finished upload).
+    if (e.event === "snapshot" || e.event === "accounts") this.cache.clear();
+    if (e.event === "servers" && JSON.stringify(e.data) !== JSON.stringify(before?.servers ?? [])) this.cache.clear();
+    if (e.event === "files" && folderKey(e.data) !== folderKey(before?.files ?? [])) {
+      for (const k of [...this.cache.keys()]) if (k.startsWith("folders|")) this.cache.delete(k);
+    }
     switch (e.event) {
       case "snapshot":
         Object.assign(s, e.data);
@@ -1010,23 +1527,28 @@ export class TauriBackend implements DriveBackend {
     return s.files.filter((f) => f.server === driveId || (implicit && f.server === ""));
   }
 
-  private folderOf(driveId: DriveId, path: string): DriveFolder {
+  /**
+   * A live folder by its path. What the drive's own list says of it (who made it, may this account
+   * change it) when it has it; a folder known only from its files' paths can't be changed here.
+   */
+  private folderOf(driveId: DriveId, path: string, server: EngineFolder[] = [], stars?: Set<string>): DriveFolder {
     const parent = parentPath(path);
+    const own = server.find((f) => f.path.toLowerCase() === path.toLowerCase());
     return {
       kind: "folder",
       id: folderId(driveId, path),
       driveId,
       parentId: parent ? folderId(driveId, parent) : null,
-      name: path.slice(path.lastIndexOf("/") + 1),
+      name: own?.name ?? path.slice(path.lastIndexOf("/") + 1),
       path,
-      createdBy: null,
-      createdAt: "",
-      starred: false,
-      canEdit: false,
+      createdBy: own?.createdBy ?? null,
+      createdAt: own?.createdAt ?? "",
+      starred: stars?.has(`folder:${driveId}/${path.toLowerCase()}`) ?? false,
+      canEdit: own?.canEdit ?? false,
     };
   }
 
-  private fileOf(driveId: DriveId, f: FileRow): DriveFile {
+  private fileOf(driveId: DriveId, f: FileRow, stars?: Set<string>): DriveFile {
     return {
       kind: "file",
       id: f.id,
@@ -1042,7 +1564,7 @@ export class TauriBackend implements DriveBackend {
       // The engine sends it formatted ("14 Dec 2026"); ISO dates come with T2's DTOs.
       addedAt: f.added,
       uploader: f.uploader ? { id: f.uploader, name: f.uploader } : null,
-      starred: false,
+      starred: stars?.has(`file:${f.id}`) ?? false,
       canEdit: f.canEdit,
     };
   }
