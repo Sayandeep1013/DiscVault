@@ -1053,12 +1053,10 @@
   font: 500 14.5px/1 var(--dv-font);
   letter-spacing: -0.03em;
 }
+/* The dithered picture runs edge to edge between the name and the claim. */
 .dv-welcome__disc {
   flex: 1;
-  align-self: center;
-  width: min(300px, 70%);
-  height: auto;
-  margin: 24px 0;
+  margin: 16px -44px;
 }
 .dv-welcome__claim {
   max-width: 380px;

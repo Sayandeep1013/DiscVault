@@ -1,6 +1,6 @@
 "use client";
 import type { Account } from "@discvault/drive";
-import { Button, cx, DiscMark, Icon } from "@discvault/ui";
+import { Button, cx, DiscMark, DitherArt, Icon } from "@discvault/ui";
 import type { ReactNode } from "react";
 import { useDrive } from "../app/context";
 
@@ -12,8 +12,8 @@ interface Step {
 }
 
 /**
- * First run, as in the mockup: the disc assembles on the left, three steps on the right, each with
- * its status and one button. Shown when you're signed out, or signed in with nowhere to keep files.
+ * First run: the disc in pieces as a dither on the left, one piece drifting off as pixels; three
+ * steps on the right, each with its status and one button. Shown when you're signed out, or signed in with nowhere to keep files.
  */
 export function Welcome({ me }: { me: Account | null }) {
   const { backend, links, openDialog, nav, settingsNotice, dismissSettingsNotice } = useDrive();
@@ -63,7 +63,7 @@ export function Welcome({ me }: { me: Account | null }) {
           <DiscMark size={26} variant="reverse" />
           <span>DiscVault</span>
         </div>
-        <DiscMark size={300} variant="reverse" assemble className="dv-welcome__disc" />
+        <DitherArt className="dv-welcome__disc" />
         <p className="dv-welcome__claim">
           Every file is cut into 9 MB pieces and posted to a channel only you control. Downloads join them back and check every piece.
         </p>

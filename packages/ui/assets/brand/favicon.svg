@@ -1,12 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="DiscVault">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="DiscVault">
   <title>DiscVault</title>
-  <rect width="32" height="32" rx="6" fill="#0A0A0A"/>
-  <path d="M17.25 3.55A12.51 12.51 0 0 1 23.92 6.31L18.45 13.01A3.86 3.86 0 0 0 16.39 12.16Z" fill="#F2F2EE"/>
-  <path d="M27.9 7.16A12.51 12.51 0 0 1 30.66 13.84L22.05 14.7A3.86 3.86 0 0 0 21.2 12.64Z" fill="#62625F"/>
-  <path d="M28.45 17.25A12.51 12.51 0 0 1 25.69 23.92L18.99 18.45A3.86 3.86 0 0 0 19.84 16.39Z" fill="#F2F2EE"/>
-  <path d="M23.92 25.69A12.51 12.51 0 0 1 17.25 28.45L16.39 19.84A3.86 3.86 0 0 0 18.45 18.99Z" fill="#F2F2EE"/>
-  <path d="M14.75 28.45A12.51 12.51 0 0 1 8.08 25.69L13.55 18.99A3.86 3.86 0 0 0 15.61 19.84Z" fill="#F2F2EE"/>
-  <path d="M6.31 23.92A12.51 12.51 0 0 1 3.55 17.25L12.16 16.39A3.86 3.86 0 0 0 13.01 18.45Z" fill="#F2F2EE"/>
-  <path d="M3.55 14.75A12.51 12.51 0 0 1 6.31 8.08L13.01 13.55A3.86 3.86 0 0 0 12.16 15.61Z" fill="#F2F2EE"/>
-  <path d="M8.08 6.31A12.51 12.51 0 0 1 14.75 3.55L15.61 12.16A3.86 3.86 0 0 0 13.55 13.01Z" fill="#F2F2EE"/>
+  <rect width="16" height="16" rx="3" fill="#0A0A0A"/>
+  <path d="M5 2h1v1h-1zM6 2h1v1h-1zM8 2h1v1h-1zM9 2h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM5 3h1v1h-1zM6 3h1v1h-1zM8 3h1v1h-1zM9 3h1v1h-1zM10 3h1v1h-1zM11 3h1v1h-1zM2 4h1v1h-1zM4 4h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM10 4h1v1h-1zM2 5h1v1h-1zM3 5h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM9 5h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM1 7h1v1h-1zM2 7h1v1h-1zM3 7h1v1h-1zM4 7h1v1h-1zM1 9h1v1h-1zM2 9h1v1h-1zM3 9h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM11 9h1v1h-1zM12 9h1v1h-1zM13 9h1v1h-1zM1 10h1v1h-1zM2 10h1v1h-1zM3 10h1v1h-1zM4 10h1v1h-1zM10 10h1v1h-1zM11 10h1v1h-1zM12 10h1v1h-1zM13 10h1v1h-1zM2 11h1v1h-1zM3 11h1v1h-1zM5 11h1v1h-1zM6 11h1v1h-1zM8 11h1v1h-1zM9 11h1v1h-1zM11 11h1v1h-1zM12 11h1v1h-1zM2 12h1v1h-1zM4 12h1v1h-1zM5 12h1v1h-1zM6 12h1v1h-1zM8 12h1v1h-1zM9 12h1v1h-1zM10 12h1v1h-1zM12 12h1v1h-1zM3 13h1v1h-1zM4 13h1v1h-1zM5 13h1v1h-1zM6 13h1v1h-1zM8 13h1v1h-1zM9 13h1v1h-1zM10 13h1v1h-1zM11 13h1v1h-1zM5 14h1v1h-1zM6 14h1v1h-1zM8 14h1v1h-1zM9 14h1v1h-1zM13 3h1v1h-1zM12 4h1v1h-1zM11 5h1v1h-1zM13 5h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1z" fill="#F2F2EE" shape-rendering="crispEdges"/>
 </svg>
