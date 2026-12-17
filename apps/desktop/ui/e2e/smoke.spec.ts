@@ -88,16 +88,18 @@ test("the drive opens on its files, with the rail", async () => {
 });
 
 test("nothing animates while idle (ARCHITECTURE 5.2: idle CPU)", async () => {
-  const running = await app.page.evaluate(() =>
-    document
-      .getAnimations()
-      .filter((a) => a.playState === "running")
-      .map((a) => {
-        const target = (a.effect as KeyframeEffect | null)?.target;
-        return `${a.constructor.name} ${(a as CSSAnimation).animationName ?? ""} on ${target ? `${target.tagName}.${target.className}` : "?"}`;
-      }),
-  );
-  expect(running).toEqual([]);
+  const running = () =>
+    app.page.evaluate(() =>
+      document
+        .getAnimations()
+        .filter((a) => a.playState === "running")
+        .map((a) => {
+          const target = (a.effect as KeyframeEffect | null)?.target;
+          return `${a.constructor.name} ${(a as CSSAnimation).animationName ?? ""} on ${target ? `${target.tagName}.${target.className}` : "?"}`;
+        }),
+    );
+  // the list's entrance (a fade, the rows' transitions) ends within a second; a loop never does
+  await expect.poll(running, { timeout: 10_000 }).toEqual([]);
 });
 
 test("a dropped path uploads with progress, then done", async () => {
