@@ -1526,6 +1526,17 @@ impl Hands {
                 self.gone(&row);
                 let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                 self.note(format!("Downloaded {name} to {folder}."));
+                // into Recent, as a download from the website goes; a
+                // failure only leaves it out of Recent
+                let session = self.state().session.clone();
+                if let Some(session) = session {
+                    let api = self.api.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = api.note_opened(&session, &id).await {
+                            tracing::debug!("not in Recent: {e}");
+                        }
+                    });
+                }
             }
             // cancelled, or the sign-in ended: however it stopped, throw it away
             Err(_) if control.cancel.load(Ordering::SeqCst) => {

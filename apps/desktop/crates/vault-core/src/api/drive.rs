@@ -405,6 +405,17 @@ impl ApiClient {
         let res = self.send(self.http.get(url), Some(s)).await?;
         Ok(super::json::<RecentJson>(&res)?.files)
     }
+
+    /// Puts a file this app downloaded straight from Discord (the server
+    /// didn't see it) into this account's Recent, as the website's downloads go.
+    pub async fn note_opened(&self, s: &Session, file_id: &str) -> Result<(), ApiError> {
+        path_safe(file_id)?;
+        let body = serde_json::json!({ "fileId": file_id });
+        self.wake().await?;
+        self.send(self.http.post(self.url("/api/v2/recents")).json(&body), Some(s))
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -615,5 +626,19 @@ mod tests {
         assert_eq!(t.folders[0].trashed_with.as_deref(), Some("fo_1"));
         assert_eq!(api.starred(&s).await.unwrap().files[0].id, "vv_2");
         assert_eq!(api.recents(&s, 50).await.unwrap()[0].id, "vv_3");
+    }
+
+    #[tokio::test]
+    async fn a_download_goes_into_recent() {
+        let (server, api, s) = client().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v2/recents"))
+            .and(body_json(json!({ "fileId": "vv_3" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        api.note_opened(&s, "vv_3").await.unwrap();
+        assert!(api.note_opened(&s, "../x").await.is_err());
     }
 }

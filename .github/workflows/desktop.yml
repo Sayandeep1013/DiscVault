@@ -169,6 +169,17 @@ jobs:
           path: apps/desktop/target/release/examples/e2e_folders.exe
           if-no-files-found: error
 
+      # The headless drive-actions live driver (0.2): folders, renames, moves,
+      # stars, Recent, Trash, invites, members, delete for good; never shipped
+      - name: Build the drive-actions live-test driver
+        run: cargo build --release --locked -p discvault-engine --example e2e_actions
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-actions-driver
+          path: apps/desktop/target/release/examples/e2e_actions.exe
+          if-no-files-found: error
+
       # The headless limits-test driver (sizes, names, many files, big file); never shipped
       - name: Build the limits-test driver
         run: cargo build --release --locked -p discvault-engine --example limits
