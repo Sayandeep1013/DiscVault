@@ -19,7 +19,9 @@ use crate::{
     webhook::WebhookUrl,
 };
 
+mod drive;
 mod folders;
+pub use drive::{DeletedIds, HandOff, Items, Listed, ListedFile, ListedFolder, Purge, Purged, Refusal, StillThere};
 pub use folders::{
     BatchFile, BatchPlan, ExistingFile, Folder, PlannedFile, PlannedFolder, Trashed, BATCH_FILES_PER_REQUEST,
 };
@@ -209,7 +211,7 @@ pub struct Server {
     pub total_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
     pub user_id: String,
@@ -224,7 +226,7 @@ pub struct Member {
 }
 
 /// A live invite. Its code is never kept: only its first four characters.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Invite {
     pub hint: String,
@@ -240,7 +242,7 @@ pub struct Invite {
 
 /// An invite just made, with its code and link: shown this once. Printing it
 /// never shows either.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewInvite {
     #[serde(flatten)]
     pub invite: Invite,
@@ -255,7 +257,7 @@ impl fmt::Debug for NewInvite {
 }
 
 /// What an invite leads to, before joining.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InvitePreview {
     pub name: String,

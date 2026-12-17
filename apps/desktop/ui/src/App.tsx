@@ -1,4 +1,4 @@
-import { DriveApp, type Pickers, useMemoryNav } from "@discvault/screens";
+import { DriveApp, type HostLinks, type Pickers, useMemoryNav } from "@discvault/screens";
 import { Button, cx, DiscMark, DvRoot, Icon, type Theme, ToastView } from "@discvault/ui";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import type { AppUpdate } from "./generated/AppUpdate";
@@ -86,9 +86,14 @@ function savedTheme(): Theme {
   }
 }
 
-/** The drive, signed in. Its routes live as long as it does. */
+/** The drive, signed in. Its routes live as long as it does. Copy link gives the website's link. */
 const Drive = memo(function Drive({ backend }: { backend: TauriBackend }) {
   const nav = useMemoryNav();
+  const [site, setSite] = useState<string | null>(null);
+  useEffect(() => {
+    backend.about().then((a) => setSite(a.site), () => {});
+  }, [backend]);
+  const links = useMemo((): HostLinks => (site ? { site } : {}), [site]);
   const pickers = useMemo(
     (): Pickers => ({
       files: () => backend.pickFiles(),
@@ -97,7 +102,7 @@ const Drive = memo(function Drive({ backend }: { backend: TauriBackend }) {
     }),
     [backend],
   );
-  return <DriveApp backend={backend} nav={nav} pickers={pickers} />;
+  return <DriveApp backend={backend} nav={nav} pickers={pickers} links={links} />;
 });
 
 interface Step {

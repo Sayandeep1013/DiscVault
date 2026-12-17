@@ -315,7 +315,15 @@ function Shell({
     (_driveId?: string) => store.invalidate((k) => k !== "me" && !k.startsWith("members:") && !k.startsWith("invites:")),
     [store]
   );
-  const absolute = useCallback((href: string) => (typeof window !== "undefined" && href.startsWith("/") ? `${window.location.origin}${href}` : href), []);
+  const site = links.site?.replace(/\/+$/, "");
+  const absolute = useCallback(
+    (href: string) => {
+      if (!href.startsWith("/")) return href;
+      if (site) return `${site}${href}`;
+      return typeof window !== "undefined" ? `${window.location.origin}${href}` : href;
+    },
+    [site]
+  );
 
   const route = nav.route;
   const ctx: DriveContextValue = {

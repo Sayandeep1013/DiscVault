@@ -1679,6 +1679,11 @@ impl Engine {
     pub fn handle(&self) -> tokio::runtime::Handle {
         self.runtime.handle().clone()
     }
+
+    /// The DiscVault server's address, which is the website's too (Copy link).
+    pub fn site(&self) -> String {
+        self.hub.api.base().to_owned()
+    }
 }
 
 #[cfg(test)]

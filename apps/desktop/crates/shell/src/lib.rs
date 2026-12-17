@@ -8,6 +8,7 @@
 //!   change next to an installed DiscVault: it runs as profile `next`
 //!   (`profile`) and never touches the installed copy's data or sign-in.
 
+mod actions;
 mod bridge;
 mod commands;
 mod profile;
@@ -88,6 +89,11 @@ impl EngineCell {
 
     pub fn handle(&self) -> tauri::async_runtime::TokioHandle {
         self.get().handle()
+    }
+
+    /// The DiscVault server's address (the website's too).
+    pub fn site(&self) -> String {
+        self.get().site()
     }
 }
 
@@ -194,6 +200,26 @@ pub fn run(edition: Edition) {
             commands::pick_files,
             commands::pick_folder,
             commands::download_file,
+            actions::drive_folders,
+            actions::create_folder,
+            actions::rename_item,
+            actions::move_items,
+            actions::star_items,
+            actions::trash_items,
+            actions::restore_items,
+            actions::delete_forever,
+            actions::empty_trash,
+            actions::trash_list,
+            actions::starred,
+            actions::recent,
+            actions::plan_upload,
+            actions::members,
+            actions::invites,
+            actions::make_invite,
+            actions::revoke_invite,
+            actions::remove_member,
+            actions::preview_invite,
+            actions::accept_invite,
         ])
         .on_window_event(window::on_event)
         .setup(move |app| {

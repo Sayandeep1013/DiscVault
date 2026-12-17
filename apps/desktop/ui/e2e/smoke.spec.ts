@@ -2,7 +2,20 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Account, AllAccountsListing, AppSettings, Listing, SignedInAccount, UpdateStatus, UploadPlan } from "@discvault/drive";
+import type {
+  Account,
+  ActionResult,
+  AllAccountsListing,
+  AppSettings,
+  DriveFolder,
+  Invite,
+  Listing,
+  Member,
+  NewInvite,
+  SignedInAccount,
+  UpdateStatus,
+  UploadPlan,
+} from "@discvault/drive";
 import type { TauriBackend } from "../src/TauriBackend";
 import { launchApp } from "./app";
 import { startFakeServer } from "./fake-server.mjs";
@@ -332,6 +345,118 @@ test("a folder the drive doesn't have fails to download, and Retry runs it again
   const again = await be("retry", id.value);
   expect(again.error).toBeUndefined();
   await expect.poll(async () => (await failed()).length).toBe(2);
+});
+
+// ------------------------------------------------------------ drive actions
+// New folder, rename, move, star, Trash and invites go through the engine's
+// drive actions (engine/src/actions.rs) to the fake server, as the account
+// whose item it is; the grid follows.
+
+const top = { view: "folder", driveId: "sp_ci", folderId: null } as const;
+
+/** The top folder's file of that name, as the screens list it. */
+async function fileNamed(name: string) {
+  const f = (await be<Listing>("list", top)).value?.files.find((x) => x.name === name);
+  expect(f, name).toBeDefined();
+  return f!;
+}
+
+test("Copy link is the website's link, not the window's", async () => {
+  const about = await be<{ site: string }>("about");
+  expect(about.value?.site).toBe(server.url);
+});
+
+test("a folder upload's plan makes its empty folders too", async () => {
+  const plan = await be<UploadPlan>("planUpload", {
+    to: { driveId: "sp_ci", folderId: null },
+    files: [{ path: "e2e-tree/x.bin", size: 1 }],
+    folders: ["e2e-tree/Empty/Deeper"],
+  });
+  expect(plan.error).toBeUndefined();
+  expect(plan.value?.folders.map((f) => `${f.path} ${f.created}`)).toEqual([
+    "e2e-tree true",
+    "e2e-tree/Empty true",
+    "e2e-tree/Empty/Deeper true",
+  ]);
+  const all = await be<DriveFolder[]>("folders", "sp_ci");
+  expect(all.value?.map((f) => f.path)).toEqual(expect.arrayContaining(["e2e-tree/Empty", "e2e-tree/Empty/Deeper"]));
+});
+
+test("new folder: an empty folder is made and shows in the grid", async () => {
+  const made = await be<DriveFolder>("createFolder", { driveId: "sp_ci", folderId: null }, "e2e-made");
+  expect(made.error).toBeUndefined();
+  expect(made.value?.id).toBe("sp_ci/e2e-made");
+  expect(made.value?.canEdit).toBe(true);
+  await expect(files().getByTitle("e2e-made", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const again = await be("createFolder", { driveId: "sp_ci", folderId: null }, "E2E-MADE");
+  expect(again.error).toBe("A folder with this name is already here");
+});
+
+test("rename: a folder and a file", async () => {
+  const folder = await be("rename", { kind: "folder", id: "sp_ci/e2e-made" }, "e2e-renamed");
+  expect(folder.error).toBeUndefined();
+  await expect(files().getByTitle("e2e-renamed", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(files().getByTitle("e2e-made", { exact: true })).toHaveCount(0);
+  const f = await fileNamed("e2e-upload.bin");
+  const file = await be("rename", { kind: "file", id: f.id }, "e2e-moved.bin");
+  expect(file.error).toBeUndefined();
+  expect(server.stats().files).toContain("e2e-moved.bin");
+  await expect(files().getByTitle("e2e-moved.bin", { exact: true })).toBeVisible({ timeout: 30_000 });
+});
+
+test("move: a file into a folder", async () => {
+  const f = await fileNamed("e2e-moved.bin");
+  const moved = await be<ActionResult>("move", [{ kind: "file", id: f.id }], { driveId: "sp_ci", folderId: "sp_ci/e2e-renamed" });
+  expect(moved.value).toEqual({ done: 1, refused: [] });
+  expect(server.stats().inFolders).toContain("e2e-renamed/e2e-moved.bin");
+  await expect
+    .poll(async () => (await be<Listing>("list", { view: "folder", driveId: "sp_ci", folderId: "sp_ci/e2e-renamed" })).value?.files.map((x) => x.name), {
+      timeout: 30_000,
+    })
+    .toEqual(["e2e-moved.bin"]);
+  await expect(files().getByTitle("e2e-moved.bin", { exact: true })).toHaveCount(0, { timeout: 30_000 });
+});
+
+test("star: the folder is in Starred and marked in its list, then not", async () => {
+  const ref = [{ kind: "folder", id: "sp_ci/e2e-renamed" }];
+  expect((await be<ActionResult>("star", ref, true)).value).toEqual({ done: 1, refused: [] });
+  const starred = await be<Listing>("list", { view: "starred" });
+  expect(starred.value?.folders.map((x) => `${x.id} ${x.starred}`)).toEqual(["sp_ci/e2e-renamed true"]);
+  await expect
+    .poll(async () => (await be<Listing>("list", top)).value?.folders.find((x) => x.name === "e2e-renamed")?.starred)
+    .toBe(true);
+  expect((await be<ActionResult>("star", ref, false)).value?.done).toBe(1);
+  expect((await be<Listing>("list", { view: "starred" })).value?.folders).toEqual([]);
+});
+
+test("trash and restore: the folder goes with its file, and comes back", async () => {
+  const gone = await be<ActionResult>("trash", [{ kind: "folder", id: "sp_ci/e2e-renamed" }]);
+  expect(gone.value).toEqual({ done: 1, refused: [] });
+  const trash = await be<Listing>("list", { view: "trash" });
+  expect(trash.value?.folders.map((x) => x.name)).toEqual(["e2e-renamed"]);
+  // its file went with it: listed under the folder, not on its own
+  expect(trash.value?.files).toEqual([]);
+  const inTrash = trash.value?.folders[0];
+  expect(inTrash?.id).toMatch(/^trash:/);
+  expect(inTrash?.stats?.files).toBe(1);
+  await expect(files().getByTitle("e2e-renamed", { exact: true })).toHaveCount(0, { timeout: 30_000 });
+  const back = await be<ActionResult>("restore", [{ kind: "folder", id: inTrash?.id }]);
+  expect(back.value).toEqual({ done: 1, refused: [] });
+  await expect(files().getByTitle("e2e-renamed", { exact: true })).toBeVisible({ timeout: 30_000 });
+  expect((await be<Listing>("list", { view: "trash" })).value?.folders).toEqual([]);
+  expect(server.stats().inFolders).toContain("e2e-renamed/e2e-moved.bin");
+});
+
+test("invites: made with the website's link, listed, revoked; members", async () => {
+  const made = await be<NewInvite>("makeInvite", "sp_ci", { days: 7, maxUses: null });
+  expect(made.error).toBeUndefined();
+  const code = made.value?.code ?? "";
+  expect(code).toMatch(/^[A-Za-z0-9]{12}$/);
+  expect(made.value?.url).toBe(`${server.url}/join/${code}`);
+  expect((await be<Invite[]>("invites", "sp_ci")).value?.map((i) => i.hint)).toEqual([made.value?.hint]);
+  expect((await be<Member[]>("members", "sp_ci")).value?.map((m) => `${m.id} ${m.role}`)).toEqual(["u_ci owner"]);
+  expect((await be("revokeInvite", "sp_ci", made.value?.hint)).error).toBeUndefined();
+  expect((await be<Invite[]>("invites", "sp_ci")).value).toEqual([]);
 });
 
 test("signOutAccount: the last account out, the welcome screen", async () => {

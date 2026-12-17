@@ -46,6 +46,11 @@ export interface HostLinks {
   codes?: string;
   /** An older site to go back to, if the host still has one. */
   classic?: string;
+  /**
+   * The website's address, for Copy link from a host that isn't the website (desktop:
+   * https://discvault.onrender.com), so the link opens in anyone's browser. Default: this page's origin.
+   */
+  site?: string;
 }
 
 export type DialogState =
