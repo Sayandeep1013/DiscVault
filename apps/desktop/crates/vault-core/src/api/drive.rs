@@ -440,7 +440,8 @@ mod tests {
             .mount(&server)
             .await;
         let api = ApiClient::with_base(&server.uri(), Duration::from_secs(2));
-        (server, api, Session::new("t".into()))
+        // not "t": the client hides the token from what the server says, letter by letter
+        (server, api, Session::new("test-session".into()))
     }
 
     #[test]
