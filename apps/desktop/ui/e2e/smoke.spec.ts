@@ -53,10 +53,17 @@ async function drop(paths: string[]) {
 /** The open folder's list (DriveApp's "Files in <folder>"). */
 const files = () => app.page.getByRole("grid", { name: /^Files in / });
 
-/** The Transfers panel, opened with Ctrl+J if it isn't. */
+/**
+ * The Transfers panel. An upload opens it by itself (give it a moment: Ctrl+J toggles, so pressing
+ * it while the upload opens the panel would close it again); else Ctrl+J opens it.
+ */
 async function transfersPanel() {
   const panel = app.page.getByRole("complementary", { name: "Transfers" });
-  if (!(await panel.isVisible())) await app.page.keyboard.press("Control+J");
+  const open = await panel
+    .waitFor({ state: "visible", timeout: 5000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!open) await app.page.keyboard.press("Control+J");
   await expect(panel).toBeVisible();
   return panel;
 }
