@@ -666,6 +666,7 @@ impl Hands {
         // the account that made them (sign-out and an ended sign-in forget them)
         let me = self.state().user_id.clone();
         let mut waiting = 0;
+        let mut troubled = 0;
         let mut finishing = Vec::new();
         for job in jobs {
             let mine = match (&me, &job.owner) {
@@ -679,18 +680,27 @@ impl Hands {
             }
             let row = format!("up:{}", job.file_id);
             let done = done_bytes(&job);
-            self.row(
-                &row,
-                &job.title,
-                job.size,
-                Direction::Up,
-                TransferState::Paused { done },
-            );
+            // Its file moved or changed since: say so now, never a Resume that can't work
+            let problem = if job.is_posted() { None } else { source_problem(&job) };
+            let state = match &problem {
+                Some(p) => TransferState::Failed {
+                    done,
+                    message: p.words(&job),
+                },
+                None => TransferState::Paused { done },
+            };
+            self.row(&row, &job.title, job.size, Direction::Up, state);
             if job.is_posted() {
                 // plan 5: only saving to the library is left; retried by itself
                 finishing.push(job.file_id.clone());
+            } else if problem.is_some() {
+                troubled += 1;
             } else {
                 waiting += 1;
+            }
+            if problem == Some(SourceProblem::Changed) {
+                // Try again starts it over with the file as it is now
+                self.state().restart.insert(job.file_id.clone());
             }
             self.state().uploads.insert(job.file_id.clone(), job);
         }
@@ -700,6 +710,12 @@ impl Hands {
         }
         let downloads = self.restore_downloads(me.as_deref());
         match (waiting, downloads) {
+            (0, 0) if troubled == 1 => {
+                self.note("1 upload was interrupted, and its file moved or changed since. See Transfers.")
+            }
+            (0, 0) if troubled > 1 => self.note(format!(
+                "{troubled} uploads were interrupted, and their files moved or changed since. See Transfers."
+            )),
             (0, 0) => {}
             (1, 0) => self.note("1 upload was interrupted. Resume it in Transfers."),
             (n, 0) => self.note(format!("{n} uploads were interrupted. Resume them in Transfers.")),
@@ -1202,6 +1218,20 @@ impl Hands {
             return;
         };
         let (name, size) = (job.title.clone(), job.size);
+        // its file moved or changed while it waited: say so in words
+        let problem = if job.is_posted() { None } else { source_problem(&job) };
+        if let Some(problem) = problem {
+            self.end(&row);
+            if problem == SourceProblem::Changed {
+                self.state().restart.insert(id.clone());
+            }
+            let state = TransferState::Failed {
+                done: done_bytes(&job),
+                message: problem.words(&job),
+            };
+            self.row(&row, &name, size, Direction::Up, state);
+            return;
+        }
         let Some((session, vault, hook)) = self.vault_for(Some(&job.guild_id)) else {
             self.end(&row);
             // shared servers, and no vault in that Discord server anymore: it
@@ -2483,6 +2513,52 @@ fn done_bytes(job: &UploadJob) -> u64 {
     (job.done.len() as u64 * job.piece_size).min(job.size)
 }
 
+/// Why an unfinished upload can't carry on from where it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceProblem {
+    /// Its file isn't where it was (moved, renamed, deleted, or its drive is
+    /// unplugged): Try again once it's back.
+    Missing,
+    /// Its file has another size or time now: what was sent no longer
+    /// matches, so Try again starts it over.
+    Changed,
+}
+
+impl SourceProblem {
+    fn words(self, job: &UploadJob) -> String {
+        match self {
+            SourceProblem::Missing => format!(
+                "This file isn't at {} any more. Put it back there and press Try again, or Cancel to drop what was sent.",
+                job.path.display()
+            ),
+            SourceProblem::Changed => format!(
+                "{} changed since the upload started. Try again starts it over; Cancel drops what was sent.",
+                job.path.display()
+            ),
+        }
+    }
+}
+
+/// Whether an unfinished upload's file is still where it was, as it was (the
+/// same size and modified time the upload checks before it carries on). A file
+/// that can't be read for another reason counts as there: the upload says why.
+fn source_problem(job: &UploadJob) -> Option<SourceProblem> {
+    let meta = match std::fs::metadata(&job.path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(SourceProblem::Missing),
+        Err(_) => return None,
+    };
+    if !meta.is_file() {
+        return Some(SourceProblem::Missing);
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    (meta.len() != job.size || modified != job.modified_secs).then_some(SourceProblem::Changed)
+}
+
 /// How the sidebar and Settings name the vault channel. The server knows the
 /// channel by id only, so this says when it was connected.
 fn vault_label(v: &VaultInfo) -> String {
@@ -2815,6 +2891,45 @@ mod tests {
             owner: Some("u1".into()),
             folder: "Up".into(),
         }
+    }
+
+    #[test]
+    fn an_unfinished_upload_knows_when_its_file_moved_or_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Project.Hail.Mary.mkv");
+        std::fs::write(&path, [7u8; 30]).unwrap();
+        let modified = std::fs::metadata(&path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut job = half_sent("f1");
+        job.path = path;
+        job.modified_secs = modified;
+        // there, as it was: Resume can carry on
+        assert_eq!(source_problem(&job), None);
+        // another size
+        job.size = 31;
+        assert_eq!(source_problem(&job), Some(SourceProblem::Changed));
+        job.size = 30;
+        // another time
+        job.modified_secs = modified + 5;
+        assert_eq!(source_problem(&job), Some(SourceProblem::Changed));
+        let words = SourceProblem::Changed.words(&job);
+        assert!(words.contains("changed since the upload started"), "{words}");
+        // gone (moved, deleted, its drive unplugged)
+        job.path = dir.path().join("Moved away.mkv");
+        assert_eq!(source_problem(&job), Some(SourceProblem::Missing));
+        let words = SourceProblem::Missing.words(&job);
+        assert!(
+            words.contains("isn't at") && words.contains("Moved away.mkv") && words.contains("any more"),
+            "{words}"
+        );
+        // a folder where the file was is no file to send
+        job.path = dir.path().to_path_buf();
+        assert_eq!(source_problem(&job), Some(SourceProblem::Missing));
     }
 
     fn thrown(file_id: &str) -> PendingDelete {

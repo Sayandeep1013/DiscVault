@@ -398,6 +398,13 @@ export async function startFakeServer({ port = 0, pieceDelayMs = 300 } = {}) {
         state.invites.push(inv);
         return send(200, { invite: { ...inviteJson(inv), code, url: `http://127.0.0.1:${server.address().port}/join/${code}` } });
       }
+      // What an invite code leads to (the Join dialog's preview; a discvault://join/<code> link)
+      const preview = path.match(/^\/api\/v2\/invites\/([^/]+)$/);
+      if (preview && req.method === "GET") {
+        const inv = state.invites.find((i) => i.code === decodeURIComponent(preview[1]));
+        if (!inv) return send(404, { error: "This invite is invalid or has expired" });
+        return send(200, { server: { name: "CI vault", ownerName: USER.username, memberCount: 1, fileCount: liveFiles().length } });
+      }
       const revoke = path.match(new RegExp(`^${invites}/([^/]+)$`));
       if (revoke && req.method === "DELETE") {
         const before = state.invites.length;

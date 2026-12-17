@@ -41,6 +41,7 @@ import {
   withTrashStats,
 } from "@discvault/drive";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { AccountBatch } from "./generated/AccountBatch";
 import type { AccountRow } from "./generated/AccountRow";
@@ -130,6 +131,12 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     throw asError(e);
   }
 }
+
+/**
+ * A `discvault://` link the app was opened with (the shell reads and checks it):
+ * `discvault://join/<code>`, or `discvault://drive/<drive>[/<folder path>][?file=<id>]`.
+ */
+export type DeepLink = { kind: "join"; code: string } | { kind: "drive"; drive: string; path: string[]; file: string | null };
 
 /** Between a transfer's account and its engine row id, in the ids the screens get. */
 const SEP = "|";
@@ -1086,6 +1093,42 @@ export class TauriBackend implements DriveBackend {
     await call("retry", { id: row, account });
   }
 
+  /** An interrupted upload or download carries on: what it sent (or saved) is kept. */
+  async resume(transferId: string): Promise<void> {
+    const { account, row } = splitTransferId(transferId);
+    await call("resume", { id: row, account });
+  }
+
+  /** Every interrupted transfer of every account carries on (the status line's Resume). */
+  async resumeAll(): Promise<void> {
+    const paused = (this.snapshot?.transfers ?? []).filter((t) => t.state.kind === "paused");
+    await Promise.allSettled(paused.map((t) => call("resume", { id: t.id, account: t.account })));
+  }
+
+  /* --------------------------------------------------------------- links */
+
+  /** The `discvault://` link waiting for the window (the launch's, or one clicked since), once. */
+  takeLink(): Promise<DeepLink | null> {
+    return call<DeepLink | null>("take_link");
+  }
+
+  /** Called when a link arrives while the window is open; take it with takeLink(). Returns the unsubscribe. */
+  onLink(handler: () => void): () => void {
+    let off: (() => void) | null = null;
+    let gone = false;
+    listen("discvault-link", () => handler()).then(
+      (u) => {
+        if (gone) u();
+        else off = u;
+      },
+      () => {},
+    );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }
+
   /* --------------------------------------------------------------- push */
 
   connection(): ConnectionState {
@@ -1097,6 +1140,18 @@ export class TauriBackend implements DriveBackend {
   subscribe(listener: (e: DriveEvent) => void): () => void {
     this.listeners.add(listener);
     this.open();
+    // A listener that comes later (the drive opens after sign-in) gets the transfers there are
+    // now, such as uploads interrupted when the app last closed, waiting for Resume.
+    const s = this.snapshot;
+    if (s) {
+      queueMicrotask(() => {
+        if (!this.listeners.has(listener)) return;
+        for (const t of s.transfers) {
+          const tr = this.transferOf(t, null);
+          if (tr) listener({ type: "transfer", transfer: tr });
+        }
+      });
+    }
     return () => {
       this.listeners.delete(listener);
     };
@@ -1505,7 +1560,7 @@ export class TauriBackend implements DriveBackend {
     const status: Transfer["status"] =
       ended ??
       (st.kind === "running" ? "running"
-      : st.kind === "paused" ? "queued"
+      : st.kind === "paused" ? "paused"
       : st.kind === "failed" || st.kind === "stopped" ? "failed"
       : "running");
     const done = ended === "done" ? t.size : doneBytes(t);
@@ -1524,6 +1579,8 @@ export class TauriBackend implements DriveBackend {
       piecesDone: ended === "done" ? pieces : Math.min(pieces, Math.floor(done / PIECE_SIZE)),
       status,
       error: st.kind === "failed" || st.kind === "stopped" ? st.message : undefined,
+      // stopped: it can't go on (that drive's server is gone); only Cancel helps
+      ...(st.kind === "stopped" ? { canRetry: false } : {}),
     };
   }
 

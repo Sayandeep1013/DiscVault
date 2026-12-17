@@ -136,6 +136,11 @@ export interface DriveBackend {
   filesIn?(at: FolderRef): Promise<DriveFile[]>;
   cancel(transferId: string): Promise<void>;
   retry(transferId: string): Promise<void>;
+  /**
+   * Carries on a "paused" transfer from where it stopped (desktop: an upload interrupted when the
+   * app closed; the pieces already in Discord are kept). Absent where nothing can pause (web).
+   */
+  resume?(transferId: string): Promise<void>;
 
   /* settings (T5): Settings shows a section only for what the backend has */
   /** Your vault channel and bot servers (web: GET /api/user/bot-config). */

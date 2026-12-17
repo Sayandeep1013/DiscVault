@@ -163,6 +163,18 @@ const SCENES: SceneDef[] = [
     },
   },
   {
+    id: "transfers-interrupted",
+    title: "Uploads stopped when DiscVault closed: Resume (desktop)",
+    route: series(),
+    backend: { desktop: true },
+    scene: { panel: "transfers" },
+    afterMount: async (b) => {
+      const blob = { kind: "file" as const, file: new Blob([]) };
+      b.interrupted({ driveId: V, folderId: null }, { name: "Project.Hail.Mary.2026.mkv", size: 2900 * MB, folder: "", source: blob }, 184);
+      b.interrupted({ driveId: V, folderId: null }, { name: "Diary month 1 day 1.mp4", size: 640 * MB, folder: "", source: blob }, 12);
+    },
+  },
+  {
     id: "accounts-menu",
     title: "Two accounts: the switcher in the sidebar, open",
     route: series(),

@@ -17,6 +17,11 @@ export type JoinState =
   | { kind: "joining"; server: InviteServer }
   | { kind: "failed"; server: InviteServer | null; message: string };
 
+/** The same invite for the desktop app: it opens its Join dialog on the code (desktop 0.2). */
+export function appJoinHref(code: string): string {
+  return `discvault://join/${encodeURIComponent(code)}`;
+}
+
 /** The invite page's words: where the link leads, then Sign in with Discord or Join. */
 export function JoinView({ state, code, onJoin, onSignIn }: { state: JoinState; code: string; onJoin: () => void; onSignIn: () => void }) {
   const server = "server" in state ? state.server : null;
@@ -80,6 +85,11 @@ export function JoinView({ state, code, onJoin, onSignIn }: { state: JoinState; 
             Join {state.server.name}
           </Button>
         </div>
+      ) : null}
+      {state.kind === "preview" ? (
+        <p className="dv-split__note dv-split__applink">
+          Have the desktop app? <a href={appJoinHref(code)}>Open in the DiscVault app</a>
+        </p>
       ) : null}
       {state.kind === "joining" ? (
         <div className="dv-split__actions">

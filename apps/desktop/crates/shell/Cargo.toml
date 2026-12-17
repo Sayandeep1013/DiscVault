@@ -47,7 +47,8 @@ rfd = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 # The "needs WebView2" message box
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+# and discvault:// links' registry keys (links.rs)
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Registry"] }
 # WebView2's memory target while hidden (window.rs). Same versions as wry's, so
 # there is one copy; Tauri has no setting for it (ARCHITECTURE §10).
 webview2-com = "0.39"

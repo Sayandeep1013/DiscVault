@@ -11,6 +11,7 @@
 mod actions;
 mod bridge;
 mod commands;
+mod links;
 mod profile;
 mod settings;
 mod tray;
@@ -112,9 +113,24 @@ pub struct Shell {
 
 pub fn run(edition: Edition) {
     // First, before any window: Setup and the updater start the exe with their
-    // own arguments, and may end or restart this process (as 0.1.x did).
-    velopack::VelopackApp::build().run();
+    // own arguments, and may end or restart this process (as 0.1.x did). Setup
+    // registers discvault:// links for this exe; uninstalling removes them.
+    #[allow(unused_mut)] // the hooks are Windows-only
+    let mut setup = velopack::VelopackApp::build();
+    #[cfg(windows)]
+    {
+        setup = setup
+            .on_after_install_fast_callback(|_| links::register_this_exe())
+            .on_before_uninstall_fast_callback(|_| {
+                if let Ok(exe) = std::env::current_exe() {
+                    links::unregister(&exe);
+                }
+            });
+    }
+    setup.run();
     let _ = EDITION.set(edition);
+    // a profile given from outside (tests, live drivers), before the preview sets its own
+    let profile_given = std::env::var("DISCVAULT_PROFILE").is_ok_and(|p| !p.trim().is_empty());
     let dir = match edition {
         Edition::Preview => profile::isolate(),
         Edition::Release => store::data_dir(),
@@ -131,14 +147,27 @@ pub fn run(edition: Edition) {
         });
     }
 
-    // One copy per profile. A second launch asks this one to show its window.
+    // A discvault:// link (Windows starts the exe with it) goes to the inbox
+    // first, so whichever copy runs finds it when asked to show its window.
+    if let Some(url) = links::from_args(&args) {
+        links::post(&dir, url);
+    }
+
+    // One copy per profile. A second launch asks this one to show its window
+    // (and to take the link it left, if any).
     static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
-    if !platform::single_instance(|| {
+    let inbox = dir.clone();
+    if !platform::single_instance(move || {
         if let Some(app) = APP.get() {
+            links::receive(app, &inbox);
             window::show(app);
         }
     }) {
         return;
+    }
+    // discvault:// opens this copy from now on (repaired if the exe moved)
+    if links::should_register(profile_given) {
+        links::register_this_exe();
     }
 
     let settings = store::load_settings(&dir);
@@ -180,6 +209,8 @@ pub fn run(edition: Edition) {
             commands::cancel,
             commands::diag,
             commands::retry,
+            commands::resume,
+            links::take_link,
             commands::about,
             commands::pick_channel,
             commands::check_for_updates,
@@ -266,6 +297,8 @@ pub fn run(edition: Edition) {
                 },
             );
             let _ = APP.set(app.handle().clone());
+            // the link this copy was started with (or one left since)
+            links::receive(app.handle(), &shell.dir);
             Ok(())
         })
         .build(tauri::generate_context!());

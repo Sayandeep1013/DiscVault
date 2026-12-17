@@ -61,7 +61,8 @@ export type DialogState =
   | { kind: "palette"; query?: string }
   | { kind: "members"; driveId: string }
   | { kind: "invite"; driveId: string }
-  | { kind: "join" }
+  /** `code`: from a link (desktop: `discvault://join/<code>`), looked up straight away. */
+  | { kind: "join"; code?: string }
   | { kind: "keys" }
   /** Copy didn't work (no clipboard permission): the link in a field to copy by hand. */
   | { kind: "copy"; title: string; url: string }
