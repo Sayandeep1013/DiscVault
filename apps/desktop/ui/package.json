@@ -2,7 +2,7 @@
   "name": "@discvault/desktop-ui",
   "version": "0.0.1",
   "private": true,
-  "description": "The desktop app's webview: a Vite + React page on @discvault/ui, talking to the Rust engine through Tauri (crates/shell)",
+  "description": "The desktop app's webview: the drive (@discvault/screens DriveApp) as a Vite + React page, talking to the Rust engine through Tauri (crates/shell)",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@discvault/drive": "workspace:*",
+    "@discvault/screens": "workspace:*",
     "@discvault/ui": "workspace:*",
     "@tauri-apps/api": "^2.9.0",
     "react": "^19.0.0",

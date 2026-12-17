@@ -13,7 +13,7 @@
       "csp": {
         "default-src": "'self'",
         "connect-src": "ipc: http://ipc.localhost",
-        "img-src": "'self' data: blob:",
+        "img-src": "'self' data: blob: https://cdn.discordapp.com",
         "font-src": "'self' data:",
         "style-src": "'self' 'unsafe-inline'"
       }

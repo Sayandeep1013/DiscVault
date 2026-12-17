@@ -2,7 +2,7 @@
 //! queries answer from what the bridge has seen, changes are sent to the
 //! accounts engine, and what follows arrives as events on the `subscribe`
 //! channel. They are plain (not async) and quick, so running on the main
-//! thread is fine; the folder picker and walking a drop run off it.
+//! thread is fine; the pickers and walking a drop run off it.
 //!
 //! A transfer's buttons name the account whose events it came with
 //! (`account`): two accounts can both have `down:<fileId>`, and the engine
@@ -10,13 +10,14 @@
 //! over [`Shell`], so the tests reach it without a window.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
 };
 
 use discvault_engine::{
     accounts::{self, UNCONFIRMED},
     model::{AccountAsk, AccountRow, FolderDownload, FolderUpload},
+    tree::safe_name,
     wire::{CmdError, DriveEvent, Listing},
     worker::Cmd,
 };
@@ -245,6 +246,105 @@ pub async fn pick_download_folder(shell: State<'_, Arc<Shell>>) -> Result<Option
     })
     .await
     .map_err(|e| CmdError::new("picker", e.to_string()))
+}
+
+/// Windows' file picker for Upload files: the files' full paths, or `None`
+/// when cancelled. The page walks them (`walk_paths`) for their sizes.
+#[tauri::command]
+pub async fn pick_files() -> Result<Option<Vec<String>>, CmdError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Upload files")
+            .pick_files()
+            .map(|paths| paths.iter().map(|p| p.display().to_string()).collect())
+    })
+    .await
+    .map_err(|e| CmdError::new("picker", e.to_string()))
+}
+
+/// Windows' folder picker for Upload a folder: its full path, or `None` when
+/// cancelled. The page walks it (`walk_paths`) into the tree it confirms.
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, CmdError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Upload a folder")
+            .pick_folder()
+            .map(|p| p.display().to_string())
+    })
+    .await
+    .map_err(|e| CmdError::new("picker", e.to_string()))
+}
+
+/* ------------------------------------------------------------- downloads */
+
+/// Downloads one file of `account`'s library (else the active account's)
+/// into the download folder (Settings), under its own name, or
+/// `name (2).ext` when that is taken. Returns the full path it gets;
+/// progress arrives as `transfer` events (`down:<id>`).
+#[tauri::command]
+pub fn download_file(shell: State<'_, Arc<Shell>>, id: String, account: Option<String>) -> Result<String, CmdError> {
+    download_file_as(&shell, &id, account.as_deref())
+}
+
+pub fn download_file_as(shell: &Shell, id: &str, account: Option<&str>) -> Result<String, CmdError> {
+    if let Some(a) = account {
+        check_account(a)?;
+    }
+    let name = shell
+        .bridge
+        .catalogues()
+        .into_iter()
+        .find(|c| match account {
+            Some(a) => c.account.tag.id == a || c.account.tag.name == a,
+            None => c.account.active,
+        })
+        .and_then(|c| c.files.into_iter().find(|f| f.id == id))
+        .map(|f| f.name)
+        .ok_or_else(|| CmdError::new("not-found", "That file isn't in the library any more."))?;
+    let dir = settings::download_folder(&shell.dir);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CmdError::new("download-folder", format!("Couldn't open {}: {e}", dir.display())))?;
+    let dest = free_path(&dir, &name);
+    let shown = dest.display().to_string();
+    to_account(
+        shell,
+        account,
+        Cmd::Download {
+            id: id.to_owned(),
+            dest,
+        },
+    )?;
+    Ok(shown)
+}
+
+/// `dir/name` with a name Windows takes, or `name (2).ext`, `(3)` and on when
+/// a file (or a download's `.part`) of that name is there already.
+pub fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let safe = safe_name(name);
+    let (stem, ext) = match safe.rfind('.') {
+        Some(0) | None => (safe.as_str(), ""),
+        Some(i) => (&safe[..i], &safe[i..]),
+    };
+    let taken = |p: &Path| {
+        let mut part = p.as_os_str().to_owned();
+        part.push(".part");
+        p.exists() || Path::new(&part).exists()
+    };
+    let first = dir.join(&safe);
+    if !taken(&first) {
+        return first;
+    }
+    for n in 2..=999u32 {
+        let next = dir.join(format!("{stem} ({n}){ext}"));
+        if !taken(&next) {
+            return next;
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    dir.join(format!("{stem} ({secs}){ext}"))
 }
 
 /* --------------------------------------------------------------- folders */
@@ -566,6 +666,32 @@ mod tests {
         t.shell.engine.ask(AccountAsk::CancelAddAccount);
         std::thread::sleep(Duration::from_millis(100));
         assert!(t.shell.engine.accounts().is_empty());
+    }
+
+    #[test]
+    fn a_download_never_takes_a_name_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        assert_eq!(free_path(d, "film.mkv"), d.join("film.mkv"));
+        std::fs::write(d.join("film.mkv"), b"x").unwrap();
+        assert_eq!(free_path(d, "film.mkv"), d.join("film (2).mkv"));
+        // a download of that name under way
+        std::fs::write(d.join("film (2).mkv.part"), b"x").unwrap();
+        assert_eq!(free_path(d, "film.mkv"), d.join("film (3).mkv"));
+        // a name from the server never leaves the folder
+        assert_eq!(free_path(d, "../a:b?.txt"), d.join(".._a_b_.txt"));
+        assert_eq!(free_path(d, ".hidden"), d.join(".hidden"));
+    }
+
+    #[test]
+    fn a_file_download_needs_the_file_in_the_library() {
+        let t = shell();
+        let err = download_file_as(&t.shell, "f1", Some("../x")).unwrap_err();
+        assert_eq!(err.code, "bad-account");
+        let err = download_file_as(&t.shell, "f1", None).unwrap_err();
+        assert_eq!(err.code, "not-found");
+        let err = download_file_as(&t.shell, "f1", Some("222")).unwrap_err();
+        assert_eq!(err.code, "not-found");
     }
 
     #[test]

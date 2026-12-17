@@ -191,6 +191,9 @@ pub fn run(edition: Edition) {
             commands::folder_upload,
             commands::folder_download,
             commands::folder_cancel,
+            commands::pick_files,
+            commands::pick_folder,
+            commands::download_file,
         ])
         .on_window_event(window::on_event)
         .setup(move |app| {

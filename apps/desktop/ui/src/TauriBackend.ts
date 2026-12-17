@@ -32,6 +32,7 @@ import {
   type UpdateStatus,
   type UploadItem,
   type UploadPlan,
+  type UploadPlanRequest,
   type UploadSource,
   type UserId,
 } from "@discvault/drive";
@@ -54,12 +55,14 @@ import type { TransferRow } from "./generated/TransferRow";
  * commands into the Rust engine and one Channel for its events.
  *
  * Covered: the account, drives and folders as the engine's library shows
- * them, folder listings, search by name, uploads by path, cancel, transfer and
- * change events, Explorer drops; several accounts at once (T4: the switcher,
- * Add account, sign out of one, All accounts); the app's settings and updates
- * (T5); whole folders up and down (T3). The rest of the interface (folders and
- * moves on the server, Trash, Starred, sharing, single-file downloads)
- * answers "not in the desktop app yet" until the engine has those commands.
+ * them, folder listings, search by name, uploads by path (files, and folder
+ * trees planned here from the library), single-file downloads into the
+ * download folder, cancel and retry, transfer and change events, Explorer
+ * drops and Windows' pickers; several accounts at once (T4: the switcher, Add
+ * account, sign out of one, All accounts); the app's settings and updates
+ * (T5); whole folders up and down (T3). The rest of the interface (new,
+ * renamed and moved folders and files, Trash, Starred, sharing) answers "not
+ * in the desktop app yet" until the engine has those commands.
  *
  * Every signed-in account runs at once in the engine. The gate, library and
  * drives are the active account's; transfers are every account's, and a
@@ -68,8 +71,8 @@ import type { TransferRow } from "./generated/TransferRow";
  * both have `down:<fileId>`, and the engine won't guess.
  *
  * Desktop extras outside the interface: start(), signIn(), onSnapshot() for the
- * sign-in gate and status line, fromPaths() (the screens' Pickers.fromPaths,
- * which they require next to onNativeDrop) for walking Explorer drops, and
+ * sign-in gate and the engine's notes, the screens' Pickers (pickFiles(),
+ * pickFolder(), and fromPaths() for walking Explorer drops), and
  * uploadFolders() / downloadFolder() for whole folders.
  */
 
@@ -334,6 +337,20 @@ export class TauriBackend implements DriveBackend {
     return call<WalkedDrop>("walk_paths", { paths });
   }
 
+  /** Windows' file picker (Pickers.files): each file with its size. null: cancelled. */
+  async pickFiles(): Promise<WalkedDrop["entries"] | null> {
+    const paths = await call<string[] | null>("pick_files");
+    if (!paths?.length) return null;
+    return (await this.fromPaths(paths)).entries;
+  }
+
+  /** Windows' folder picker (Pickers.folder): the folder's tree, relative to the folder's parent. null: cancelled. */
+  async pickFolder(): Promise<WalkedDrop["entries"] | null> {
+    const path = await call<string | null>("pick_folder");
+    if (!path) return null;
+    return (await this.fromPaths([path])).entries;
+  }
+
   /** Hands a drop to the handlers: from the webview event, or from the CI test hook (main.tsx). */
   dispatchDrop(e: NativeDrop): void {
     for (const h of this.dropHandlers) h(e);
@@ -587,21 +604,63 @@ export class TauriBackend implements DriveBackend {
 
   /* ---------------------------------------------------------- transfers */
 
-  planUpload(): Promise<UploadPlan> {
-    return notYet("Folder upload");
+  /**
+   * A folder upload announced (the screens' confirmation, then `upload`): where each file goes, and
+   * which files are there already, from the library as the engine last read it. The engine keeps
+   * folders as paths on files, so a folder comes to be with its first file; empty ones don't.
+   */
+  async planUpload(req: UploadPlanRequest): Promise<UploadPlan> {
+    const s = await this.ready();
+    const base = this.pathOf(req.to);
+    const join = (a: string, b: string) => [a, b].filter(Boolean).join("/");
+    const inDrive = this.filesOf(s, req.to.driveId);
+    const had = new Set<string>();
+    for (const f of inDrive) for (let p = f.folder; p; p = parentPath(p)) had.add(p.toLowerCase());
+    const wanted = new Set<string>();
+    const want = (folder: string) => {
+      for (let p = folder; p && p !== base; p = parentPath(p)) wanted.add(p);
+    };
+    const files = req.files.map((f) => {
+      const i = f.path.lastIndexOf("/");
+      const folder = join(base, i < 0 ? "" : f.path.slice(0, i));
+      const name = f.path.slice(i + 1);
+      want(folder);
+      const there = inDrive.find((x) => x.folder.toLowerCase() === folder.toLowerCase() && x.name.toLowerCase() === name.toLowerCase());
+      return {
+        path: f.path,
+        name,
+        folder,
+        folderId: folder ? folderId(req.to.driveId, folder) : null,
+        size: f.size,
+        existing: there ? { fileId: there.id, size: there.size } : null,
+      };
+    });
+    for (const d of req.folders ?? []) want(join(base, d));
+    const folders = [...wanted]
+      .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))
+      .map((p) => ({ id: folderId(req.to.driveId, p), path: p, created: !had.has(p.toLowerCase()) }));
+    return {
+      to: { ...req.to },
+      folders,
+      files,
+      totals: {
+        files: files.length,
+        bytes: files.reduce((n, f) => n + f.size, 0),
+        folders: folders.length,
+        newFolders: folders.filter((f) => f.created).length,
+      },
+    };
   }
 
   /**
-   * Uploads by path. Items with the same `folder` go in one command; the
-   * engine reads each file from disk itself. Returns the batch id.
+   * Uploads by path. `folder` is each item's folder in the drive (as on the web); items with the
+   * same one go in one command, and the engine reads each file from disk itself. Returns the batch id.
    */
   async upload(to: FolderRef, items: UploadItem[]): Promise<string> {
-    const base = to.folderId === null ? "" : to.folderId.slice(to.driveId.length + 1);
     const groups = new Map<string, string[]>();
     for (const item of items) {
       if (item.source.kind !== "path") throw new DriveError("The desktop app uploads files by their paths.", 400);
-      const folder = [base, item.folder].filter(Boolean).join("/");
-      groups.set(folder, [...(groups.get(folder) ?? []), item.source.path]);
+      groups.set(item.folder, [...(groups.get(item.folder) ?? []), item.source.path]);
     }
     const account = this.activeId();
     for (const [folder, paths] of groups) {
@@ -625,29 +684,18 @@ export class TauriBackend implements DriveBackend {
   }
 
   /**
-   * An Explorer drop: folders go up whole into the first drive (the engine's folder upload);
-   * loose files as before, into the newest vault at the top. Returns the transfer ids.
+   * Files go into the download folder (Settings), each under its own name or `name (2).ext`;
+   * folders whole, as trees there. Progress arrives as transfer events.
    */
-  async uploadDropped(paths: string[]): Promise<string[]> {
-    const walked = await this.fromPaths(paths);
-    const drive = (await this.drives()).find((d) => d.id !== OWN_DRIVE && d.canUpload);
-    if (walked.hasFolders && drive) return [await this.uploadFolders({ driveId: drive.id, folderId: null }, paths)];
-    const items: UploadItem[] = paths.map((path) => ({
-      name: path.split(/[\\/]/).pop() ?? path,
-      size: 0,
-      folder: "",
-      source: { kind: "path", path },
-    }));
-    return [await this.upload({ driveId: OWN_DRIVE, folderId: null }, items)];
-  }
-
-  /** Folders download whole, as trees in the download folder. Single files: not yet. */
   async download(items: ItemRef[]): Promise<void> {
-    const files = items.filter((i) => i.kind === "file");
-    if (files.length > 0) return notYet("Downloading files");
+    const account = this.activeId();
     for (const it of items) {
-      const driveId = it.id.slice(0, it.id.indexOf("/"));
-      await this.downloadFolder({ driveId, folderId: it.id });
+      if (it.kind === "file") {
+        await call<string>("download_file", { id: it.id, account });
+      } else {
+        const driveId = it.id.slice(0, it.id.indexOf("/"));
+        await this.downloadFolder({ driveId, folderId: it.id });
+      }
     }
   }
 
@@ -891,6 +939,8 @@ export class TauriBackend implements DriveBackend {
       : st.kind === "done" ? "done"
       : st.kind === "cancelled" ? "cancelled"
       : "failed";
+    // Some files failed: the panel shows why, and Retry runs the batch again (what's there is skipped).
+    const someFailed = status === "done" && b.filesFailed > 0;
     const over = status === "done" || status === "cancelled" || status === "failed";
     if (over) {
       if (this.batchesEnded.has(id)) return [];
@@ -911,8 +961,12 @@ export class TauriBackend implements DriveBackend {
           bytesDone: status === "done" ? b.bytesTotal : b.bytesDone,
           pieces: Math.max(1, b.filesTotal),
           piecesDone: Math.min(Math.max(1, b.filesTotal), files),
-          status,
-          error: st.kind === "failed" ? st.message : st.kind === "stopped" ? "Stopped" : b.filesFailed > 0 ? `${b.filesFailed} files failed` : undefined,
+          status: someFailed ? "failed" : status,
+          error:
+            st.kind === "failed" ? st.message
+            : st.kind === "stopped" ? "Stopped"
+            : b.filesFailed > 0 ? `${b.filesFailed} of ${b.filesTotal} ${b.filesTotal === 1 ? "file" : "files"} failed`
+            : undefined,
         },
       },
     ];
